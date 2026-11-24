@@ -60,8 +60,7 @@ extern "C" {
  * socket, which makes it reachable from places the RPC interface is not, such
  * as a chroot. The price is a legacy protocol that can express neither
  * prediction resistance nor transfers above 255 bytes (split transparently);
- * the ESDM's extensions of the protocol add both, see
- * esdm_egd_client_get_state().
+ * the ESDM's extensions add both, see esdm_egd_client_get_state().
  *
  * Syscall discipline
  * ------------------
@@ -177,9 +176,7 @@ int esdm_egd_client_entropy_count(struct esdm_egd_client *client,
  * @brief Query the state of the ESDM
  *
  * @param [in] client Client to use
- * @param [out] flags ESDM_EGD_STATE_FLAG_* of esdm_egd_protocol.h, e.g.
- *		      ESDM_EGD_STATE_FLAG_OPERATIONAL while the ESDM serves
- *		      reads
+ * @param [out] flags ESDM_EGD_STATE_FLAG_* of esdm_egd_protocol.h
  *
  * @return 0 on success, < 0 on error
  */
@@ -189,17 +186,13 @@ int esdm_egd_client_get_state_flags(struct esdm_egd_client *client,
 /**
  * @brief Extensions of the ESDM to the EGD protocol
  *
- * The functions from here to esdm_egd_client_insert() use the commands the ESDM
- * adds to the EGD protocol, see esdm_egd_protocol.h. They connect, reconnect
- * and time out like the functions above. A peer that does not know such a
- * command - another EGD, or an ESDM from before the command was added - closes
- * the connection: the function then fails with -EPIPE, or with -ECONNRESET
- * where it was still sending data, after its one retry on a fresh connection.
+ * The functions from here to esdm_egd_client_insert_entropy() use the ESDM's
+ * commands of esdm_egd_protocol.h. A peer that does not know a command closes
+ * the connection: the function fails with -EPIPE, or with -ECONNRESET while
+ * still sending, after its one retry.
  *
- * The commands that change the entropy accounting or the DRNGs are carried out
- * for a privileged peer only, that is, a caller connected with UID 0. For any
- * other caller the ESDM refuses them and the function returns -EPERM; the
- * connection stays usable.
+ * The privileged commands are carried out for a peer with UID 0 only; any other
+ * caller gets -EPERM and the connection stays usable.
  */
 
 /**
@@ -232,10 +225,9 @@ int esdm_egd_client_get_state(struct esdm_egd_client *client,
 /**
  * @brief Obtain random data with prediction resistance, waiting for it
  *
- * As esdm_egd_client_get_random(), but served by the prediction resistance
- * DRNG whatever the socket: every request is preceded by a reseed from the
- * entropy sources and delivers no more than they just produced, so that it
- * takes as long as collecting that entropy does.
+ * As esdm_egd_client_get_random(), but from the prediction resistance DRNG
+ * whatever the socket: each request reseeds from the entropy sources first and
+ * delivers no more than they produced, so it waits for that entropy.
  *
  * @param [in] client Client to use
  * @param [out] buf Buffer to fill
@@ -249,13 +241,12 @@ int esdm_egd_client_get_random_pr(struct esdm_egd_client *client, uint8_t *buf,
 /**
  * @brief Obtain random data with prediction resistance without waiting
  *
- * As esdm_egd_client_get_random_nonblock(), but served by the prediction
- * resistance DRNG whatever the socket.
+ * As esdm_egd_client_get_random_nonblock(), but from the prediction resistance
+ * DRNG whatever the socket.
  *
  * @param [in] client Client to use
  * @param [out] buf Buffer to fill
- * @param [in] buflen Number of bytes to ask for, at most
- *		      ESDM_EGD_MAX_TRANSFER
+ * @param [in] buflen Number of bytes to ask for, at most ESDM_EGD_MAX_TRANSFER
  * @param [out] generated Number of bytes actually delivered
  *
  * @return 0 on success, < 0 on error
@@ -267,15 +258,13 @@ int esdm_egd_client_get_random_pr_nonblock(struct esdm_egd_client *client,
 /**
  * @brief Obtain random data without waiting for the DRNGs to be fully seeded
  *
- * The semantics of /dev/urandom: the ESDM answers from a DRNG that may not be
- * fully seeded yet. It hands out nothing before it is operational, the answer
- * is empty then; otherwise the answer is short only when the DRNG reached the
- * most it may generate without a full reseed, or on an error in the ESDM.
+ * The semantics of /dev/urandom: the DRNG may not be fully seeded yet. The
+ * answer is empty before the ESDM is operational; otherwise it is short only
+ * when the DRNG reached its limit without a full reseed, or on an ESDM error.
  *
  * @param [in] client Client to use
  * @param [out] buf Buffer to fill
- * @param [in] buflen Number of bytes to ask for, at most
- *		      ESDM_EGD_MAX_TRANSFER
+ * @param [in] buflen Number of bytes to ask for, at most ESDM_EGD_MAX_TRANSFER
  * @param [out] generated Number of bytes actually delivered
  *
  * @return 0 on success, < 0 on error
@@ -287,16 +276,13 @@ int esdm_egd_client_get_random_unseeded(struct esdm_egd_client *client,
 /**
  * @brief Obtain up to ESDM_EGD_MAX_BULK bytes of random data in one transfer
  *
- * The bulk read of the ESDM stands for one of the reads that do not wait and
- * is answered as that read, without the limit of 255 bytes per transfer.
+ * Stands for one of the reads that do not wait and is answered as that read,
+ * without the limit of 255 bytes per transfer.
  *
  * @param [in] client Client to use
- * @param [in] read_cmd The read it stands for: ESDM_EGD_CMD_READ_NONBLOCK
- *			(esdm_egd_client_get_random_nonblock()),
- *			ESDM_EGD_CMD_ESDM_PR_READ_NONBLOCK
- *			(esdm_egd_client_get_random_pr_nonblock()) or
+ * @param [in] read_cmd The read it stands for: ESDM_EGD_CMD_READ_NONBLOCK,
+ *			ESDM_EGD_CMD_ESDM_PR_READ_NONBLOCK or
  *			ESDM_EGD_CMD_ESDM_READ_UNSEEDED
- *			(esdm_egd_client_get_random_unseeded())
  * @param [out] buf Buffer to fill
  * @param [in] buflen Number of bytes to ask for, at most ESDM_EGD_MAX_BULK
  * @param [out] generated Number of bytes actually delivered
@@ -311,9 +297,8 @@ int esdm_egd_client_get_random_bulk(struct esdm_egd_client *client,
  * @brief Obtain the status report of the ESDM as text
  *
  * @param [in] client Client to use
- * @param [out] buf Buffer for the report, which is NUL terminated. A report
- *		    that does not fit is cut short. ESDM_EGD_MAX_STATUS + 1
- *		    bytes hold every report.
+ * @param [out] buf Buffer for the NUL terminated report, cut short if it does
+ *		    not fit; ESDM_EGD_MAX_STATUS + 1 bytes hold every report
  * @param [in] buflen Size of the buffer
  *
  * @return 0 on success, -ENODATA when the ESDM could not produce the report,
@@ -343,11 +328,9 @@ int esdm_egd_client_status_json(struct esdm_egd_client *client, char *buf,
  * The counterpart of the RNDADDTOENTCNT ioctl. The ESDM never credits more
  * than the pool can hold.
  *
- * If the transfer fails after the command was sent, the function returns the
- * error without sending the command again, as the ESDM may have carried it
- * out and a second one would credit twice: the caller cannot tell then
- * whether the entropy was credited. The other privileged commands set a value
- * and are repeated on a fresh connection.
+ * Unlike the other privileged commands, this one is not repeated when the
+ * transfer fails after it was sent, as a second one could credit twice: the
+ * caller cannot tell then whether the entropy was credited.
  *
  * @param [in] client Client to use
  * @param [in] entropy_bits Entropy to credit in bits
@@ -410,9 +393,8 @@ int esdm_egd_client_set_min_reseed_secs(struct esdm_egd_client *client,
  * @brief Insert up to ESDM_EGD_MAX_BULK bytes into the auxiliary pool
  *
  * The data is inserted without entropy credit, for every caller, and the ESDM
- * confirms the insertion - other than esdm_egd_client_write_entropy(), whose
- * command has no answer. A privileged caller credits entropy to it with
- * esdm_egd_client_add_to_entropy_count().
+ * confirms the insertion, unlike esdm_egd_client_write_entropy(). A privileged
+ * caller credits entropy to its data with esdm_egd_client_insert_entropy().
  *
  * @param [in] client Client to use
  * @param [in] buf Data to insert, at most ESDM_EGD_MAX_BULK bytes
@@ -422,6 +404,31 @@ int esdm_egd_client_set_min_reseed_secs(struct esdm_egd_client *client,
  */
 int esdm_egd_client_insert(struct esdm_egd_client *client, const uint8_t *buf,
 			   size_t buflen);
+
+/**
+ * @brief Insert data into the auxiliary pool and credit entropy to it
+ *	  (privileged)
+ *
+ * esdm_egd_client_insert() and esdm_egd_client_add_to_entropy_count() as one
+ * operation on one connection. Called one after the other, they reconnect each
+ * on its own: an ESDM restarted in between is credited entropy for data it
+ * never received. Here a transfer that fails before the credit was sent
+ * repeats data and credit on the fresh connection. A credit that was sent is
+ * not repeated, see esdm_egd_client_add_to_entropy_count().
+ *
+ * A credit of zero goes first, so that an unprivileged caller is refused before
+ * any data is inserted.
+ *
+ * @param [in] client Client to use
+ * @param [in] buf Data to insert, of any length
+ * @param [in] buflen Length of the data
+ * @param [in] entropy_bits Entropy to credit in bits, at most 8 * @buflen
+ *
+ * @return 0 on success, -EPERM for an unprivileged caller, < 0 on other errors
+ */
+int esdm_egd_client_insert_entropy(struct esdm_egd_client *client,
+				   const uint8_t *buf, size_t buflen,
+				   uint32_t entropy_bits);
 
 /**
  * @brief Insert data into the ESDM's auxiliary pool

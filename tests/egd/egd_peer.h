@@ -82,6 +82,13 @@ enum egd_peer_mode {
 	 * from before the command was added, does.
 	 */
 	EGD_PEER_LEGACY,
+
+	/*
+	 * Confirm the first bulk insert and take nothing after it on that
+	 * connection - a daemon restarted between the insertion of data and
+	 * its entropy credit. Everything else is served normally.
+	 */
+	EGD_PEER_RESTART,
 };
 
 /* What the peer answers an entropy count command with. */
@@ -132,6 +139,11 @@ unsigned int egd_peer_connections(struct egd_peer *peer);
 unsigned int egd_peer_requests(struct egd_peer *peer);
 
 /**
+ * @brief Number of requests with the command @cmd received so far
+ */
+unsigned int egd_peer_requests_of(struct egd_peer *peer, uint8_t cmd);
+
+/**
  * @brief The data of the last write entropy command received
  *
  * @param [out] buf Buffer for the data, at most @buflen bytes are copied
@@ -166,6 +178,18 @@ unsigned int egd_peer_last_priv(struct egd_peer *peer, uint8_t *cmd,
  * @return the number of bulk insert commands received so far
  */
 unsigned int egd_peer_inserted(struct egd_peer *peer, size_t *len,
+			       uint32_t *sum);
+
+/**
+ * @brief The data the last entropy credit other than zero was sent after
+ *
+ * @param [out] len Number of bytes inserted before it on its own connection,
+ *		    which is all a restarted daemon has of the data
+ * @param [out] sum Sum of these bytes
+ *
+ * @return the number of such credits received so far
+ */
+unsigned int egd_peer_credited(struct egd_peer *peer, size_t *len,
 			       uint32_t *sum);
 
 /**

@@ -1197,10 +1197,9 @@ int esdm_egd_client_status_json(struct esdm_egd_client *client, char *buf,
 
 /*
  * The answer of the commands 0xe6 to 0xea and 0xec: 0 or a negative errno in
- * two's complement. A refusal is an answer, not a failed transfer - the
- * connection stays usable - so it is reported through @status rather than
- * through the return code, which would drop the connection and repeat the
- * command.
+ * two's complement. A refusal is an answer and leaves the connection usable,
+ * so it goes through @status: a return code would drop the connection and
+ * repeat the command.
  */
 static int esdm_egd_client_read_status_locked(struct esdm_egd_client *client,
 					      int *status)
@@ -1362,6 +1361,96 @@ int esdm_egd_client_insert(struct esdm_egd_client *client, const uint8_t *buf,
 		return -EINVAL;
 
 	ret = esdm_egd_client_invoke(client, esdm_egd_client_insert_op, &op);
+
+	return ret ? ret : op.status;
+}
+
+struct esdm_egd_insert_entropy_op {
+	const uint8_t *buf;
+	size_t buflen;
+	uint32_t entropy_bits;
+	int status;
+	/* Of the credit, as in struct esdm_egd_priv_op */
+	bool sent;
+	int sent_err;
+};
+
+/*
+ * Data and its credit as one operation, and thus on one connection: a credit
+ * that is an operation of its own reaches, after a restart of the ESDM, a
+ * process that never received the data. A failure before the credit went out
+ * repeats all of it on the fresh connection, one after it repeats nothing.
+ */
+static int esdm_egd_client_insert_entropy_op(struct esdm_egd_client *client,
+					     void *arg)
+{
+	struct esdm_egd_insert_entropy_op *op = arg;
+	struct esdm_egd_priv_op probe = {
+		.cmd = ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT,
+		.has_arg = true,
+		.arg = 0,
+	};
+	struct esdm_egd_priv_op credit = {
+		.cmd = ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT,
+		.has_arg = true,
+		.arg = op->entropy_bits,
+	};
+	struct esdm_egd_insert_op insert = { .status = 0 };
+	size_t done;
+	int ret;
+
+	if (op->sent)
+		return op->sent_err;
+
+	/* A credit of nothing: a refusal comes before data is inserted */
+	ret = esdm_egd_client_priv_op(client, &probe);
+	if (ret || probe.status) {
+		op->status = probe.status;
+		return ret;
+	}
+
+	for (done = 0; done < op->buflen; done += insert.buflen) {
+		insert.buf = op->buf + done;
+		insert.buflen = op->buflen - done;
+		if (insert.buflen > ESDM_EGD_MAX_BULK)
+			insert.buflen = ESDM_EGD_MAX_BULK;
+
+		ret = esdm_egd_client_insert_op(client, &insert);
+		if (ret || insert.status) {
+			op->status = insert.status;
+			return ret;
+		}
+	}
+
+	ret = esdm_egd_client_priv_op(client, &credit);
+	op->sent = credit.sent;
+	op->sent_err = credit.sent_err;
+	op->status = credit.status;
+
+	return ret;
+}
+
+DSO_PUBLIC
+int esdm_egd_client_insert_entropy(struct esdm_egd_client *client,
+				   const uint8_t *buf, size_t buflen,
+				   uint32_t entropy_bits)
+{
+	struct esdm_egd_insert_entropy_op op = {
+		.buf = buf,
+		.buflen = buflen,
+		.entropy_bits = entropy_bits,
+		.status = 0,
+	};
+	int ret;
+
+	/* The data cannot hold more entropy than it has bits */
+	if (buf == NULL || entropy_bits > buflen * 8)
+		return -EINVAL;
+	if (buflen == 0)
+		return 0;
+
+	ret = esdm_egd_client_invoke(client, esdm_egd_client_insert_entropy_op,
+				     &op);
 
 	return ret ? ret : op.status;
 }

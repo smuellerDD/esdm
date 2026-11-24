@@ -273,8 +273,22 @@ bytes into the auxiliary pool without entropy credit, for every caller. Other
 than
 .BR esdm_egd_client_write_entropy (),
 whose command has no answer, the ESDM confirms the insertion. A privileged
-caller credits entropy to the data with
-.BR esdm_egd_client_add_to_entropy_count ().
+caller credits entropy to its data with
+.BR esdm_egd_client_insert_entropy ().
+.TP
+.BI "int esdm_egd_client_insert_entropy(struct esdm_egd_client *" client ", const uint8_t *" buf ", size_t " buflen ", uint32_t " entropy_bits ");"
+Privileged. Insert data of any length into the auxiliary pool and credit
+.I entropy_bits
+to it, at most 8 bits per byte. This is
+.BR esdm_egd_client_insert ()
+and
+.BR esdm_egd_client_add_to_entropy_count ()
+as one operation on one connection: called one after the other, each
+reconnects on its own, and an ESDM restarted in between is credited entropy
+for data it never received. A transfer that fails before the credit was sent
+repeats data and credit on the fresh connection; a credit that was sent is not
+repeated. A credit of zero goes first, so that an unprivileged caller is
+refused before any data is inserted.
 .SH RETURN VALUE
 All functions returning
 .B int
