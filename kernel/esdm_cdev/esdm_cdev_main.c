@@ -17,11 +17,10 @@
  *    O_NONBLOCK, the read waits for the rest. O_DSYNC alone does not.
  *  - /dev/esdm_pr always reads from the prediction resistance DRNG, for
  *    readers that cannot open with O_SYNC: the virtio-rng backends of QEMU
- *    and Cloud Hypervisor. QEMU reads with O_NONBLOCK once poll() reports
- *    the device readable, and aborts on any error but EAGAIN: a non-blocking
- *    read of it gives data or -EAGAIN only, also while the ESDM cannot be
- *    reached, and poll() reports it not readable for a while after a read
- *    found no prediction resistant data, so that QEMU does not spin.
+ *    and Cloud Hypervisor. QEMU aborts on any error but EAGAIN and reads
+ *    whenever poll() reports the device readable: a non-blocking read gives
+ *    data or -EAGAIN only, also while the ESDM cannot be reached, and poll()
+ *    reports it not readable for a while after a read found no data.
  *  - Data written to any of them is mixed into the ESDM's auxiliary pool
  *    without being credited with entropy.
  *  - The ioctls of the kernel's devices: RNDGETENTCNT for everybody, the ones
@@ -77,10 +76,11 @@ static atomic_t esdm_cdev_waiters = ATOMIC_INIT(0);
 #define ESDM_CDEV_PR_RETRY_MS 50
 
 /*
- * poll() of /dev/esdm_pr reports it not readable until this time, in
- * jiffies, after a read found no prediction resistant data; the wake work
- * then tells the pollers. Shared by all readers, as the prediction
- * resistance DRNG of the ESDM is.
+ * poll() of /dev/esdm_pr reports it not readable until this time in jiffies,
+ * after a read found no prediction resistant data; the wake work then tells
+ * the pollers. Shared by all readers, as the ESDM's PR DRNG is. The back-off
+ * begins with the first such read and is not prolonged by further ones:
+ * readers that find no data in turn would keep a poller off without end.
  */
 static unsigned long esdm_cdev_pr_empty_until;
 static DECLARE_WAIT_QUEUE_HEAD(esdm_cdev_pr_wait);
@@ -168,8 +168,25 @@ static void esdm_cdev_watch(struct work_struct *work)
 				   msecs_to_jiffies(esdm_cdev_watch_ms));
 }
 
+/* The jiffies the back-off of /dev/esdm_pr still lasts, 0 if none runs */
+static unsigned long esdm_cdev_pr_backoff(void)
+{
+	unsigned long until = READ_ONCE(esdm_cdev_pr_empty_until);
+	unsigned long now = jiffies;
+
+	return time_before(now, until) ? until - now : 0;
+}
+
 static void esdm_cdev_pr_wake(struct work_struct *work)
 {
+	unsigned long left = esdm_cdev_pr_backoff();
+
+	/* A back-off begun while this work was due ends with a wakeup, too */
+	if (left && !READ_ONCE(esdm_cdev_stopping)) {
+		queue_delayed_work(esdm_cdev_wq, &esdm_cdev_pr_wake_work, left);
+		return;
+	}
+
 	wake_up_interruptible_poll(&esdm_cdev_pr_wait, EPOLLIN | EPOLLRDNORM);
 }
 
@@ -183,9 +200,12 @@ static void esdm_cdev_pr_result(bool got)
 		return;
 	}
 
+	if (esdm_cdev_pr_backoff())
+		return;
+
 	WRITE_ONCE(esdm_cdev_pr_empty_until, jiffies + tmo);
 	if (!READ_ONCE(esdm_cdev_stopping))
-		mod_delayed_work(esdm_cdev_wq, &esdm_cdev_pr_wake_work, tmo);
+		queue_delayed_work(esdm_cdev_wq, &esdm_cdev_pr_wake_work, tmo);
 }
 
 /*
@@ -240,9 +260,8 @@ static ssize_t esdm_cdev_read(struct file *file, char __user *ubuf,
 			return -ENOMEM;
 
 		/*
-		 * /dev/esdm_pr: -EAGAIN, and not readable for a while as
-		 * after a read that found no data - its reader would spin
-		 * on a device poll() keeps reporting readable.
+		 * /dev/esdm_pr: -EAGAIN, and not readable for a while, or its
+		 * reader would spin on a device poll() reports readable.
 		 */
 		esdm_cdev_pr_result(false);
 		return -EAGAIN;
@@ -358,10 +377,10 @@ static __poll_t esdm_cdev_poll(struct file *file, poll_table *wait)
 }
 
 /*
- * poll() of /dev/esdm_pr: readable once the ESDM is operational, but not for
- * ESDM_CDEV_PR_RETRY_MS after a read found no prediction resistant data -
- * QEMU reads at once whenever it is readable. Always writable: writes are
- * taken whatever the state.
+ * poll() of /dev/esdm_pr: readable once the ESDM is operational, except for
+ * up to ESDM_CDEV_PR_RETRY_MS after a read found no prediction resistant
+ * data, see esdm_cdev_pr_empty_until. Always writable: writes are taken in
+ * any state.
  */
 static __poll_t esdm_cdev_pr_poll(struct file *file, poll_table *wait)
 {
@@ -373,7 +392,7 @@ static __poll_t esdm_cdev_pr_poll(struct file *file, poll_table *wait)
 		return EPOLLOUT | EPOLLWRNORM;
 	}
 
-	if (time_before(jiffies, READ_ONCE(esdm_cdev_pr_empty_until)))
+	if (esdm_cdev_pr_backoff())
 		return EPOLLOUT | EPOLLWRNORM;
 
 	return EPOLLIN | EPOLLRDNORM | EPOLLOUT | EPOLLWRNORM;

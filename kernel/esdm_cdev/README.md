@@ -76,8 +76,8 @@ All three devices are world readable and writable, as the kernel's are.
   blocking read waits for the rest, also while the ESDM cannot be reached. A
   read with `O_NONBLOCK` returns data or `EAGAIN` and no other error, as QEMU
   aborts on any other; `poll()` reports the device readable once the ESDM is
-  operational, but not for 50 ms after a read found no prediction resistant
-  data, so that a reader polling it does not spin.
+  operational, but not for up to 50 ms after a read found no prediction
+  resistant data, so that a reader polling it does not spin.
 * Data written to any device is mixed into the ESDM's auxiliary pool without
   being credited with entropy, as a write to the kernel's devices is.
 
