@@ -191,12 +191,15 @@ static atomic_bool esdm_cuse_poll_checker_ready = false;
 /*
  * Active FUSE session, published by main_common() while the session loop runs.
  * The termination signal handler reads it to request a clean loop exit via the
- * async-signal-safe fuse_session_exit(). volatile so the handler sees the
- * current value; pointer-sized loads/stores are atomic on supported platforms.
+ * async-signal-safe fuse_session_exit().
+ *
+ * The handler may run on another thread than main. Both are atomic, and each
+ * side stores its own before it loads the other's, so a signal next to the
+ * publication is seen by one of the two.
  */
-static struct fuse_session *volatile esdm_cuse_session;
+static _Atomic(struct fuse_session *) esdm_cuse_session;
 /* A termination signal arrived before the session was published */
-static volatile sig_atomic_t esdm_cuse_exit_requested;
+static atomic_int esdm_cuse_exit_requested;
 static sem_t *esdm_cuse_semid = SEM_FAILED;
 static const char *esdm_sem_name = NULL;
 
@@ -299,7 +302,7 @@ static void esdm_cuse_term(void)
 /* terminate the daemon cleanly */
 static void esdm_cuse_sig_handler(int sig)
 {
-	struct fuse_session *se = esdm_cuse_session;
+	struct fuse_session *se;
 
 	(void)sig;
 
@@ -312,7 +315,8 @@ static void esdm_cuse_sig_handler(int sig)
 	 * async-signal-safe and several could self-deadlock against an
 	 * interrupted worker (e.g. holding the malloc arena or a mutex).
 	 */
-	esdm_cuse_exit_requested = 1;
+	atomic_store(&esdm_cuse_exit_requested, 1);
+	se = atomic_load(&esdm_cuse_session);
 	if (se)
 		fuse_session_exit(se);
 }
@@ -320,11 +324,9 @@ static void esdm_cuse_sig_handler(int sig)
 /*
  * Only the asynchronous termination signals of linux_term_signals() get the
  * graceful handler: it makes the FUSE loop return so teardown (incl.
- * bind-unmount) runs in normal context. Synchronous fault signals (SIGSEGV/
- * SIGBUS/SIGILL/SIGFPE/SIGABRT/SIGSYS/SIGTRAP) are deliberately left at their
- * default disposition - a "set flag and return" handler would loop forever on
- * the faulting instruction, and running teardown from a fault context is
- * unsafe; a core dump is more useful there.
+ * bind-unmount) runs in normal context. Synchronous fault signals keep their
+ * default disposition: a handler that returns would loop on the faulting
+ * instruction, and teardown from a fault context is unsafe.
  */
 static int esdm_cuse_install_sig_handler(void)
 {
@@ -1463,11 +1465,10 @@ static int esdm_cuse_session_loop(struct fuse_session *se)
 }
 
 /*
- * The daemon changes its effective user ID at its start and around every
- * privileged ioctl, and each change clears the parent-death signal in all
- * threads: it cannot stay armed. This thread waits for the end of the PID
- * namespace supervisor instead and then sends SIGTERM to the process, which
- * the main thread takes as one the supervisor forwarded.
+ * Every change of the effective user ID - at the start and around each
+ * privileged ioctl - clears the parent-death signal in all threads, so it
+ * cannot stay armed. This thread waits for the end of the PID namespace
+ * supervisor instead and then sends SIGTERM to the process.
  */
 static void *esdm_cuse_supervisor_watch(void *unused)
 {
@@ -1566,10 +1567,7 @@ int main_common(const char *_devname, const char *target, const char *semname,
 	CKINT_LOG(esdm_rpcc_init_priv_service(esdm_cuse_interrupt),
 		  "Initialization of dispatcher failed\n");
 
-	/*
-	 * Before the PID namespace below: its init only receives the signals
-	 * it has a handler for.
-	 */
+	/* A PID namespace init only receives signals it has a handler for */
 	esdm_cuse_install_sig_handler();
 
 	/* Enter PID namespace (opt-in via --pid_namespace) */
@@ -1626,8 +1624,8 @@ int main_common(const char *_devname, const char *target, const char *semname,
 		if (se == NULL) {
 			ret = 1;
 		} else {
-			esdm_cuse_session = se;
-			if (esdm_cuse_exit_requested)
+			atomic_store(&esdm_cuse_session, se);
+			if (atomic_load(&esdm_cuse_exit_requested))
 				fuse_session_exit(se);
 
 			if (multithreaded)
@@ -1635,7 +1633,7 @@ int main_common(const char *_devname, const char *target, const char *semname,
 			else
 				ret = fuse_session_loop(se);
 
-			esdm_cuse_session = NULL;
+			atomic_store(&esdm_cuse_session, NULL);
 			cuse_lowlevel_teardown(se);
 			ret = ret ? 1 : 0;
 		}
