@@ -532,10 +532,9 @@ static int esdm_rpc_client_pack(const ProtobufCMessage *message,
 	cs_header->method_index = le_bswap32(method_index);
 	cs_header->message_length = le_bswap32(message_length);
 	/*
-	 * Number the request and remember its method: the server echoes both,
-	 * and the read handler takes only the response that carries them. The
-	 * numbers of a connection never repeat within 2^32 requests, also not
-	 * across its sockets.
+	 * Number the request and remember its method: the server echoes both
+	 * and the read handler takes only the matching response. The numbers
+	 * never repeat within 2^32 requests, also not across its sockets.
 	 */
 	rpc_conn->request_id++;
 	rpc_conn->method_index = method_index;
@@ -647,14 +646,15 @@ esdm_rpc_client_read_handler(esdm_rpc_client_connection_t *rpc_conn,
 				continue;
 			}
 
-			ret = -errno;
 			esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC,
-				    "Read failed: %s\n", strerror(-ret));
+				    "Read failed: %s\n", strerror(errno));
 			/*
 			 * The request is in flight: drop the socket so that a
-			 * late answer cannot pass for the next one.
+			 * late answer cannot pass for the next one. The outcome
+			 * is unknown, which callers tell by -EPROTO.
 			 */
 			reset_conn_socket(rpc_conn);
+			ret = -EPROTO;
 			break;
 		}
 
@@ -691,11 +691,9 @@ esdm_rpc_client_read_handler(esdm_rpc_client_connection_t *rpc_conn,
 		/*
 		 * The server echoes the identifier and the method of the
 		 * request it answers. A response with others answers another
-		 * request - one written twice, or one a server lost count of:
-		 * responses are otherwise matched by order alone, and this one
-		 * would be handed out as the answer to the request in flight.
-		 * It is not decoded and the socket, out of step now, is
-		 * dropped by esdm_client_invoke().
+		 * request (one written twice, or one a server lost count of)
+		 * and must not be handed out for the one in flight. It is not
+		 * decoded; esdm_client_invoke() drops the out of step socket.
 		 */
 		if (header->request_id != rpc_conn->request_id ||
 		    header->method_index != rpc_conn->method_index) {
@@ -1012,11 +1010,9 @@ static void esdm_client_invoke(ProtobufCService *service,
 
 		/*
 		 * Re-submitting gives up on the answer to the request just
-		 * sent. Drop the socket so it cannot arrive afterwards: a late
-		 * one would be out of step with the next call, which refuses
-		 * it by its identifier and has to ask again. A socket that
-		 * delivered the answer to another request is out of step
-		 * already.
+		 * sent. Drop the socket so it cannot arrive afterwards, out of
+		 * step with the next call. A socket that delivered the answer
+		 * to another request is out of step already.
 		 */
 		reset_conn_socket(rpc_conn);
 
