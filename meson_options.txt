@@ -33,9 +33,9 @@ option('es_jent_ntg1', type: 'feature', value: 'disabled',
 
 The option enables the NTG.1 mode of the jitter RNG (a BSI AIS 20/31 functionality
 class). This internally also enables FIPS mode and health tests.
-Please make sure, that you configured jitterentropy according to
-entropy estimates on your target platform. Otherwise failing health tests
-may disable the output of this entropy source.
+Configure jitterentropy according to the entropy estimates of the target
+platform. Otherwise failing health tests may disable the output of this
+entropy source.
 
 The mode requires jitterentropy 3.7.0 or later with support for secure
 memory. A jitter RNG operated this way is NTG.1 conformant on its own, so
@@ -48,10 +48,9 @@ option('es_jent_max_mem', type: 'integer', min: -1, max: 20, value: -1,
 
 The jitter RNG performs random accesses on a memory buffer as part of
 its noise source. Use this option to adapt the size of the buffer after
-entropy measurements with different memory sizes. Please consult the
-source code of your jitterentropy version for a current meaning of the
-values. At the time of writing this description text e.g. 16 would allocate
-32 MB.
+entropy measurements with different memory sizes. The jitterentropy
+version in use defines the meaning of the values, see its source code:
+16 stands for 32 MB, for example.
 ''')
 
 option('es_jent_hash_loop_count', type: 'integer', min: -1, max: 7, value: -1,
@@ -59,9 +58,8 @@ option('es_jent_hash_loop_count', type: 'integer', min: -1, max: 7, value: -1,
 
 The jitter RNG performs SHA3-256 iterations as part of
 its noise source. Use this option to adapt the number of iterations.
-Please consult the source code of your jitterentropy version for a current
-meaning of the values. At the time of writing this description text e.g. 3
-would iterate 8 times.
+The jitterentropy version in use defines the meaning of the values, see
+its source code: 3 stands for 8 iterations, for example.
 ''')
 
 option('es_jent_all_caches', type: 'feature', value: 'disabled',
@@ -142,9 +140,11 @@ limit that this value must be in the range between 0 and 256.
 When configuring this value to 0, the kernel RNG entropy source will provide
 256 bits of data without being credited to contain entropy.
 
-Note: This value is set to 0 automatically when booting the kernel in FIPS
-mode (with fips=1 kernel command line option). This is due to the fact that
-random.c is not SP800-90B compliant.
+Note: The ESDM credits the kernel RNG with no entropy whenever the SP800-90C
+oversampling is in effect, e.g. with the kernel booted in FIPS mode
+(fips=1), as random.c is not SP800-90B compliant. The same holds while the
+scheduler-based entropy source of the kernel module is credited, as its
+events depend on the interrupts.
 ''')
 
 ################################################################################
@@ -183,15 +183,16 @@ ES configuration done in the kernel module - see kernel module code.
 
 The option defines the amount of entropy the ESDM applies to 256 bits of
 data obtained from the interrupt entropy source. The ESDM enforces the
-limit that this value must be between 0 and 256 bits. Note, this entropy
-rate is applied on the entropy value reported by the interrupt-ES kernel
-module.
+limit that this value must be between 0 and 256 bits of entropy. Note, this
+entropy rate is applied on the entropy value reported by the interrupt-ES
+kernel module.
 
 Note, this value caps the interrupt ES kernel module value!
 
-Note 2: The events for the interrupt-based and scheduler-based ES
-both have some dependencies. Thus it is not permissible to award both
-entropy sources an entropy rate greater than zero.
+Note 2: The events of the interrupt-based and scheduler-based ES, of the
+kernel module and of eBPF alike, depend on each other. At most one of
+es_irq_entropy_rate, es_sched_entropy_rate, es_irq_ebpf_entropy_rate and
+es_sched_ebpf_entropy_rate may be greater than zero.
 ''')
 
 ################################################################################
@@ -234,15 +235,16 @@ ES configuration done in the kernel module - see kernel module code.
 
 The option defines the amount of entropy the ESDM applies to 256 bits of
 data obtained from the scheduler entropy source. The ESDM enforces the
-limit that this value must be between 0 and 256 bits. Note, this entropy
-rate is applied on the entropy value reported by the scheduler-ES kernel
-module.
+limit that this value must be between 0 and 256 bits of entropy. Note, this
+entropy rate is applied on the entropy value reported by the scheduler-ES
+kernel module.
 
 Note, this value caps the scheduler ES kernel module value!
 
-Note 2: The events for the interrupt-based and scheduler-based ES
-both have some dependencies. Thus it is not permissible to award both
-entropy sources an entropy rate greater than zero.
+Note 2: The events of the interrupt-based and scheduler-based ES, of the
+kernel module and of eBPF alike, depend on each other. At most one of
+es_irq_entropy_rate, es_sched_entropy_rate, es_irq_ebpf_entropy_rate and
+es_sched_ebpf_entropy_rate may be greater than zero.
 ''')
 
 ################################################################################
@@ -279,7 +281,7 @@ may have an entropy rate greater than zero.
 
 The BPF programs are loaded during the privileged
 initialization phase of the ESDM server (root or
-CAP_BPF + CAP_PERF_MON required).
+CAP_BPF + CAP_PERFMON required).
 ''')
 
 # Option for: ESDM_SCHED_EBPF_ENTROPY_RATE
@@ -559,7 +561,7 @@ jitterentropy 3.8.0 - is selected by its name here, or with esdm-server
 
 # Option for: ESDM_JENT_KERNEL_ENTROPY_RATE
 option('es_jent_kernel_entropy_rate', type: 'integer', min: 0, max: 256, value: 256,
-       description:'''kernel-based jitter entropy source entropy rate.
+       description:'''Kernel-based jitter entropy source entropy rate.
 
 The option defines the amount of entropy the ESDM applies to 256
 bits of data obtained from the kernel jitter entropy source. The ESDM
@@ -750,7 +752,7 @@ option('drng_reseed_threshold_bits', type: 'integer', value: 0xffffffff,
        description: '''Output bits after which a DRNG instance tries to reseed.
 
        Besides request count based reseeding, this option can
-       be used to enable request size (Bit) based reseeding. Set this to
+       be used to enable reseeding based on the request size in bits. Set this to
        UINT32_MAX (0xffffffff) to disable it (default).
 
        Request size based reseeding works in two stages.
@@ -759,12 +761,12 @@ option('drng_reseed_threshold_bits', type: 'integer', value: 0xffffffff,
 
        If this was unsuccessful multiple times, the DRNG changes into
        the unseeded state after 'drng_max_reseed_bits' bits.
-       Therefore 'drng_max_reseed_bits' always has to be larger than
+       Therefore 'drng_max_reseed_bits' must not be smaller than
        'drng_reseed_threshold_bits'.
 
        Set this setting to anything lower than 131072 (2**17) to enforce
-       DRG.4.10 of AIS 20/31 Version 3.0. E.g. 65536 (2**16) and
-       'drng_max_reseed_bits' to 131072 (2**17).
+       DRG.4.10 of AIS 20/31 Version 3.0, for example to 65536 (2**16)
+       with 'drng_max_reseed_bits' at 131072 (2**17).
 
        When the options sp80090c, fips140 and/or ais2031_drg4 are defined,
        'drng_max_reseed_bits' is capped at 131072 (2**17) and this option
@@ -911,21 +913,23 @@ option('linux-getrandom', type: 'feature', value: 'enabled',
        description: 'Enable the Linux getrandom system call support.')
 
 option('linux-getrandom-num-nodes', type: 'integer', value: 1, min: 0, max: 64,
-       description: 'Number of DRNG nodes to allocate for getrandom. 0 means no limit.')
+       description: '''Number of DRNG nodes to allocate for getrandom.
+
+       0 means no limit.
+       ''')
 
 option('openssl-rand-provider', type: 'feature', value: 'disabled',
        description: '''Enable the OpenSSL >= 3 RAND/SEED-SRC provider support.
 
-Please note, that this is a ESDM frontend, which can provide random numbers
-originated in ESDM to applications based on OpenSSL. Use -Dcrypto_backend=openssl
-if you want to use the OpenSSL as a provider for ESDM-internal crypto algorithms,
-like hash algorithms.
+This is an ESDM frontend: it provides random numbers of the ESDM to
+applications based on OpenSSL. Use -Dcrypto_backend=openssl to have OpenSSL
+provide the crypto algorithms of the ESDM itself, like the hash.
 ''')
 
 option('linux-reseed-interval', type: 'integer', value: 120,
-       description: 'interval between forced Linux kernel RNG reseeds (in seconds)')
+       description: 'Interval between forced Linux kernel RNG reseeds in seconds')
 option('linux-reseed-entropy-count', type: 'integer', value: 0, min: 0, max: 512,
-       description: 'amount of entropy to account on kernel reseed (without es_irq)')
+       description: 'Amount of entropy to account on a kernel reseed (without es_irq)')
 
 option('esdm-server', type: 'feature', value: 'enabled',
        description: 'Enable the ESDM server')
@@ -961,7 +965,7 @@ reads the ESDM through this interface: it needs a server built with it.
 ''')
 
 option('esdm-server-rpc-path-unprivileged', type: 'string', value: '/run',
-       description: '''Sets the base path of ESDM's RPC sockets (default: /run)
+       description: '''Base path of the unprivileged RPC socket of the ESDM.
 
        If this value is changed from the default, custom systemd units need to be adapted accordingly
        by the integrator of ESDM (if systemd is used at all).
@@ -971,7 +975,7 @@ option('esdm-server-rpc-path-unprivileged', type: 'string', value: '/run',
        ''')
 
 option('esdm-server-egd-socket-path', type: 'string', value: '/run/esdm-egd.socket',
-       description: '''Path of the optional EGD compatibility socket (default: /run/esdm-egd.socket)
+       description: '''Path of the optional EGD compatibility socket.
 
        The path is used by the esdm-server-egd.socket systemd unit. The EGD
        interface is opt-in: it is only served when that socket unit is started
@@ -993,7 +997,7 @@ option('esdm-server-egd-pr-socket-path', type: 'string', value: '/run/esdm-egd-p
        ''')
 
 option('esdm-server-rpc-path-privileged', type: 'string', value: '/run',
-       description: '''Sets the base path of ESDM's RPC sockets (default: /run)
+       description: '''Base path of the privileged RPC socket of the ESDM.
 
        If this value is changed from the default, custom systemd units need to be adapted accordingly
        by the integrator of ESDM (if systemd is used at all).
@@ -1073,7 +1077,7 @@ further and a high rate of short connections may saturate them.
 ################################################################################
 
 option('validation-helpers', type: 'feature', value: 'disabled',
-       description: 'Enabled build of entropy validation helpers for esdm_es.')
+       description: 'Build the entropy validation helpers for esdm_es.')
 
 option('esdm-cdev-check', type: 'feature', value: 'disabled',
        description: '''Install esdm-cdev-check, the checks of the esdm_cdev kernel module.
