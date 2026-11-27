@@ -55,7 +55,7 @@ jobs:
           # The kernels of a system are the suffixes of its module outputs,
           # e.g. esdm_es_6_18 and esdm_cdev_6_18 -> 6_18.
           kernels_of() {
-            jq -c '[ .[] | capture("^esdm_(es|cdev)_(?<k>.+)$").k ] | unique'
+            jq -c '[ .[] | capture("^esdm_(es|cdev)_(?!events_)(?<k>.+)$").k ] | unique'
           }
           kernels=$(kernels_of <<<"$packages")
           kernels_aarch64=$(kernels_of <<<"$packages_aarch64")
