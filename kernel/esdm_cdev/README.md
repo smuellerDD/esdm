@@ -46,7 +46,10 @@ any time: the module connects when it is first used and reconnects on its own.
 | `timeout_ms`  | 5000                   | Bound on connecting and on every transfer, 100 to 60000, writable at runtime |
 
 The module holds four connections to the ESDM, each serving one request at a
-time - a read of up to 64 KiB, or a write of as much.
+time - a read of up to 64 KiB, or a write of as much. A request that finds all
+of them in use waits for one. A released connection wakes one waiting request,
+and a request that leaves the wait with a connection wakes the next one, so
+that no request is left waiting next to a free connection.
 
 ## The Devices
 
