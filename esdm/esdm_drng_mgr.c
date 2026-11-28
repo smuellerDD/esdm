@@ -337,11 +337,9 @@ out:
 
 /* Initialize the default DRNG during start time and perform its seeding */
 /*
- * A fork copies the DRNG states into the child, which would hand out the same
- * bits as the parent until a reseed - and has none of the threads that seed.
- * A forked process therefore gets no output at all. The handler only records
- * the fork: nothing else is safe in the child of a threaded process, whose
- * locks may be held by threads that do not exist there.
+ * A forked child would hand out the same bits as the parent and has no thread
+ * that seeds: it gets no output at all. The handler only records the fork, as
+ * the locks may be held by threads that do not exist in the child.
  */
 static atomic_bool esdm_drng_mgr_forked = false;
 static pthread_once_t esdm_drng_mgr_atfork_once = PTHREAD_ONCE_INIT;
@@ -362,10 +360,8 @@ static bool esdm_drng_cb_builtin(const struct esdm_drng_cb *cb)
 }
 
 /*
- * Clear the copy of a DRNG state the child got, without its lock. The state
- * of another crypto library stays: releasing it calls into a library whose
- * locks may be held, and a child hanging in fork() is worse than a copy it
- * can never output.
+ * Clear the child's copy of a DRNG state, without its lock. The state of
+ * another crypto library stays: releasing it may hang on a lock held there.
  */
 static void esdm_drng_wipe_forked(struct esdm_drng *drng)
 {
@@ -421,11 +417,7 @@ static int esdm_drng_mgr_check_forked(void)
 	return -EOPNOTSUPP;
 }
 
-/*
- * esdm_fini() is final - see esdm_finalized(): the DRNG states are released
- * and the entropy sources shut down. An output call serves nothing after it,
- * and collects nothing from sources that are gone.
- */
+/* esdm_fini() is final - see esdm_finalized(): no output call is served */
 static int esdm_drng_mgr_check_finalized(void)
 {
 	return atomic_load(&esdm_drng_mgr_terminate) ? -EOPNOTSUPP : 0;
@@ -2115,10 +2107,8 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 			injected = esdm_drng_seed_es(drng, "regular", false);
 
 			/*
-			 * esdm_fini() released the state while this request
-			 * waited for the lock: nothing was injected, which is
-			 * not the lack of fresh entropy the checks below are
-			 * for - see the guard further down.
+			 * esdm_fini() released the state meanwhile: not the
+			 * lack of fresh entropy checked below.
 			 */
 			if (!drng->drng) {
 				mutex_w_unlock(&drng->lock);
@@ -2126,9 +2116,8 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 			}
 
 			/*
-			 * Like every DRNG, it serves only once fully seeded:
-			 * until then, each request tries the initial full seed
-			 * again.
+			 * Serves only once fully seeded: until then, each
+			 * request tries the initial full seed again.
 			 */
 			if (!atomic_load(&drng->initiated)) {
 				mutex_w_unlock(&drng->lock);
@@ -2328,25 +2317,10 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 	return processed;
 }
 
-static ssize_t esdm_drng_get_sleep_live(uint8_t *outbuf, size_t outbuflen,
-					bool pr, bool nonblock);
-
 static ssize_t esdm_drng_get_sleep(uint8_t *outbuf, size_t outbuflen, bool pr,
 				   bool nonblock)
 {
-	int ret = esdm_drng_mgr_check_forked();
-
-	if (!ret)
-		ret = esdm_drng_mgr_check_finalized();
-
-	return ret ? ret : esdm_drng_get_sleep_live(outbuf, outbuflen, pr,
-						   nonblock);
-}
-
-static ssize_t esdm_drng_get_sleep_live(uint8_t *outbuf, size_t outbuflen,
-					bool pr, bool nonblock)
-{
-	struct esdm_drng **esdm_drng = esdm_drng_get_instances();
+	struct esdm_drng **esdm_drng;
 	struct esdm_drng *drng = &esdm_drng_init;
 	/*
 	 * Bound by the published array size, not only the live config:
@@ -2360,6 +2334,14 @@ static ssize_t esdm_drng_get_sleep_live(uint8_t *outbuf, size_t outbuflen,
 	ssize_t ret;
 	uint32_t i;
 	uint32_t j;
+
+	ret = esdm_drng_mgr_check_forked();
+	if (!ret)
+		ret = esdm_drng_mgr_check_finalized();
+	if (ret)
+		return ret;
+
+	esdm_drng = esdm_drng_get_instances();
 
 	if (pr) {
 		esdm_logger(
@@ -2737,9 +2719,8 @@ ssize_t esdm_get_seed(uint64_t *buf, size_t nbytes,
 	}
 
 	/*
-	 * The collection may have waited for entropy: a self test failing
-	 * meanwhile holds the seed back as well, wiped. So does esdm_fini(),
-	 * which ends the collection: the sources it ran over are shut down.
+	 * A self test failing or esdm_fini() during the collection, which may
+	 * have waited for entropy, holds the seed back, wiped.
 	 */
 	if (!esdm_selftest_crypto_passed() || esdm_drng_mgr_check_finalized()) {
 		memset_secure(eb, 0, sizeof(*eb));
@@ -2760,7 +2741,7 @@ ssize_t esdm_get_random_bytes_pr(uint8_t *buf, size_t nbytes)
 {
 	ssize_t ret;
 
-	/* What ends this wait other than the seeding is final: no data follows */
+	/* A wait not ended by the seeding ended for good: no data follows */
 	ret = esdm_drng_sleep_while_nonoperational(0);
 	if (ret)
 		return ret;
