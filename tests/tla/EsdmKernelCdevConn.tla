@@ -58,11 +58,11 @@
 (*   as well), partial sends, fatal signals (-EINTR of a privileged        *)
 (*   command), module unload.                                              *)
 (*                                                                         *)
-(* The constants PassOn, Locked, Drop, Commit, Await, Finish and Release   *)
-(* are TRUE for the code; each switches one of its measures off for a      *)
-(* configuration that demonstrates a property failing. WakeNext is FALSE   *)
-(* for the code: it switches on a measure the code does not have, see      *)
-(* NoSleeperByFreeConn.                                                    *)
+(* The constants PassOn, Locked, Drop, Commit, Await, Finish, Release and   *)
+(* WakeNext are TRUE for the code; each switches one of its measures off   *)
+(* for a configuration that demonstrates a property failing. WakeNext      *)
+(* FALSE is the code before a waiter that leaves with a connection woke    *)
+(* the next one, see NoSleeperByFreeConn.                                  *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, Sequences, TLC
 
@@ -86,8 +86,8 @@ CONSTANTS
     Finish,      \* a waiter that leaves removes its wait queue entry
     Release,     \* the last reference to a connect releases the socket
                  \* nobody took
-    WakeNext     \* not the code: a waiter that leaves with a connection
-                 \* wakes the next waiter
+    WakeNext     \* a waiter that leaves with a connection wakes the next
+                 \* waiter
 
 Conns == 1..NC
 WorkSeq == SubSeq(<<"w1", "w2", "w3", "w4">>, 1, MaxWorks)
@@ -238,9 +238,9 @@ g3: either {
         tmo := TRUE;
     };
     goto g1;
-    \* TASK_RUNNING; a wakeup taken is passed on, else the entry removed,
-    \* under the lock of the wait queue. With WakeNext a waiter that leaves
-    \* with a connection wakes the next one as well.
+    \* TASK_RUNNING; under the lock of the wait queue the entry is removed
+    \* unless a wakeup took it, and the next waiter is woken when a wakeup
+    \* was taken (PassOn) or the waiter leaves with a connection (WakeNext)
 g4: cst[self] := "run";
 g6: with (q = IF InQ(cq, self) /\ Finish
                  THEN RemoveAt(cq, CHOOSE j \in 1..Len(cq) : cq[j] = self)
@@ -1164,13 +1164,14 @@ Unattended ==
 NoSleeperByIdlePool == ~(Unattended /\ \A c \in Conns : lk[c] = NoProc)
 
 \* No free connection is left with sleepers, the aim esdm_cdev_conn_get()
-\* states for passing a wakeup on. It holds with one connection, where it
-\* is NoSleeperByIdlePool. With several it does not hold for the code: the
-\* scan of esdm_cdev_conn_try() is not atomic. A waiter has looked at a
-\* connection that is freed behind its scan; the wakeup for that one goes
-\* to another waiter, which takes the connection the first one was about
-\* to look at. The first one then sleeps by the free connection until the
-\* other one releases its connection (configuration ScanRace).
+\* states for its wakeups. With one connection it is NoSleeperByIdlePool.
+\* With several it needs WakeNext: the scan of esdm_cdev_conn_try() is not
+\* atomic. A waiter has looked at a connection that is freed behind its
+\* scan; the wakeup for that one goes to another waiter, which takes the
+\* connection the first one was about to look at. Without WakeNext the
+\* first one then sleeps by the free connection until the other one
+\* releases its connection (configuration ScanRace); with it, the other
+\* one wakes it as it leaves with its connection.
 NoSleeperByFreeConn == ~(Unattended /\ \E c \in Conns : lk[c] = NoProc)
 
 -----------------------------------------------------------------------------

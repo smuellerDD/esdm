@@ -338,6 +338,7 @@ static struct esdm_cdev_conn *esdm_cdev_conn_try(unsigned int start)
  *
  * The waits are exclusive: a freed connection wakes one waiter, not all of
  * them to race for it - with many readers, that starved the other requests.
+ * A waiter that gets a connection wakes one more, see below.
  */
 static struct esdm_cdev_conn *esdm_cdev_conn_get(void)
 {
@@ -345,6 +346,7 @@ static struct esdm_cdev_conn *esdm_cdev_conn_get(void)
 	struct esdm_cdev_conn *conn;
 	unsigned int start;
 	int ret = -ETIMEDOUT;
+	bool woken;
 	DEFINE_WAIT(wait);
 
 	start = (unsigned int)atomic_inc_return(&esdm_cdev_conn_next);
@@ -366,16 +368,31 @@ static struct esdm_cdev_conn *esdm_cdev_conn_get(void)
 	}
 
 	/*
-	 * finish_wait(), but a wakeup taken since the last prepare may be for
-	 * another freed connection than the one taken, if any: pass it on, so
-	 * that no free connection is left with sleepers.
+	 * finish_wait(), and a wakeup for the next waiter in two cases, so
+	 * that no waiter is left asleep next to a free connection with nobody
+	 * on the way to it.
+	 *
+	 * A wakeup taken since the last prepare may be for another freed
+	 * connection than the one taken, if any: it is passed on.
+	 *
+	 * A waiter that leaves with a connection wakes the next one. The scan
+	 * of esdm_cdev_conn_try() is not atomic: a connection may be freed
+	 * behind the scan of a waiter, and the wakeup for it go to another
+	 * waiter, which takes the connection the first one is about to look
+	 * at. The first one would then sleep next to the freed connection
+	 * until the next release or its timeout. The waiter woken here looks
+	 * again; if it finds nothing, it sleeps again, at the end of the
+	 * queue, and wakes nobody: a release costs two wakeups at most while
+	 * requests wait, and no wakeup begets another without a connection
+	 * taken.
 	 */
 	__set_current_state(TASK_RUNNING);
 	spin_lock_irq(&esdm_cdev_conn_wait.lock);
-	if (list_empty(&wait.entry))
-		wake_up_locked(&esdm_cdev_conn_wait);
-	else
+	woken = list_empty(&wait.entry);
+	if (!woken)
 		list_del_init(&wait.entry);
+	if (woken || conn)
+		wake_up_locked(&esdm_cdev_conn_wait);
 	spin_unlock_irq(&esdm_cdev_conn_wait.lock);
 
 	if (conn)
