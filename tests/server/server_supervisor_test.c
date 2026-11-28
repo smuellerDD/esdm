@@ -100,14 +100,37 @@ static int wait_for_drop(pid_t pid)
 	return 0;
 }
 
+/*
+ * The leak check at the exit of the daemon stops its threads with ptrace(),
+ * which fails for PID 1 of a PID namespace: the daemon would end with 1. The
+ * server tests without the namespace keep the check.
+ */
+#if defined(__SANITIZE_ADDRESS__)
+#define TEST_NO_LEAK_CHECK
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define TEST_NO_LEAK_CHECK
+#endif
+#endif
+
 static void test_supervisor_killed(const char *server)
 {
-	char *server_envp[TEST_ENV_MAX_VARS + 1];
+	char *server_envp[TEST_ENV_MAX_VARS + 2];
 	pid_t supervisor, daemon;
 	int status = 0, ended;
 
 	/* Built before the fork - see test_env_daemon_envp() */
 	test_env_daemon_envp(server_envp, TEST_ENV_MAX_VARS + 1);
+#ifdef TEST_NO_LEAK_CHECK
+	{
+		size_t i = 0;
+
+		while (server_envp[i])
+			i++;
+		server_envp[i++] = (char *)"ASAN_OPTIONS=detect_leaks=0";
+		server_envp[i] = NULL;
+	}
+#endif
 
 	supervisor = fork();
 	if (supervisor < 0) {
