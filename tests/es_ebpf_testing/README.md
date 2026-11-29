@@ -29,8 +29,10 @@ and the ESDM server itself never records raw data.
        ninja -C build
 
 2. Collect at least 1,000,000 deltas **per CPU** as root - the estimator
-   warns below that. The CPUs are separate noise sources, so collect and
-   assess them one at a time. Perform one collection on an idle system and
+   warns below that. An entropy source has one noise source, which every CPU
+   samples: a delta is the time since the preceding event of the same CPU, so
+   that only the deltas of one CPU are consecutive samples. Collect and
+   assess the CPUs one at a time. Perform one collection on an idle system and
    one under load (e.g. `stress-ng --cpu N --io N`):
 
        sudo ./build/tests/es_ebpf_testing/esdm-ebpf-collect \
@@ -42,8 +44,8 @@ and the ESDM server itself never records raw data.
    the CPU it assesses: its own context switches are scheduler events. The
    scheduler source therefore needs a second CPU to collect. Without `--cpu` the deltas of all CPUs go
    into one stream in arrival order, which is convenient for a quick look but
-   mixes independent noise sources and cannot be split again - do not assess
-   it.
+   interleaves the sequences of the CPUs and cannot be split again - do not
+   assess it.
 
    The time stamps are read with `bpf_ktime_get_ns()` (the monotonic clock),
    the same source the deployed entropy sources use - the entropy rate must
