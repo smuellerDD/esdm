@@ -118,8 +118,15 @@ static int esdm_es_events_read(int fd, uint32_t *supported, uint32_t *counts)
 {
 	uint32_t words[ESDM_ES_EVENTS_WORDS];
 
-	if (ioctl(fd, ESDM_ES_EVENTS, words) < 0)
-		return -errno;
+	/*
+	 * A failed call is reported as a failure whatever errno holds: a
+	 * return of 0 says that @supported and @counts are set.
+	 */
+	if (ioctl(fd, ESDM_ES_EVENTS, words) < 0) {
+		int err = errno;
+
+		return err > 0 ? -err : -EIO;
+	}
 
 	*supported = words[0];
 	memcpy(counts, &words[1], sizeof(words) - sizeof(words[0]));

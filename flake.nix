@@ -2823,11 +2823,6 @@
                 ++ flags
                 ++ [
                   "-Dwerror=true"
-                  # Not yet an error: the release build of gcc 16 warns that
-                  # 'supported' may be used uninitialized in
-                  # esdm/esdm_es_events.c (lines 179 and 261), in every
-                  # configuration. Drop this with the warning.
-                  "-Dc_args=-Wno-error=maybe-uninitialized"
                   # Several tests drive the ESDM through its test
                   # perturbation hooks and are compiled out without this.
                   "-Dtestmode=enabled"
