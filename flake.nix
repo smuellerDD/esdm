@@ -1372,10 +1372,12 @@
         ];
         # Only these fonts and the ones typst carries (DejaVu Sans Mono), so
         # that a build looks the same everywhere: Source Serif 4, Source Sans 3
-        # and Source Code Pro of the design document and the slides - their
-        # static OpenType fonts, typst renders the weights of variable ones
-        # wrong -, STIX Two Math of the formulas, Liberation Sans of the
-        # figures and the plots, Font Awesome Free for the symbols.
+        # and Source Code Pro of the design document, the slides, the figures
+        # and the plots - their static OpenType fonts, typst renders the
+        # weights of variable ones wrong -, STIX Two Math of the formulas,
+        # Font Awesome Free for the symbols. Liberation Sans is there for
+        # PlantUML alone, which measures its texts with it; the figures name
+        # Source Sans 3 (see the PlantUML rule of doc/typst/Makefile).
         docFontDirs = [
           "${pkgs.source-serif}/share/fonts/opentype"
           "${pkgs.stix-two}/share/fonts/opentype"
