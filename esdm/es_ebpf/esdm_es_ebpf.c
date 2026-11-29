@@ -170,7 +170,9 @@ void esdm_ebpf_setup_logging(void)
  * (esdm_health_cutoffs.h), indexed by OSR - 1: binomial distribution
  * quantiles for the APT window size of 512 with alpha = 2^-30 (intermittent)
  * and alpha = 2^-60 (permanent) for H = 1/OSR bits per sample. OSR values of
- * 15 and above use the window size as cutoff per FIPS 140-2 IG 9.8.
+ * 15 and above use the window size as cutoff: FIPS 140-3 IG D.K resolution 16
+ * requires the cutoff of the APT of SP800-90B section 4.4.2 to be no larger
+ * than the window size (C <= W).
  */
 static const uint16_t esdm_ebpf_apt_cutoffs[] = ESDM_APT_CUTOFFS;
 static const uint16_t esdm_ebpf_apt_cutoffs_permanent[] =
