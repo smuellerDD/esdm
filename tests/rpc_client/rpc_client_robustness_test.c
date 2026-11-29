@@ -374,6 +374,18 @@ static void test_dup_stop(struct test_dup *d, const char *path)
 	unlink(path);
 }
 
+/* The requests the server took, waiting up to 10 seconds for @expected */
+static int test_dup_requests(struct test_dup *d, int expected)
+{
+	const struct timespec ts = { .tv_nsec = 10000000 };
+	unsigned int i;
+
+	for (i = 0; i < 1000 && atomic_load(&d->requests) < expected; i++)
+		nanosleep(&ts, NULL);
+
+	return atomic_load(&d->requests);
+}
+
 /*
  * The server answers the first request twice. The second answer waits in the
  * socket when the next request goes out, and it echoes the identifier of the
@@ -429,7 +441,12 @@ static int test_dup_once(void)
 		ret2 = esdm_rpcc_rnd_add_entropy(buf, sizeof(buf), 0);
 		esdm_rpcc_fini_priv_service();
 	}
-	requests = atomic_load(&d.requests);
+	/*
+	 * The second call fails on the answer waiting in the socket, without
+	 * waiting for the server to take its request - which the server does
+	 * a moment later on a busy machine.
+	 */
+	requests = test_dup_requests(&d, 2);
 	test_dup_stop(&d, ESDM_RPC_PRIV_SOCKET);
 
 	printf("duplicated answer, add_entropy: calls returned %d and %d, %d request(s) sent\n",
