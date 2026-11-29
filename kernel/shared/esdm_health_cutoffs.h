@@ -39,9 +39,10 @@
  * arbitrary precision. A SageMath script is used to calculate those cutoff
  * values.
  *
- * For any value above 14, this yields the maximal allowable value of 512
- * (by FIPS 140-2 IG 7.19 Resolution # 16, we cannot choose a cutoff value that
- * renders the test unable to fail).
+ * For any value above 14, this yields the maximal allowable value of 512:
+ * FIPS 140-3 IG D.K resolution 16 requires the cutoff of the APT to be no
+ * larger than the window size (C <= W), as FIPS 140-2 IG 7.19 resolution 16
+ * did before it. A larger cutoff would render the test unable to fail.
  *
  * The definitions are for an significance level of 2^-30 and 2^-60
  */
