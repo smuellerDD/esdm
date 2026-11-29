@@ -1522,6 +1522,10 @@
             # The option combination meson refuses on purpose.
             config_rejected = self.packages.${system}.esdm-config-rejected;
 
+            # The fuzz harnesses of tests/fuzz built as fuzzers, and their
+            # seeds replayed - see esdm-fuzz.
+            fuzz_replay = self.packages.${system}.esdm-fuzz;
+
             # The TLA+ models of tests/tla, model checked with TLC by
             # tests/tla/check.sh, without the configurations marked slow.
             # pcal translates a model in place, so they run from a copy.
@@ -2374,6 +2378,91 @@
 
             meta = prev.meta // {
               description = "Log of meson refusing ais2031_drg3 together with ais2031_drg4";
+            };
+          });
+
+          # The fuzz harnesses of tests/fuzz as tests/fuzz/README.md builds
+          # them: with clang, whose libFuzzer makes each harness a fuzzer, and
+          # the address and undefined behaviour sanitizers. The check phase
+          # replays the seeds of every harness - the suite fuzz of meson - so
+          # that a harness that stopped building, or a seed that starts to
+          # fail, is found without anybody going fuzzing. The output holds the
+          # fuzzers:
+          #
+          #   nix build .#esdm-fuzz
+          #   result/libexec/esdm-fuzz/es_ext_protocol_fuzz corpus
+          esdm-fuzz = self.packages.${system}.esdm.overrideAttrs (prev: {
+            pname = "esdm-fuzz";
+
+            nativeBuildInputs = prev.nativeBuildInputs ++ [ pkgs.clang ];
+
+            # The compilers meson finds: the stdenv sets CC and CXX to gcc.
+            preConfigure = (prev.preConfigure or "") + ''
+              export CC=clang CXX=clang++
+            '';
+
+            mesonFlags =
+              (builtins.filter (
+                x:
+                (!lib.hasInfix "b_lto" x)
+                && (!lib.hasInfix "b_sanitize" x)
+                && (!lib.hasInfix "optimization" x)
+                && (!lib.hasInfix "strip" x)
+              ) prev.mesonFlags)
+              ++ [
+                "-Dfuzzing=enabled"
+                "-Db_sanitize=address,undefined"
+                # The sanitizer runtime stays undefined in the shared
+                # libraries at link time.
+                "-Db_lundef=false"
+                "-Db_lto=false"
+                "-Dstrip=false"
+                "-Dtestmode=enabled"
+              ];
+
+            mesonBuildType = "debug";
+            dontStrip = true;
+            separateDebugInfo = false;
+
+            doCheck = true;
+            checkPhase = ''
+              runHook preCheck
+
+              # Without libFuzzer, meson builds the replay drivers alone and
+              # says so in a message: the fuzzers are what this is for.
+              for harness in tests/fuzz/*_fuzz_replay; do
+                if [ ! -x "''${harness%_replay}" ]; then
+                  echo "''${harness%_replay} was not built - no libFuzzer?"
+                  exit 1
+                fi
+              done
+
+              # A finding fails the seed it shows in.
+              export ASAN_OPTIONS="halt_on_error=1 abort_on_error=1"
+              export UBSAN_OPTIONS="halt_on_error=1 abort_on_error=1 print_stacktrace=1"
+              meson test --suite fuzz --print-errorlogs --timeout-multiplier 5
+
+              runHook postCheck
+            '';
+
+            installPhase = ''
+              runHook preInstall
+
+              mkdir -p $out/libexec/esdm-fuzz $out/share/doc/esdm
+              for harness in tests/fuzz/*_fuzz_replay; do
+                cp "$harness" "''${harness%_replay}" $out/libexec/esdm-fuzz/
+              done
+              cp meson-logs/testlog.txt $out/share/doc/esdm/fuzz-testlog.txt
+
+              runHook postInstall
+            '';
+
+            # The output holds the fuzzers, not the programs - so there is no
+            # esdm-server for the inherited FIPS integrity fixup to sign.
+            postFixup = "";
+
+            meta = prev.meta // {
+              description = "Fuzz harnesses of the ESDM, their seeds replayed";
             };
           });
 
