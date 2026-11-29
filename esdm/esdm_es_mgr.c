@@ -633,6 +633,37 @@ bool esdm_fully_seeded(bool do_full_init, uint32_t collected_entropy,
 		esdm_get_seed_entropy_osr(do_full_init, false));
 }
 
+/*
+ * Do collections like @eb bring a seeding closer to the fully seeded level of
+ * esdm_fully_seeded()? The emergency reseeding of esdm_drng_seed_es() adds up
+ * collections while this holds and returns otherwise, so it cannot go on
+ * without an end over sources that never meet the rule.
+ *
+ * Every source that delivered counts towards the entropy in total. The NTG.1
+ * rule of an initial seeding counts per source: one that delivered adds to
+ * its own share only, so the level is in reach with two sources delivering,
+ * or with the jitter RNG delivering where it suffices on its own - see
+ * esdm_ntg1_jent_self_sufficient(). One other source alone does not get
+ * there however often it is collected from.
+ */
+bool esdm_fully_seeded_progress(bool do_full_init, struct entropy_buf *eb)
+{
+	uint32_t i, delivered = 0;
+
+	for_each_esdm_es (i)
+		delivered += !!eb->entropy_es[i].e_bits;
+
+	if (!do_full_init || !esdm_ntg1_2024_compliant())
+		return delivered >= 1;
+
+#ifdef ESDM_ES_JENT
+	if (esdm_jent_ntg1() && eb->entropy_es[esdm_ext_es_jitter].e_bits)
+		return true;
+#endif
+
+	return delivered >= 2;
+}
+
 uint32_t esdm_entropy_rate_eb(struct entropy_buf *eb)
 {
 	uint32_t i, collected_entropy = 0;

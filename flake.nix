@@ -1421,6 +1421,13 @@
             "-Des_cpu_entropy_rate=256"
           ];
 
+          # NTG.1, the Jitter RNG in its NTG.1 mode: the worked example NTG.1
+          # of the chapter
+          ntg1-jent = [
+            "-Dais2031_ntg1=true"
+            "-Des_jent_ntg1=enabled"
+          ];
+
           # DRG.3
           drg3 = [ "-Dais2031_drg3=true" ];
 
@@ -1429,6 +1436,14 @@
             "-Dais2031_drg3=true"
             "-Dais2031_ntg1=true"
             "-Des_cpu_entropy_rate=256"
+          ];
+
+          # DRG.3 seeded by the Jitter RNG in its NTG.1 mode: the worked
+          # example DRG.3 of the chapter
+          drg3-ntg1-jent = [
+            "-Dais2031_drg3=true"
+            "-Dais2031_ntg1=true"
+            "-Des_jent_ntg1=enabled"
           ];
 
           # DRG.4: only a physical source credited, the CPU
@@ -1442,32 +1457,6 @@
             "-Des_jent_kernel_entropy_rate=0"
             "-Des_kernel_entropy_rate=0"
             "-Des_cpu_entropy_rate=256"
-          ];
-        };
-
-        # Documented as well, and built as esdm-config-<name>, but no check:
-        # the worked examples NTG.1 and DRG.3 of the chapter, which operate
-        # the Jitter RNG in its NTG.1 mode (es_jent_ntg1). In such a build,
-        # the seeding of a DRNG does not return while the Jitter RNG is
-        # credited with no entropy and one other entropy source delivers: the
-        # loop of esdm_drng_seed_es() goes on as long as one source delivers,
-        # and esdm_fully_seeded() takes the Jitter RNG or two sources only.
-        # Three tests credit one other source alone and time out - "External
-        # ES self test before the initial seeding" and "ESDM seed entropy -
-        # CPU ES", with and without FIPS. They become checks once the seeding
-        # returns.
-        complianceConfigurationsFailing = {
-          # NTG.1, the Jitter RNG in its NTG.1 mode
-          ntg1-jent = [
-            "-Dais2031_ntg1=true"
-            "-Des_jent_ntg1=enabled"
-          ];
-
-          # DRG.3 seeded by the Jitter RNG in its NTG.1 mode
-          drg3-ntg1-jent = [
-            "-Dais2031_drg3=true"
-            "-Dais2031_ntg1=true"
-            "-Des_jent_ntg1=enabled"
           ];
         };
 
@@ -2867,7 +2856,7 @@
               };
             })
           )
-        ) (complianceConfigurations // complianceConfigurationsFailing)
+        ) complianceConfigurations
         # One out-of-tree esdm_es module build per defined kernel, e.g.
         # esdm_es_6_6 / esdm_es_latest, with the warnings of W=1 as errors.
         # These carry the debugfs testing interfaces, so they stay compiled

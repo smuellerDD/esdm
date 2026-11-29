@@ -99,7 +99,8 @@ jobs:
                          <<<"$checks")
           missing=$(jq -rn --argjson u "$userspace" '
             ["config_sp80090c", "config_fips140", "config_ntg1",
-             "config_drg3", "config_drg3-ntg1", "config_drg4",
+             "config_ntg1-jent", "config_drg3", "config_drg3-ntg1",
+             "config_drg3-ntg1-jent", "config_drg4",
              "config_rejected", "fuzz_replay"]
             - $u | join(" ")')
           if [ -n "$missing" ]; then
