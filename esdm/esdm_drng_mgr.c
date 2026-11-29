@@ -862,10 +862,9 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 			   addtl __aligned(ESDM_KCAPI_ALIGN),
 		collected_seedbuf;
 	uint32_t requested_bits, collected_entropy = 0, injected_entropy = 0;
-	unsigned int i, num_es_delivered = 0, reset_generation;
-	bool seeded = false, reached = false, stale = false;
+	unsigned int i, reset_generation;
+	bool seeded = false, reached = false, stale = false, progress = false;
 	bool pr = (drng == &esdm_drng_pr);
-	unsigned int es_delivered_threshold = 1;
 	bool do_full_init =
 		(drng == &esdm_drng_pr && !atomic_load(&drng->initiated)) ||
 		(drng != &esdm_drng_pr && !atomic_load(&drng->fully_seeded));
@@ -888,22 +887,9 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 	memset(&seedbuf, 0, sizeof(seedbuf));
 	memset(&addtl, 0, sizeof(addtl));
 
-	/*
-	 * NTG.1 needs two entropy sources to deliver, so keep the emergency
-	 * reseeding loop below going as long as that many contribute. An NTG.1
-	 * conformant jitter RNG is a sufficient source on its own, in which
-	 * case one delivering source keeps the loop alive - whether the
-	 * collected entropy is acceptable remains esdm_fully_seeded()'s call.
-	 */
-	if (esdm_ntg1_2024_compliant() && do_full_init && !esdm_jent_ntg1())
-		es_delivered_threshold = 2;
-
 	do {
 		uint32_t seed_entropy;
 		bool fully_seeded;
-
-		/* Count the number of ES which delivered entropy */
-		num_es_delivered = 0;
 
 		if (collected_entropy) {
 			esdm_logger(
@@ -956,8 +942,14 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 			else
 				collected_seedbuf.entropy_es[i].e_bits +=
 					seedbuf.entropy_es[i].e_bits;
-			num_es_delivered += !!seedbuf.entropy_es[i].e_bits;
 		}
+
+		/*
+		 * Whether a further collection like this one gets closer to the
+		 * fully seeded level, by the rule that applies now: with @lock
+		 * the DRNG may have left the fully seeded state since the call.
+		 */
+		progress = esdm_fully_seeded_progress(do_full_init, &seedbuf);
 
 		/*
 		 * Inject seed data into DRNG
@@ -1011,7 +1003,8 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 	 * entropy, keep doing it until we reached fully seeded level for
 	 * at least one DRNG. This operation is not continued if the
 	 * ES do not deliver entropy such that we cannot reach the fully seeded
-	 * level.
+	 * level - see esdm_fully_seeded_progress(). The DRNG then stays as it
+	 * is, and the next seeding tries again.
 	 *
 	 * The emergency reseeding implies that the consecutively injected
 	 * entropy can be added up. This is applicable due to the fact that
@@ -1022,8 +1015,7 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 	 * the DRNG is fully seeded: a forced reseed of a fully seeded DRNG adds
 	 * up collections the same way - see esdm_drng_reseed_seed_locked().
 	 */
-	} while (forced && !reached &&
-		 num_es_delivered >= es_delivered_threshold &&
+	} while (forced && !reached && progress &&
 		 !atomic_load(&esdm_drng_mgr_terminate) &&
 		 !esdm_selftest_crypto_failed());
 

@@ -140,6 +140,14 @@ if get_option('esdm-server').enabled()
 		dependencies: dependencies_server,
 	)
 
+	esdm_ntg1_one_source_test = executable(
+		'esdm_ntg1_one_source_test',
+		[ esdm_ipc_ns, 'esdm_ntg1_one_source_test.c' ],
+		include_directories: include_dirs_server,
+		link_with: esdm_static_lib,
+		dependencies: dependencies_server,
+	)
+
 	test('ESDM API call esdm_status', esdm_status_test, suite: 'core')
 	test('ESDM status text', esdm_status_text_test, suite: 'core')
 	test('ESDM API call esdm_version', esdm_version_test, suite: 'core')
@@ -225,6 +233,11 @@ if get_option('esdm-server').enabled()
 
 	test('ESDM NTG.1 seeding strategy', esdm_ntg1_seeding_test,
 		suite: 'core')
+
+	# Skips unless the build has the NTG.1 seeding strategy, the test mode
+	# and the Jitter RNG.
+	test('ESDM NTG.1 seeding with one entropy source that delivers',
+		esdm_ntg1_one_source_test, timeout: 120, suite: 'core')
 
 	test('ESDM asynchronous reseed worker', esdm_reseed_worker_test,
 		timeout: 120,
