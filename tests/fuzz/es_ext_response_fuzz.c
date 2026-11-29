@@ -191,8 +191,8 @@ static bool fuzz_serve_conn(int fd)
 
 		do {
 			len = fuzz_next_record(&rec, &more);
-			if (!len || send(fd, rec, len, MSG_NOSIGNAL) !=
-					    (ssize_t)len)
+			if (!len ||
+			    send(fd, rec, len, MSG_NOSIGNAL) != (ssize_t)len)
 				return true;
 		} while (more);
 	}
@@ -648,24 +648,23 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	static const uint8_t script_monitor[] = { fuzz_call_monitor,
 						  fuzz_call_state,
 						  fuzz_call_level, 1, 0 };
-	static const uint8_t script_selftest[] = { fuzz_call_selftest,
-						   fuzz_call_get,   1, 0,
-						   fuzz_call_state,
-						   fuzz_call_selftest,
-						   fuzz_call_get,   1, 0 };
+	static const uint8_t script_selftest[] = {
+		fuzz_call_selftest, fuzz_call_get, 1, 0, fuzz_call_state,
+		fuzz_call_selftest, fuzz_call_get, 1, 0
+	};
 	/* A seeding failing, the monitor probing, a seeding again */
-	static const uint8_t script_probe[] = { fuzz_call_get,	   1, 0,
-						fuzz_call_state,
-						fuzz_call_monitor,
-						fuzz_call_get,	   1, 0 };
+	static const uint8_t script_probe[] = {
+		fuzz_call_get, 1, 0, fuzz_call_state, fuzz_call_monitor,
+		fuzz_call_get, 1, 0
+	};
 	static const uint8_t script_state[] = { fuzz_call_state };
 	static const uint8_t script_restart[] = { fuzz_call_restart,
 						  fuzz_call_get, 1, 0 };
 	/* The connection lost, made again by the monitor */
-	static const uint8_t script_reconnect[] = { fuzz_call_get,     1, 0,
-						    fuzz_call_monitor,
-						    fuzz_call_get,     1, 0,
-						    fuzz_call_state };
+	static const uint8_t script_reconnect[] = {
+		fuzz_call_get, 1, 0, fuzz_call_monitor,
+		fuzz_call_get, 1, 0, fuzz_call_state
+	};
 	static uint8_t too_long[ESDM_ES_EXT_PROTO_MSG_MAX + 1];
 
 	if (fuzz_num_seeds) {

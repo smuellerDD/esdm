@@ -1,4 +1,4 @@
-# Fuzz harnesses for the RPC interfaces. Each is built twice: as a libFuzzer
+# Fuzz harnesses for the interfaces. Each is built twice: as a libFuzzer
 # binary, and with the seed-replaying driver in fuzz_driver.c, which needs no
 # fuzzing engine and runs in the ordinary test suite.
 
@@ -124,6 +124,60 @@ if get_option('esdm-server-egd').enabled()
 			'include': include_dirs_egd_client,
 			'deps': [ dependency('threads') ],
 			'link': [ esdm_common_static_lib ],
+		},
+	]
+endif
+
+# The external entropy source protocol, a socket of its own between the ESDM
+# and the provider of a source, each of which parses what the other one sent.
+if get_option('es_ext').enabled() or get_option('esdm-es-ext').enabled()
+	fuzz_targets += [
+		# The checks both sides compile, called directly: no sockets, no
+		# ESDM, and therefore the harness that gets through the most inputs.
+		{
+			'name': 'es_ext_protocol',
+			'sources': [ es_ext_proto_src,
+				     files('es_ext_protocol_fuzz.c') ],
+			'include': include_dirs_es_ext,
+			'deps': [ protobuf_c_dep, json_c_dep ],
+			'link': [ esdm_common_static_lib ],
+		},
+	]
+endif
+
+if get_option('esdm-es-ext').enabled()
+	fuzz_targets += [
+		# The requests the provider server of libesdm_es_ext takes off its
+		# socket, served by the server built from its source with a source
+		# of the harness behind it. The harness is the client.
+		{
+			'name': 'es_ext_request',
+			'sources': [ files('../../es-ext/esdm_es_ext_server.c'),
+				     es_ext_proto_src,
+				     files('es_ext_request_fuzz.c') ],
+			'include': include_dirs_es_ext,
+			'deps': [ dependency('threads'), protobuf_c_dep,
+				  json_c_dep ],
+			'link': [ esdm_common_static_lib ],
+		},
+	]
+endif
+
+if get_option('es_ext').enabled()
+	fuzz_targets += [
+		# The responses the ESDM takes from a provider: its external entropy
+		# source, built from the sources of the ESDM. The answers come from
+		# the harness, which is the impostor the ESDM is connected to. No
+		# pause between two connection attempts, so one input can lose its
+		# provider and get the next one.
+		{
+			'name': 'es_ext_response',
+			'sources': [ common_src, crypto_src, esdm_src,
+				     files('es_ext_response_fuzz.c') ],
+			'include': include_dirs_server,
+			'deps': dependencies_esdm_lib + [ protobuf_c_dep ],
+			'link': [ ],
+			'c_args': [ '-DESDM_EXT_RETRY_INTERVAL_SEC=0' ],
 		},
 	]
 endif
