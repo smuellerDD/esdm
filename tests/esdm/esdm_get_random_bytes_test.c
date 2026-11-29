@@ -17,19 +17,26 @@
  * DAMAGE.
  */
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "esdm.h"
 #include "esdm_logger.h"
 #include "test_pertubation.h"
 
+/* -EAGAIN is asked again this often, 50 ms apart: 30 seconds */
+#define TEST_RETRIES 600
+
 int main(int argc, char *argv[])
 {
 	uint8_t buf[1024 * 1024];
 	uint8_t zero[sizeof(buf)];
 	size_t len = sizeof(buf);
+	const struct timespec pause = { .tv_sec = 0, .tv_nsec = 50000000 };
+	unsigned int retries = 0;
 	int ret;
 
 	(void)argc;
@@ -55,11 +62,22 @@ int main(int argc, char *argv[])
 
 		memset(buf, 0, len);
 
+		/*
+		 * Never waits: short where a DRNG reaches its maximum without
+		 * a full reseed, -EAGAIN while every DRNG waits for its reseed
+		 */
 		rc = esdm_get_random_bytes(buf, len);
-		if (rc < 0) {
-			ret = (int)ret;
+		if (rc == -EAGAIN && retries++ < TEST_RETRIES) {
+			nanosleep(&pause, NULL);
+			continue;
+		}
+		if (rc <= 0) {
+			printf("esdm_get_random_bytes failed: %zd\n", rc);
+			ret = 1;
 			goto out;
 		}
+		retries = 0;
+		len = (size_t)rc;
 
 		if (!memcmp(zero, buf, len)) {
 			printf("output buffer is zero!\n");
