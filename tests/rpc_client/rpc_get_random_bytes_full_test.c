@@ -75,8 +75,10 @@ int main(int argc, char *argv[])
 		memset(buf, 0, len);
 
 		rc = esdm_rpcc_get_random_bytes_full(buf, len);
-		if (rc < 0) {
-			ret = (int)ret;
+		/* The client call waits for the whole buffer or fails */
+		if (rc != (ssize_t)len) {
+			printf("get_random_bytes_full failed: %zd\n", rc);
+			ret = 1;
 			goto out;
 		}
 
