@@ -1398,6 +1398,93 @@
           export DRAWIO=drawio
           ${docFontEnv}
         '';
+
+        # The compliant configurations of the design document (chapter
+        # Compliant Configurations), each with the meson options the chapter
+        # names for it and none of the other compliance options. The package
+        # esdm-config-<name> builds one with warnings as errors and runs the
+        # meson test suite, the check config_<name> is that package, and the
+        # workflow Nix runs each check as a job. A configuration documented
+        # there gets an entry here.
+        complianceConfigurations = {
+          # SP 800-90C without the FIPS 140 mode
+          sp80090c = [ "-Dsp80090c=true" ];
+
+          # SP 800-90C and FIPS 140-3. The FIPS mode is entered at runtime,
+          # by a kernel booted with fips=1: not in the sandbox of a build.
+          fips140 = [ "-Dfips140=true" ];
+
+          # NTG.1 with two entropy sources that deliver 240 bits each. The
+          # sandbox of a build has the Jitter RNG and the CPU.
+          ntg1 = [
+            "-Dais2031_ntg1=true"
+            "-Des_cpu_entropy_rate=256"
+          ];
+
+          # DRG.3
+          drg3 = [ "-Dais2031_drg3=true" ];
+
+          # DRG.3 seeded by the two entropy sources of NTG.1
+          drg3-ntg1 = [
+            "-Dais2031_drg3=true"
+            "-Dais2031_ntg1=true"
+            "-Des_cpu_entropy_rate=256"
+          ];
+
+          # DRG.4: only a physical source credited, the CPU
+          drg4 = [
+            "-Dais2031_drg4=true"
+            "-Des_irq_entropy_rate=0"
+            "-Des_sched_entropy_rate=0"
+            "-Des_irq_ebpf_entropy_rate=0"
+            "-Des_sched_ebpf_entropy_rate=0"
+            "-Des_jent_entropy_rate=0"
+            "-Des_jent_kernel_entropy_rate=0"
+            "-Des_kernel_entropy_rate=0"
+            "-Des_cpu_entropy_rate=256"
+          ];
+        };
+
+        # Documented as well, and built as esdm-config-<name>, but no check:
+        # the worked examples NTG.1 and DRG.3 of the chapter, which operate
+        # the Jitter RNG in its NTG.1 mode (es_jent_ntg1). In such a build,
+        # the seeding of a DRNG does not return while the Jitter RNG is
+        # credited with no entropy and one other entropy source delivers: the
+        # loop of esdm_drng_seed_es() goes on as long as one source delivers,
+        # and esdm_fully_seeded() takes the Jitter RNG or two sources only.
+        # Three tests credit one other source alone and time out - "External
+        # ES self test before the initial seeding" and "ESDM seed entropy -
+        # CPU ES", with and without FIPS. They become checks once the seeding
+        # returns.
+        complianceConfigurationsFailing = {
+          # NTG.1, the Jitter RNG in its NTG.1 mode
+          ntg1-jent = [
+            "-Dais2031_ntg1=true"
+            "-Des_jent_ntg1=enabled"
+          ];
+
+          # DRG.3 seeded by the Jitter RNG in its NTG.1 mode
+          drg3-ntg1-jent = [
+            "-Dais2031_drg3=true"
+            "-Dais2031_ntg1=true"
+            "-Des_jent_ntg1=enabled"
+          ];
+        };
+
+        # The options the configurations above differ in. A flag of the esdm
+        # package for one of them is dropped, so that a configuration is built
+        # with what its entry sets and the meson defaults otherwise.
+        complianceOptions = [
+          "fips140"
+          "sp80090c"
+          "ais2031_ntg1"
+          "ais2031_drg3"
+          "ais2031_drg4"
+          "es_jent_ntg1"
+        ];
+        withoutComplianceOptions = builtins.filter (
+          x: !(lib.any (o: lib.hasPrefix "-D${o}=" x) complianceOptions)
+        );
       in
       {
         # nix fmt
@@ -1408,6 +1495,12 @@
         #   nix flake check
         checks =
           lib.mapAttrs' (name: kernel: lib.nameValuePair "live_${name}" (mkCheck name kernel)) kernels
+          # One check per compliant configuration, e.g. config_drg4: its
+          # build without warnings and the meson test suite - see
+          # complianceConfigurations.
+          // lib.mapAttrs' (
+            name: _: lib.nameValuePair "config_${name}" self.packages.${system}."esdm-config-${name}"
+          ) complianceConfigurations
           // lib.mapAttrs' (name: kernel: lib.nameValuePair "ebpf_${name}" (mkEbpfCheck kernel)) stockKernels
           // lib.mapAttrs' (
             name: kernel: lib.nameValuePair "cdev_${name}" (mkEsdmCdevCheck kernel)
@@ -1425,6 +1518,9 @@
 
             # Nor is the EGD OpenSSL provider kernel specific.
             egd_openssh = mkEgdOpensshCheck;
+
+            # The option combination meson refuses on purpose.
+            config_rejected = self.packages.${system}.esdm-config-rejected;
 
             # The TLA+ models of tests/tla, model checked with TLC by
             # tests/tla/check.sh, without the configurations marked slow.
@@ -2222,6 +2318,65 @@
             mesonFlags = prev.mesonFlags ++ [ "-Dais2031_drg3=true" ];
           });
 
+          # ais2031_drg3 and ais2031_drg4 exclude each other: the one option
+          # skips the reseeding limits the other one configures. The build
+          # succeeds if meson refuses the two together, for that reason.
+          esdm-config-rejected = self.packages.${system}.esdm.overrideAttrs (prev: {
+            pname = "esdm-config-rejected";
+
+            # The builtin crypto backend: nothing is compiled, and the check
+            # is not to wait for a build of Botan.
+            buildInputs = builtins.filter (p: (p.pname or "") != "botan") prev.buildInputs;
+            mesonFlags =
+              (builtins.filter (
+                x: (!lib.hasInfix "crypto_backend" x) && (!lib.hasInfix "botan_drng_type" x)
+              ) (withoutComplianceOptions prev.mesonFlags))
+              ++ [
+                "-Dcrypto_backend=builtin"
+                "-Dais2031_drg3=true"
+                "-Dais2031_drg4=true"
+              ];
+
+            # In a subshell: the phase ends the build where meson fails.
+            configurePhase = ''
+              runHook preConfigure
+
+              set +e
+              (
+                set -e
+                mesonConfigurePhase
+              ) >setup.log 2>&1
+              status=$?
+              set -e
+              cat setup.log
+
+              if [ "$status" -eq 0 ]; then
+                echo "meson accepted ais2031_drg3 together with ais2031_drg4"
+                exit 1
+              fi
+              grep -q 'ais2031_drg3 and ais2031_drg4 are mutually exclusive' setup.log
+
+              runHook postConfigure
+            '';
+
+            dontBuild = true;
+            doCheck = false;
+            installPhase = ''
+              runHook preInstall
+              install -Dm644 setup.log $out/share/doc/esdm/config-rejected.log
+              runHook postInstall
+            '';
+
+            # The output holds the log of meson, not the programs - so there
+            # is no esdm-server for the inherited FIPS integrity fixup to
+            # sign.
+            postFixup = "";
+
+            meta = prev.meta // {
+              description = "Log of meson refusing ais2031_drg3 together with ais2031_drg4";
+            };
+          });
+
 
           # The ESDM under the thread sanitizer, running the meson test suite
           # as its check phase: a race produces data rather than a failing
@@ -2573,6 +2728,57 @@
             };
 
         }
+        # One build per compliant configuration, e.g. esdm-config-drg4: a
+        # test mode build with the options of complianceConfigurations,
+        # warnings as errors, and the meson test suite as its check phase.
+        # The tests run unprivileged in the sandbox of the build, so those
+        # needing root are skipped - see esdm-coverage-vm for these. The log
+        # of the suite is kept next to the programs.
+        // lib.mapAttrs' (
+          name: flags:
+          lib.nameValuePair "esdm-config-${name}" (
+            self.packages.${system}.esdm.overrideAttrs (prev: {
+              pname = "esdm-config-${name}";
+
+              mesonFlags =
+                withoutComplianceOptions prev.mesonFlags
+                ++ flags
+                ++ [
+                  "-Dwerror=true"
+                  # Not yet an error: the release build of gcc 16 warns that
+                  # 'supported' may be used uninitialized in
+                  # esdm/esdm_es_events.c (lines 179 and 261), in every
+                  # configuration. Drop this with the warning.
+                  "-Dc_args=-Wno-error=maybe-uninitialized"
+                  # Several tests drive the ESDM through its test
+                  # perturbation hooks and are compiled out without this.
+                  "-Dtestmode=enabled"
+                ];
+
+              doCheck = true;
+              checkPhase = ''
+                runHook preCheck
+
+                # The builder may be busy - give the tests that wait for
+                # entropy room before they time out. Less than for the
+                # instrumented builds: a test that hangs costs that time.
+                meson test --print-errorlogs --timeout-multiplier 2
+
+                runHook postCheck
+              '';
+
+              postInstall = (prev.postInstall or "") + ''
+                mkdir -p $out/share/doc/esdm
+                cp meson-logs/testlog.txt \
+                  $out/share/doc/esdm/config-${name}-testlog.txt
+              '';
+
+              meta = prev.meta // {
+                description = "ESDM in the compliant configuration ${name}, running the meson test suite";
+              };
+            })
+          )
+        ) (complianceConfigurations // complianceConfigurationsFailing)
         # One out-of-tree esdm_es module build per defined kernel, e.g.
         # esdm_es_6_6 / esdm_es_latest, with the warnings of W=1 as errors.
         # These carry the debugfs testing interfaces, so they stay compiled
