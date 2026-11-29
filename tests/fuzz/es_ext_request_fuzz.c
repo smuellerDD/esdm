@@ -230,7 +230,7 @@ static void fuzz_conn_close(unsigned int i)
 static bool fuzz_conn_open(unsigned int i)
 {
 	struct sockaddr_un addr = { .sun_family = AF_UNIX };
-	int fd;
+	int fd, ret;
 
 	if (fuzz_conns[i] >= 0)
 		return true;
@@ -239,9 +239,16 @@ static bool fuzz_conn_open(unsigned int i)
 	if (fd < 0)
 		return false;
 
-	/* Blocking: a full backlog is waited for, the server takes it */
+	/*
+	 * Blocking: a full backlog is waited for, the server takes it. The
+	 * timer of the fuzzing engine interrupts the wait, which says nothing
+	 * about the server.
+	 */
 	strcpy(addr.sun_path, fuzz_socket_path);
-	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+	do {
+		ret = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+	} while (ret < 0 && errno == EINTR);
+	if (ret < 0) {
 		fprintf(stderr, "cannot connect to %s: %s\n", fuzz_socket_path,
 			strerror(errno));
 		abort();
@@ -358,6 +365,7 @@ static void fuzz_send(unsigned int i, const uint8_t *msg, size_t len)
 	uint16_t type = 0;
 	bool request;
 	ssize_t n;
+	int ret;
 
 	if (!fuzz_conn_open(i))
 		return;
@@ -372,8 +380,12 @@ static void fuzz_send(unsigned int i, const uint8_t *msg, size_t len)
 		return;
 	}
 
+	/* Interrupted by the timer of the fuzzing engine, it is waited again */
 	pfd.fd = fuzz_conns[i];
-	if (esdm_ppoll_ms(&pfd, 1, FUZZ_ANSWER_MS) <= 0)
+	do {
+		ret = esdm_ppoll_ms(&pfd, 1, FUZZ_ANSWER_MS);
+	} while (ret < 0 && errno == EINTR);
+	if (ret <= 0)
 		fuzz_fail(
 			"a message of %zu bytes was neither answered nor the connection closed\n",
 			len);
@@ -393,8 +405,9 @@ static void fuzz_send(unsigned int i, const uint8_t *msg, size_t len)
 	}
 
 	if (!request)
-		fuzz_fail("a message of %zu bytes that is no request was answered\n",
-			  len);
+		fuzz_fail(
+			"a message of %zu bytes that is no request was answered\n",
+			len);
 	if ((size_t)n > ESDM_ES_EXT_PROTO_MSG_MAX ||
 	    esdm_es_ext_proto_rsp_unpack(answer, (size_t)n, type, length, &rsp))
 		fuzz_fail(
@@ -447,7 +460,8 @@ int LLVMFuzzerInitialize(int *argc, char ***argv)
 
 	/* A path of this process, so several of these may run side by side */
 	if (snprintf(fuzz_socket_path, sizeof(fuzz_socket_path),
-		     "%s/esdm-es-ext-request-fuzz-%u.socket", tmp ? tmp : "/tmp",
+		     "%s/esdm-es-ext-request-fuzz-%u.socket",
+		     tmp ? tmp : "/tmp",
 		     (unsigned int)getpid()) >= (int)sizeof(fuzz_socket_path)) {
 		fprintf(stderr, "the socket path does not fit\n");
 		exit(1);

@@ -139,10 +139,9 @@ static void fuzz_response(const uint8_t *data, size_t size)
 		return;
 	type = fuzz_types[data[0] % FUZZ_TYPES];
 	fuzz_length_bounds(type, &min, &max);
-	length = min + (max > min ?
-				(((uint32_t)data[1] << 8) | data[2]) %
-					(max - min + 1) :
-				0);
+	length = min + (max > min ? (((uint32_t)data[1] << 8) | data[2]) %
+					    (max - min + 1) :
+				    0);
 	data += 3;
 	size -= 3;
 
@@ -152,8 +151,9 @@ static void fuzz_response(const uint8_t *data, size_t size)
 		return;
 
 	if (rsp.type != type)
-		fuzz_fail("a response of type %u was taken for one of type %u\n",
-			  rsp.type, type);
+		fuzz_fail(
+			"a response of type %u was taken for one of type %u\n",
+			rsp.type, type);
 	if (rsp.status > 0 || rsp.status < -ESDM_ES_EXT_PROTO_MAX_ERRNO)
 		fuzz_fail("a response with the status %d was accepted\n",
 			  rsp.status);
@@ -218,8 +218,8 @@ static void fuzz_response(const uint8_t *data, size_t size)
  */
 static void fuzz_status(const uint8_t *data, size_t size, bool esdm)
 {
-	size_t max = esdm ? ESDM_ES_EXT_PROTO_STATUS_MAX :
-			    ESDM_ES_EXT_STATUS_MAX;
+	size_t max =
+		esdm ? ESDM_ES_EXT_PROTO_STATUS_MAX : ESDM_ES_EXT_STATUS_MAX;
 	unsigned int depth = ESDM_ES_EXT_STATUS_MAX_DEPTH + (esdm ? 1 : 0);
 	struct json_object *obj, *again;
 	const char *text;
@@ -230,8 +230,9 @@ static void fuzz_status(const uint8_t *data, size_t size, bool esdm)
 		return;
 
 	if (!size || size > max)
-		fuzz_fail("a status of %zu bytes was accepted, allowed are 1 to %zu\n",
-			  size, max);
+		fuzz_fail(
+			"a status of %zu bytes was accepted, allowed are 1 to %zu\n",
+			size, max);
 	if (!json_object_is_type(obj, json_type_object))
 		fuzz_fail("a status that is no JSON object was accepted\n");
 
@@ -285,7 +286,8 @@ static void fuzz_name(const uint8_t *data, size_t size)
 	memcpy(name, data, size);
 	name[size] = '\0';
 	if (esdm_es_ext_name_or_null(name) != name)
-		fuzz_fail("a name is valid by its length, but not as a string\n");
+		fuzz_fail(
+			"a name is valid by its length, but not as a string\n");
 }
 
 /*
@@ -370,9 +372,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
  * reports it, and the names and texts at the edges of what is let through.
  */
 #define FUZZ_MAX_SEEDS 24
+/* The selector, the request of a response, the largest message */
+#define FUZZ_SEED_MAX (1 + 3 + ESDM_ES_EXT_PROTO_MSG_MAX)
 static struct fuzz_seed fuzz_seeds[FUZZ_MAX_SEEDS];
-static uint8_t fuzz_seed_data[FUZZ_MAX_SEEDS][1 + 3 +
-					      ESDM_ES_EXT_PROTO_MSG_MAX];
+static uint8_t fuzz_seed_data[FUZZ_MAX_SEEDS][FUZZ_SEED_MAX];
 static size_t fuzz_num_seeds;
 
 /* A seed: the selector, @head - the request of a response - and the bytes */
@@ -528,8 +531,7 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	fuzz_seed_add("status-not-a-number", fuzz_proto_status, NULL, 0,
 		      status_nan, sizeof(status_nan) - 1);
 
-	fuzz_seed_add("name", fuzz_proto_name, NULL, 0, name,
-		      sizeof(name) - 1);
+	fuzz_seed_add("name", fuzz_proto_name, NULL, 0, name, sizeof(name) - 1);
 	fuzz_seed_add("name-utf8", fuzz_proto_name, NULL, 0, name_utf8,
 		      sizeof(name_utf8) - 1);
 	fuzz_seed_add("name-longest", fuzz_proto_name, NULL, 0, name_longest,
