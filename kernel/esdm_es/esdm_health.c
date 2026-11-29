@@ -528,10 +528,14 @@ static void esdm_apt_reset(struct esdm_apt *apt)
 /*
  * Insert a new entropy event into APT
  *
- * This function does is void as it does not decide about the fate of a time
- * stamp. An APT failure can only happen at the same time of a stuck test
- * failure. Thus, the stuck failure will already decide how the time stamp
- * is handled.
+ * This function is void as it does not decide about the fate of a time
+ * stamp: the stuck test does. A time stamp the APT fails on need not be
+ * stuck. It then passes esdm_health_test(), and the caller adds it to the
+ * ring. It is not used all the same: the first failure of an APT window
+ * gates the output and resets the entropy source before the time stamp is
+ * added, and the end of that window - after a permanent failure, of the
+ * window that begins with the next time stamp - resets the entropy source
+ * again, see esdm_sp80090b_startup_restart().
  *
  * @health [in] Reference to health state
  * @now_time [in] Time stamp to process
