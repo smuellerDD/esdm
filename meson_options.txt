@@ -1087,11 +1087,21 @@ option('memory-debug', type: 'feature', value: 'disabled',
 option('fuzzing', type: 'feature', value: 'disabled',
        description: '''Build the fuzz harnesses in tests/fuzz.
 
-The harnesses drive the RPC interfaces with attacker-controlled bytes: the
-requests the server takes off its two sockets, the responses a client parses,
-and the wire codec underneath both. Building them adds entry points that hand
-a buffer to the request and response handling without a connection behind it,
-which is why this is off unless it is asked for.
+The harnesses drive the interfaces of the ESDM with attacker-controlled bytes.
+The library API has a harness in every build. With esdm-server-rpc enabled, the
+harnesses cover the RPC interface: the requests the server takes off its two
+sockets, the responses a client parses, the wire codec underneath both, and the
+server as the client library reaches it. With esdm-server-egd enabled, they
+cover the EGD interface: the stream the server reads and the answers the EGD
+client library parses. Building them adds entry points to the RPC server, the
+RPC client and the EGD server that hand a buffer to their request and response
+handling without a connection behind it, which is why this is off unless it is
+asked for.
+
+The external entropy source protocol gets three harnesses: the checks both
+sides compile, with es_ext or esdm-es-ext enabled, the requests the provider
+server of libesdm_es_ext takes off its socket, with esdm-es-ext enabled, and
+the responses the ESDM takes from a provider, with es_ext enabled.
 
 With openssl-rand-provider enabled, each shipped provider module gets a harness
 as well - there the bytes come from the other direction too, as the caller of a
