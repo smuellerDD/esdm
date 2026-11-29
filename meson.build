@@ -370,6 +370,7 @@ testdirs = [
 	'tests/es_ext',
 	'tests/esdm',
 	'tests/getrandom',
+	'tests/kernel_health',
 	'tests/misc',
 	'tests/proc',
 	'tests/security',
