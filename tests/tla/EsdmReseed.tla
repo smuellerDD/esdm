@@ -86,6 +86,8 @@ CONSTANTS
                   \* the DRNG was found at the call
     CountPasses,  \* a ghost counts the collections an emergency reseeding
                   \* adds up; off, the count stays 0
+    SeedFailStop, \* a failed seed operation ends the seeding; before the
+                  \* fix, the emergency reseeding collected on
     PRFullReseed, \* no PR chunk from a seeding that injected less than
                   \* the security strength; before the fix, a chunk of
                   \* what it injected less the oversampling
@@ -296,8 +298,10 @@ se1: if (lockMode) await lock[sd] = NoProc;
            c = IF stale THEN 0 ELSE Min(coll + y, FCap + Osr),
            cv = IF stale THEN ZeroV ELSE AddV(collV, yv),
            full = FullTest(dfi2, c, cv) /\ (sd # PR \/ dfi2 \/ c >= req),
-           \* the emergency reseeding loop goes on
+           \* the emergency reseeding loop goes on, not after a failed
+           \* seed operation
            again = /\ forced /\ ~(ok /\ full)
+                   /\ (ok \/ ~SeedFailStop)
                    /\ IF SeedProgress THEN Progress(dfi2, yv)
                       ELSE Delivered(yv) >= thr,
            \* ghost: the collections added up, counted as coll is
@@ -328,7 +332,8 @@ se1: if (lockMode) await lock[sd] = NoProc;
              };
          } else {
              force[sd] := TRUE;
-             viol := viol \cup spin;
+             viol := viol \cup spin
+                     \cup (IF again THEN {"SeedAfterFail"} ELSE {});
          };
          if (again) {
              dfi := dfi2;
@@ -1171,6 +1176,7 @@ se1(self) == /\ pc[self] = "se1"
                               LET cv == IF stale THEN ZeroV ELSE AddV(collV[self], yv) IN
                                 LET full == FullTest(dfi2, c, cv) /\ (sd[self] # PR \/ dfi2 \/ c >= req) IN
                                   LET again == /\ forced[self] /\ ~(ok /\ full)
+                                               /\ (ok \/ ~SeedFailStop)
                                                /\ IF SeedProgress THEN Progress(dfi2, yv)
                                                   ELSE Delivered(yv) >= thr[self] IN
                                     LET np == IF ~CountPasses \/ stale THEN 0
@@ -1205,7 +1211,8 @@ se1(self) == /\ pc[self] = "se1"
                                                                       /\ UNCHANGED << fs, 
                                                                                       initiated >>
                                                       ELSE /\ force' = [force EXCEPT ![sd[self]] = TRUE]
-                                                           /\ viol' = (viol \cup spin)
+                                                           /\ viol' = (viol \cup spin
+                                                                       \cup (IF again THEN {"SeedAfterFail"} ELSE {}))
                                                            /\ UNCHANGED << fs, 
                                                                            initiated, 
                                                                            used, 
@@ -3058,6 +3065,10 @@ ReseedPerRequest == "NoReseed" \notin viol
 \* takes to reach the full seed with the smallest yield. Checked with
 \* CountPasses.
 SeedingBounded == "SeedSpins" \notin viol
+
+\* A seeding makes no further collection after a failed seed operation: the
+\* entropy sources are not drained into a DRNG that does not take the seed.
+SeedFailReturns == "SeedAfterFail" \notin viol
 
 -----------------------------------------------------------------------------
 (* Liveness, under the assumption that the sources eventually deliver for *)
