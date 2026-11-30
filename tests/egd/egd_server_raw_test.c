@@ -58,8 +58,10 @@
 #include "config.h"
 #include "esdm.h"
 #include "esdm_config.h"
+#include "esdm_drng_mgr.h"
 #include "esdm_egd_protocol.h"
 #include "esdm_egd_server.h"
+#include "esdm_es_mgr.h"
 #include "esdm_logger.h"
 #include "threading_support.h"
 #include "esdm_ppoll.h"
@@ -432,6 +434,33 @@ static void test_esdm_refill(void)
 		memset(seed, (int)i + 0x5a, sizeof(seed));
 		esdm_pool_insert_aux(seed, sizeof(seed), 8 * sizeof(seed));
 	}
+}
+
+/*
+ * Have every DRNG fully seeded, so that none is left to take what is credited
+ * to the auxiliary pool afterwards.
+ *
+ * While a DRNG still wants its seed - the DRNG of a node no request used yet -
+ * entropy added to the auxiliary pool is handed to it as soon as the entropy
+ * sources together hold a seed, see esdm_es_add_entropy(). A build with the
+ * NTG.1 seeding strategy keeps the Jitter RNG credited, see test_esdm_seed(),
+ * which holds a seed by itself: every credit, however small, then goes into
+ * the seed of the next DRNG and is not found in the pool. One DRNG is seeded
+ * per pass, from a pool filled before it.
+ */
+static int test_esdm_seed_all(void)
+{
+	uint32_t pass, passes = esdm_config_online_nodes() + 3;
+
+	for (pass = 0; pass < passes; pass++) {
+		if (esdm_pool_all_nodes_seeded_get())
+			return 0;
+
+		test_esdm_refill();
+		esdm_force_fully_seeded_all_drbgs();
+	}
+
+	return esdm_pool_all_nodes_seeded_get() ? 0 : -1;
 }
 
 /*
@@ -1706,6 +1735,10 @@ static void test_esdm_priv(void)
 
 	CHECK(test_cmd_state(fd, orig, &count, TEST_RESPONSE_MS) == 0,
 	      "the state was not answered");
+
+	/* The credits below are to stay in the pool, where they are counted */
+	CHECK(test_esdm_seed_all() == 0,
+	      "not every DRNG is fully seeded ahead of the credits");
 
 	CHECK(test_cmd_priv(fd, ESDM_EGD_CMD_ESDM_CLEAR_POOL, 0, &status,
 			    TEST_RESPONSE_MS) == 0 &&
