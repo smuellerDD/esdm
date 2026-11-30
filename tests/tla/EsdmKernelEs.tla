@@ -32,10 +32,14 @@
 (*   window of a failure whose reset is done. A failing sample may be      *)
 (*   stored or dropped. The sample fails first and ends the window then,   *)
 (*   as the APT does; the RCT failure of a sample that ended a window is   *)
-(*   the failure of the CPU's next sample, which is dropped. The stuck     *)
-(*   test and the RCT reset of a passing sample only drop samples and are  *)
-(*   left out, as are the permanent failure (the same restart), the panic  *)
-(*   and the deferred messages.                                            *)
+(*   the failure of the CPU's next sample, which is dropped. A failure may *)
+(*   be a permanent one (at most MaxPerm times): it sets the sticky flag   *)
+(*   of the entropy source first (Sticky, the code) and restarts the       *)
+(*   startup test like any failure. With the flag set, a sample is dropped *)
+(*   before the tests and the startup test does not pass. The stuck test   *)
+(*   and the RCT reset of a passing sample only drop samples and are left  *)
+(*   out, as are the restart of the RCT and the APT window by a permanent  *)
+(*   failure, the panic and the deferred messages.                         *)
 (* - The reader asks for Blocks blocks of Need events each; a block is     *)
 (*   credited when it collected Need events, the abstraction of the        *)
 (*   oversampling arithmetic. esdm_es_ring_avail_events() is one step: it  *)
@@ -66,6 +70,10 @@ CONSTANTS
     SB,          \* ESDM_SP80090B_STARTUP_BLOCKS
     StartBlocks, \* sp80090b_startup_blocks at the start
     MaxFail,     \* health test failures
+    MaxPerm,     \* of them permanent ones
+    Sticky,      \* a permanent failure sets a flag that is never cleared:
+                 \* its samples are dropped, the startup test fails (the
+                 \* code since the fix)
     MaxWin,      \* APT windows completed
     MaxResets,   \* resets by the reboot, PM and vmgenid notifiers
     SeedFail,    \* drbg_seed() or drbg_generate() may fail
@@ -110,6 +118,8 @@ Min(a, b) == IF a < b THEN a ELSE b
 \* events between the read and the write position, as the code counts them
 Dist(w, r) == IF w >= r THEN w - r ELSE N - r + w
 Tag0 == [win |-> FALSE, fc |-> 0, rc |-> 0, sv |-> FALSE]
+\* the requests read the sticky flag where a permanent failure can occur
+PermStep == Sticky /\ MaxPerm > 0
 
 (* --algorithm EsdmKernelEs {
 variables
@@ -126,6 +136,8 @@ variables
     blocks = StartBlocks,
     \* changes of the startup test whose reset is in progress
     pend = 0,
+    \* permanent_failure: the sticky flag of the entropy source
+    perm = FALSE,
     \* the CPUs: an interrupt runs, a task context disabled interrupts or
     \* preemption
     inIrq = [c \in Cpus |-> FALSE],
@@ -138,7 +150,8 @@ variables
     \* ghosts: per slot unused, write parity and the event's tag; the tag
     \* of each producer's sample (sampled in a failure window, failures and
     \* resets before it, a reset while it was in flight) and whether it is
-    \* in flight; failures, resets, ends of a window chosen, the startup
+    \* in flight; failures, permanent failures detected, resets, ends of
+    \* a window chosen, the startup
     \* test passed once; events stored, credited, and taken out of the
     \* rings - hashed by a block that was released, or discarded by a reset
     fr = [c \in Cpus |-> [i \in Slot |-> FALSE]],
@@ -147,6 +160,7 @@ variables
     tagE = [p \in Prods |-> Tag0],
     infl = [p \in Prods |-> FALSE],
     fcnt = 0,
+    pcnt = 0,
     rcnt = 0,
     wins = 0,
     passed = StartBlocks = 0,
@@ -254,7 +268,7 @@ rr2: await Run(self);
 \* hook esdm_sched_randomness(), each running esdm_time_process()
 fair process (p \in Prods)
     variables n = 0, w = 0, r = 0, old = 0, res = -1, fl = FALSE,
-              we = FALSE, st = TRUE, fno = 0, wfc = 0;
+              we = FALSE, st = TRUE, fno = 0, wfc = 0, pf = FALSE;
 {
 pe0: while (n < MaxEv) {
          \* the hook fires, an RCU read-side critical section
@@ -278,12 +292,23 @@ pe0: while (n < MaxEv) {
          };
          \* esdm_apt_insert() / esdm_rct(): a failure restarts the startup
          \* test, esdm_sp80090b_startup_restart(). Before the fix, the
-         \* exchange is its first step.
+         \* exchange is its first step. esdm_health_test() drops the sample
+         \* of a source that failed permanently, before the tests. A
+         \* permanent failure, esdm_sp80090b_permanent_failure(), sets the
+         \* flag in a step of its own and restarts with the next one.
 ht0:     await Run(self);
-         either {
-             skip;
+         if (Sticky /\ perm /\ ~pf) {
+             goto pe9;
+         } else either {
+             await ~pf;
          } or {
-             await Fips /\ fcnt < MaxFail;
+             await Fips /\ fcnt < MaxFail /\ pcnt < MaxPerm /\ ~pf;
+             pcnt := pcnt + 1;
+             pf := TRUE;
+             if (Sticky) perm := TRUE;
+             goto ht0;
+         } or {
+             await Fips /\ (fcnt < MaxFail \/ pf);
              fl := TRUE;
              if (AtomicReset) {
                  call ringReset("fail");
@@ -362,6 +387,7 @@ pe9:     await Run(self);
          st := TRUE;
          fno := 0;
          wfc := 0;
+         pf := FALSE;
          goto pe0;
          \* with PendReset: the exchange, and the reset for the first
          \* failure of a window
@@ -408,20 +434,26 @@ hp4:     await Run(self);
 fair process (cs \in ConsProcs)
     variables nr = 0, g = 0, fseen = 0, b = 0, coll = 0, ci = 1,
               wpos = 0, staged = {}, ok = FALSE, valid = FALSE, rbad = {},
-              htag = {};
+              htag = {}, pk = 0, ps = 0;
 {
 c0: while (nr < MaxReq) {
         \* esdm_cdev_ioctl(): mutex_lock(&esdm_cdev_lock)
         if (Mutex) await mtx = NoCtx;
         mtx := IF Mutex THEN self ELSE NoCtx;
         nr := nr + 1;
+        \* the ghost: the permanent failures detected before the request
+        ps := pcnt;
         \* esdm_es_ring_gen(), before the startup test
 c1:     acq();
 c2:     await Run(self);
         g := gen;
         rel();
-        \* esdm_sp80090b_startup_complete_es()
-c3:     if (FirstCheck /\ Fips /\ blocks # 0) {
+        \* esdm_sp80090b_startup_complete_es(): the sticky flag in a step
+        \* of its own, then the counter
+c3:     if (PermStep /\ pk = 0) {
+            pk := 1;
+            if (FirstCheck /\ Fips /\ perm) goto c9 else goto c3;
+        } else if (FirstCheck /\ Fips /\ blocks # 0) {
             goto c9;
         } else if (FirstCheck /\ Fips /\ PendReset) {
             goto c3p;
@@ -493,7 +525,10 @@ rl2:        mask := {};
             };
         };
         \* the fix: the startup test once more, before the generation
-cf0:    if (FinalCheck /\ Fips /\ blocks # 0) {
+cf0:    if (PermStep /\ pk < 2) {
+            pk := 2;
+            if (FinalCheck /\ Fips /\ perm) goto c9 else goto cf0;
+        } else if (FinalCheck /\ Fips /\ blocks # 0) {
             goto c9;
         } else if (FinalCheck /\ Fips /\ PendReset /\ FinalPend) {
             fseen := fcnt;
@@ -507,7 +542,8 @@ cf0:    if (FinalCheck /\ Fips /\ blocks # 0) {
 cf1:    acq();
 cf2:    await Run(self);
         if (gen = g) {
-            viol := viol \cup rbad \cup Old(htag, fseen, rcnt);
+            viol := viol \cup rbad \cup Old(htag, fseen, rcnt)
+                         \cup (IF ps > 0 THEN {"PostPerm"} ELSE {});
             credited := credited + Blocks * Need;
         };
         rel();
@@ -523,6 +559,8 @@ c9:     mtx := NoCtx;
         htag := {};
         g := 0;
         fseen := 0;
+        pk := 0;
+        ps := 0;
         goto c0;
         \* with PendReset: no reset in progress either, read after the counter
 c3p:    if (pend # 0) {
@@ -558,10 +596,10 @@ ex2: freed := TRUE;
 } *)
 \* BEGIN TRANSLATION
 CONSTANT defaultInitValue
-VARIABLES wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, blocks, pend, 
+VARIABLES wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, blocks, pend, perm, 
           inIrq, irqOffT, taskOn, hook, active, freed, fr, ver, tg, tagE, 
-          infl, fcnt, rcnt, wins, passed, produced, credited, gone, viol, pc, 
-          stack
+          infl, fcnt, pcnt, rcnt, wins, passed, produced, credited, gone, 
+          viol, pc, stack
 
 (* define statement *)
 Run(p) == IsIrq(p) \/ ~inIrq[CpuOf(p)]
@@ -595,14 +633,15 @@ Old(H, fs, rs) ==
     \cup (IF \E t \in H : t.rc < rs /\ ~t.sv THEN {"PreReset"} ELSE {})
     \cup (IF \E t \in H : t.rc < rs THEN {"PreResetSurv"} ELSE {})
 
-VARIABLES xc, n, w, r, old, res, fl, we, st, fno, wfc, nr, g, fseen, b, coll, 
-          ci, wpos, staged, ok, valid, rbad, htag, k
+VARIABLES xc, n, w, r, old, res, fl, we, st, fno, wfc, pf, nr, g, fseen, b, 
+          coll, ci, wpos, staged, ok, valid, rbad, htag, pk, ps, k
 
 vars == << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, blocks, pend, 
-           inIrq, irqOffT, taskOn, hook, active, freed, fr, ver, tg, tagE, 
-           infl, fcnt, rcnt, wins, passed, produced, credited, gone, viol, pc, 
-           stack, xc, n, w, r, old, res, fl, we, st, fno, wfc, nr, g, fseen, 
-           b, coll, ci, wpos, staged, ok, valid, rbad, htag, k >>
+           perm, inIrq, irqOffT, taskOn, hook, active, freed, fr, ver, tg, 
+           tagE, infl, fcnt, pcnt, rcnt, wins, passed, produced, credited, 
+           gone, viol, pc, stack, xc, n, w, r, old, res, fl, we, st, fno, wfc, 
+           pf, nr, g, fseen, b, coll, ci, wpos, staged, ok, valid, rbad, htag, 
+           pk, ps, k >>
 
 ProcSet == (Prods) \cup (ConsProcs) \cup (NotifProcs) \cup (ExitProcs)
 
@@ -617,6 +656,7 @@ Init == (* Global variables *)
         /\ mtx = NoCtx
         /\ blocks = StartBlocks
         /\ pend = 0
+        /\ perm = FALSE
         /\ inIrq = [c \in Cpus |-> FALSE]
         /\ irqOffT = [c \in Cpus |-> FALSE]
         /\ taskOn = [c \in Cpus |-> NoCtx]
@@ -629,6 +669,7 @@ Init == (* Global variables *)
         /\ tagE = [p \in Prods |-> Tag0]
         /\ infl = [p \in Prods |-> FALSE]
         /\ fcnt = 0
+        /\ pcnt = 0
         /\ rcnt = 0
         /\ wins = 0
         /\ passed = (StartBlocks = 0)
@@ -649,6 +690,7 @@ Init == (* Global variables *)
         /\ st = [self \in Prods |-> TRUE]
         /\ fno = [self \in Prods |-> 0]
         /\ wfc = [self \in Prods |-> 0]
+        /\ pf = [self \in Prods |-> FALSE]
         (* Process cs *)
         /\ nr = [self \in ConsProcs |-> 0]
         /\ g = [self \in ConsProcs |-> 0]
@@ -662,6 +704,8 @@ Init == (* Global variables *)
         /\ valid = [self \in ConsProcs |-> FALSE]
         /\ rbad = [self \in ConsProcs |-> {}]
         /\ htag = [self \in ConsProcs |-> {}]
+        /\ pk = [self \in ConsProcs |-> 0]
+        /\ ps = [self \in ConsProcs |-> 0]
         (* Process nt *)
         /\ k = [self \in NotifProcs |-> 0]
         /\ stack = [self \in ProcSet |-> << >>]
@@ -684,11 +728,12 @@ rr1(self) == /\ pc[self] = "rr1"
                         /\ UNCHANGED << irqOffT, taskOn >>
              /\ pc' = [pc EXCEPT ![self] = "rr2"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, mtx, blocks, 
-                             pend, inIrq, hook, active, freed, fr, ver, tg, 
-                             tagE, infl, fcnt, rcnt, wins, passed, produced, 
-                             credited, gone, viol, stack, xc, n, w, r, old, 
-                             res, fl, we, st, fno, wfc, nr, g, fseen, b, coll, 
-                             ci, wpos, staged, ok, valid, rbad, htag, k >>
+                             pend, perm, inIrq, hook, active, freed, fr, ver, 
+                             tg, tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                             produced, credited, gone, viol, stack, xc, n, w, 
+                             r, old, res, fl, we, st, fno, wfc, pf, nr, g, 
+                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
+                             htag, pk, ps, k >>
 
 rr2(self) == /\ pc[self] = "rr2"
              /\ Run(self)
@@ -748,11 +793,12 @@ rr2(self) == /\ pc[self] = "rr2"
              /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
              /\ xc' = [xc EXCEPT ![self] = Head(stack[self]).xc]
              /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << wp, rpPend, mask, rpPendGen, mtx, pend, inIrq, 
-                             hook, active, freed, ver, tg, infl, wins, 
-                             produced, credited, viol, n, w, r, old, res, fl, 
-                             we, st, fno, wfc, nr, g, fseen, b, coll, ci, wpos, 
-                             staged, ok, valid, rbad, htag, k >>
+             /\ UNCHANGED << wp, rpPend, mask, rpPendGen, mtx, pend, perm, 
+                             inIrq, hook, active, freed, ver, tg, infl, pcnt, 
+                             wins, produced, credited, viol, n, w, r, old, res, 
+                             fl, we, st, fno, wfc, pf, nr, g, fseen, b, coll, 
+                             ci, wpos, staged, ok, valid, rbad, htag, pk, ps, 
+                             k >>
 
 ringReset(self) == rr1(self) \/ rr2(self)
 
@@ -779,45 +825,62 @@ pe0(self) == /\ pc[self] = "pe0"
                         /\ UNCHANGED << inIrq, irqOffT, taskOn, active, tagE, 
                                         infl, n >>
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, hook, freed, fr, ver, tg, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, stack, xc, w, r, old, res, fl, we, st, fno, 
-                             wfc, nr, g, fseen, b, coll, ci, wpos, staged, ok, 
-                             valid, rbad, htag, k >>
+                             blocks, pend, perm, hook, freed, fr, ver, tg, 
+                             fcnt, pcnt, rcnt, wins, passed, produced, 
+                             credited, gone, viol, stack, xc, w, r, old, res, 
+                             fl, we, st, fno, wfc, pf, nr, g, fseen, b, coll, 
+                             ci, wpos, staged, ok, valid, rbad, htag, pk, ps, 
+                             k >>
 
 ht0(self) == /\ pc[self] = "ht0"
              /\ Run(self)
-             /\ \/ /\ TRUE
-                   /\ pc' = [pc EXCEPT ![self] = "ht1"]
-                   /\ UNCHANGED <<blocks, pend, fcnt, stack, xc, old, fl, fno>>
-                \/ /\ Fips /\ fcnt < MaxFail
-                   /\ fl' = [fl EXCEPT ![self] = TRUE]
-                   /\ IF AtomicReset
-                         THEN /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "ringReset",
-                                                                          pc        |->  "ht2",
-                                                                          xc        |->  xc[self] ] >>
-                                                                      \o stack[self]]
-                                 /\ xc' = [xc EXCEPT ![self] = "fail"]
-                              /\ pc' = [pc EXCEPT ![self] = "rr1"]
-                              /\ UNCHANGED << blocks, pend, fcnt, old, fno >>
-                         ELSE /\ IF PendReset
-                                    THEN /\ pend' = pend + 1
-                                         /\ pc' = [pc EXCEPT ![self] = "hp0"]
-                                         /\ UNCHANGED << blocks, fcnt, old, 
-                                                         fno >>
-                                    ELSE /\ old' = [old EXCEPT ![self] = blocks]
-                                         /\ blocks' = SB + 1
-                                         /\ fcnt' = fcnt + 1
-                                         /\ fno' = [fno EXCEPT ![self] = fcnt']
-                                         /\ pc' = [pc EXCEPT ![self] = "ht1"]
-                                         /\ pend' = pend
-                              /\ UNCHANGED << stack, xc >>
+             /\ IF Sticky /\ perm /\ ~pf[self]
+                   THEN /\ pc' = [pc EXCEPT ![self] = "pe9"]
+                        /\ UNCHANGED << blocks, pend, perm, fcnt, pcnt, stack, 
+                                        xc, old, fl, fno, pf >>
+                   ELSE /\ \/ /\ ~pf[self]
+                              /\ pc' = [pc EXCEPT ![self] = "ht1"]
+                              /\ UNCHANGED <<blocks, pend, perm, fcnt, pcnt, stack, xc, old, fl, fno, pf>>
+                           \/ /\ Fips /\ fcnt < MaxFail /\ pcnt < MaxPerm /\ ~pf[self]
+                              /\ pcnt' = pcnt + 1
+                              /\ pf' = [pf EXCEPT ![self] = TRUE]
+                              /\ IF Sticky
+                                    THEN /\ perm' = TRUE
+                                    ELSE /\ TRUE
+                                         /\ perm' = perm
+                              /\ pc' = [pc EXCEPT ![self] = "ht0"]
+                              /\ UNCHANGED <<blocks, pend, fcnt, stack, xc, old, fl, fno>>
+                           \/ /\ Fips /\ (fcnt < MaxFail \/ pf[self])
+                              /\ fl' = [fl EXCEPT ![self] = TRUE]
+                              /\ IF AtomicReset
+                                    THEN /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "ringReset",
+                                                                                     pc        |->  "ht2",
+                                                                                     xc        |->  xc[self] ] >>
+                                                                                 \o stack[self]]
+                                            /\ xc' = [xc EXCEPT ![self] = "fail"]
+                                         /\ pc' = [pc EXCEPT ![self] = "rr1"]
+                                         /\ UNCHANGED << blocks, pend, fcnt, 
+                                                         old, fno >>
+                                    ELSE /\ IF PendReset
+                                               THEN /\ pend' = pend + 1
+                                                    /\ pc' = [pc EXCEPT ![self] = "hp0"]
+                                                    /\ UNCHANGED << blocks, 
+                                                                    fcnt, old, 
+                                                                    fno >>
+                                               ELSE /\ old' = [old EXCEPT ![self] = blocks]
+                                                    /\ blocks' = SB + 1
+                                                    /\ fcnt' = fcnt + 1
+                                                    /\ fno' = [fno EXCEPT ![self] = fcnt']
+                                                    /\ pc' = [pc EXCEPT ![self] = "ht1"]
+                                                    /\ pend' = pend
+                                         /\ UNCHANGED << stack, xc >>
+                              /\ UNCHANGED <<perm, pcnt, pf>>
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
                              inIrq, irqOffT, taskOn, hook, active, freed, fr, 
                              ver, tg, tagE, infl, rcnt, wins, passed, produced, 
                              credited, gone, viol, n, w, r, res, we, st, wfc, 
                              nr, g, fseen, b, coll, ci, wpos, staged, ok, 
-                             valid, rbad, htag, k >>
+                             valid, rbad, htag, pk, ps, k >>
 
 ht1(self) == /\ pc[self] = "ht1"
              /\ Run(self)
@@ -831,12 +894,12 @@ ht1(self) == /\ pc[self] = "ht1"
                    ELSE /\ pc' = [pc EXCEPT ![self] = "ht2"]
                         /\ UNCHANGED << stack, xc >>
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, n, w, r, old, res, fl, we, st, fno, wfc, nr, 
-                             g, fseen, b, coll, ci, wpos, staged, ok, valid, 
-                             rbad, htag, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, n, w, r, old, res, fl, we, st, fno, 
+                             wfc, pf, nr, g, fseen, b, coll, ci, wpos, staged, 
+                             ok, valid, rbad, htag, pk, ps, k >>
 
 ht2(self) == /\ pc[self] = "ht2"
              /\ Run(self)
@@ -873,11 +936,11 @@ ht2(self) == /\ pc[self] = "ht2"
                                          /\ pc' = [pc EXCEPT ![self] = "ht3"]
                               /\ UNCHANGED << stack, xc >>
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             pend, inIrq, irqOffT, taskOn, hook, active, freed, 
-                             fr, ver, tg, tagE, infl, fcnt, rcnt, produced, 
-                             credited, gone, viol, n, w, r, old, fl, st, fno, 
-                             nr, g, fseen, b, coll, ci, wpos, staged, ok, 
-                             valid, rbad, htag, k >>
+                             pend, perm, inIrq, irqOffT, taskOn, hook, active, 
+                             freed, fr, ver, tg, tagE, infl, fcnt, pcnt, rcnt, 
+                             produced, credited, gone, viol, n, w, r, old, fl, 
+                             st, fno, pf, nr, g, fseen, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 ht3(self) == /\ pc[self] = "ht3"
              /\ Run(self)
@@ -891,12 +954,12 @@ ht3(self) == /\ pc[self] = "ht3"
                    ELSE /\ pc' = [pc EXCEPT ![self] = "ra1"]
                         /\ UNCHANGED << stack, xc >>
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, n, w, r, old, res, fl, we, st, fno, wfc, nr, 
-                             g, fseen, b, coll, ci, wpos, staged, ok, valid, 
-                             rbad, htag, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, n, w, r, old, res, fl, we, st, fno, 
+                             wfc, pf, nr, g, fseen, b, coll, ci, wpos, staged, 
+                             ok, valid, rbad, htag, pk, ps, k >>
 
 ra1(self) == /\ pc[self] = "ra1"
              /\ Run(self)
@@ -907,12 +970,12 @@ ra1(self) == /\ pc[self] = "ra1"
                    /\ st' = [st EXCEPT ![self] = FALSE]
              /\ pc' = [pc EXCEPT ![self] = "ra2"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, stack, xc, n, old, res, fl, we, fno, wfc, 
-                             nr, g, fseen, b, coll, ci, wpos, staged, ok, 
-                             valid, rbad, htag, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, old, res, fl, we, fno, 
+                             wfc, pf, nr, g, fseen, b, coll, ci, wpos, staged, 
+                             ok, valid, rbad, htag, pk, ps, k >>
 
 ra2(self) == /\ pc[self] = "ra2"
              /\ Run(self)
@@ -929,11 +992,12 @@ ra2(self) == /\ pc[self] = "ra2"
                         /\ UNCHANGED << wp, fr, ver, tg, produced, viol >>
              /\ pc' = [pc EXCEPT ![self] = "pe9"]
              /\ UNCHANGED << rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
-                             active, freed, tagE, infl, fcnt, rcnt, wins, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
+                             active, freed, tagE, infl, fcnt, pcnt, rcnt, wins, 
                              passed, credited, gone, stack, xc, n, w, r, old, 
-                             res, fl, we, st, fno, wfc, nr, g, fseen, b, coll, 
-                             ci, wpos, staged, ok, valid, rbad, htag, k >>
+                             res, fl, we, st, fno, wfc, pf, nr, g, fseen, b, 
+                             coll, ci, wpos, staged, ok, valid, rbad, htag, pk, 
+                             ps, k >>
 
 pe9(self) == /\ pc[self] = "pe9"
              /\ Run(self)
@@ -954,12 +1018,14 @@ pe9(self) == /\ pc[self] = "pe9"
              /\ st' = [st EXCEPT ![self] = TRUE]
              /\ fno' = [fno EXCEPT ![self] = 0]
              /\ wfc' = [wfc EXCEPT ![self] = 0]
+             /\ pf' = [pf EXCEPT ![self] = FALSE]
              /\ pc' = [pc EXCEPT ![self] = "pe0"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, hook, freed, fr, ver, tg, tagE, 
-                             fcnt, rcnt, wins, passed, produced, credited, 
-                             gone, viol, stack, xc, n, nr, g, fseen, b, coll, 
-                             ci, wpos, staged, ok, valid, rbad, htag, k >>
+                             blocks, pend, perm, hook, freed, fr, ver, tg, 
+                             tagE, fcnt, pcnt, rcnt, wins, passed, produced, 
+                             credited, gone, viol, stack, xc, n, nr, g, fseen, 
+                             b, coll, ci, wpos, staged, ok, valid, rbad, htag, 
+                             pk, ps, k >>
 
 hp0(self) == /\ pc[self] = "hp0"
              /\ Run(self)
@@ -977,35 +1043,36 @@ hp0(self) == /\ pc[self] = "hp0"
                    ELSE /\ pc' = [pc EXCEPT ![self] = "hp1"]
                         /\ UNCHANGED << stack, xc >>
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             pend, inIrq, irqOffT, taskOn, hook, active, freed, 
-                             fr, ver, tg, tagE, infl, rcnt, wins, passed, 
-                             produced, credited, gone, viol, n, w, r, res, fl, 
-                             we, st, wfc, nr, g, fseen, b, coll, ci, wpos, 
-                             staged, ok, valid, rbad, htag, k >>
+                             pend, perm, inIrq, irqOffT, taskOn, hook, active, 
+                             freed, fr, ver, tg, tagE, infl, pcnt, rcnt, wins, 
+                             passed, produced, credited, gone, viol, n, w, r, 
+                             res, fl, we, st, wfc, pf, nr, g, fseen, b, coll, 
+                             ci, wpos, staged, ok, valid, rbad, htag, pk, ps, 
+                             k >>
 
 hp1(self) == /\ pc[self] = "hp1"
              /\ Run(self)
              /\ pend' = pend - 1
              /\ pc' = [pc EXCEPT ![self] = "ht2"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, inIrq, irqOffT, taskOn, hook, active, 
-                             freed, fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                             passed, produced, credited, gone, viol, stack, xc, 
-                             n, w, r, old, res, fl, we, st, fno, wfc, nr, g, 
-                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
-                             htag, k >>
+                             blocks, perm, inIrq, irqOffT, taskOn, hook, 
+                             active, freed, fr, ver, tg, tagE, infl, fcnt, 
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, fseen, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 hp2(self) == /\ pc[self] = "hp2"
              /\ Run(self)
              /\ pend' = pend + 1
              /\ pc' = [pc EXCEPT ![self] = "hp3"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, inIrq, irqOffT, taskOn, hook, active, 
-                             freed, fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                             passed, produced, credited, gone, viol, stack, xc, 
-                             n, w, r, old, res, fl, we, st, fno, wfc, nr, g, 
-                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
-                             htag, k >>
+                             blocks, perm, inIrq, irqOffT, taskOn, hook, 
+                             active, freed, fr, ver, tg, tagE, infl, fcnt, 
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, fseen, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 hp3(self) == /\ pc[self] = "hp3"
              /\ Run(self)
@@ -1029,23 +1096,24 @@ hp3(self) == /\ pc[self] = "hp3"
                    ELSE /\ pc' = [pc EXCEPT ![self] = "hp4"]
                         /\ UNCHANGED << stack, xc >>
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             pend, inIrq, irqOffT, taskOn, hook, active, freed, 
-                             fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                             produced, credited, gone, viol, n, w, r, old, fl, 
-                             we, st, fno, nr, g, fseen, b, coll, ci, wpos, 
-                             staged, ok, valid, rbad, htag, k >>
+                             pend, perm, inIrq, irqOffT, taskOn, hook, active, 
+                             freed, fr, ver, tg, tagE, infl, fcnt, pcnt, rcnt, 
+                             wins, produced, credited, gone, viol, n, w, r, 
+                             old, fl, we, st, fno, pf, nr, g, fseen, b, coll, 
+                             ci, wpos, staged, ok, valid, rbad, htag, pk, ps, 
+                             k >>
 
 hp4(self) == /\ pc[self] = "hp4"
              /\ Run(self)
              /\ pend' = pend - 1
              /\ pc' = [pc EXCEPT ![self] = "ra1"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, inIrq, irqOffT, taskOn, hook, active, 
-                             freed, fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                             passed, produced, credited, gone, viol, stack, xc, 
-                             n, w, r, old, res, fl, we, st, fno, wfc, nr, g, 
-                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
-                             htag, k >>
+                             blocks, perm, inIrq, irqOffT, taskOn, hook, 
+                             active, freed, fr, ver, tg, tagE, infl, fcnt, 
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, fseen, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 p(self) == pe0(self) \/ ht0(self) \/ ht1(self) \/ ht2(self) \/ ht3(self)
               \/ ra1(self) \/ ra2(self) \/ pe9(self) \/ hp0(self)
@@ -1058,15 +1126,17 @@ c0(self) == /\ pc[self] = "c0"
                              ELSE /\ TRUE
                        /\ mtx' = IF Mutex THEN self ELSE NoCtx
                        /\ nr' = [nr EXCEPT ![self] = nr[self] + 1]
+                       /\ ps' = [ps EXCEPT ![self] = pcnt]
                        /\ pc' = [pc EXCEPT ![self] = "c1"]
                   ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
-                       /\ UNCHANGED << mtx, nr >>
+                       /\ UNCHANGED << mtx, nr, ps >>
             /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, blocks, 
-                            pend, inIrq, irqOffT, taskOn, hook, active, freed, 
-                            fr, ver, tg, tagE, infl, fcnt, rcnt, wins, passed, 
-                            produced, credited, gone, viol, stack, xc, n, w, r, 
-                            old, res, fl, we, st, fno, wfc, g, fseen, b, coll, 
-                            ci, wpos, staged, ok, valid, rbad, htag, k >>
+                            pend, perm, inIrq, irqOffT, taskOn, hook, active, 
+                            freed, fr, ver, tg, tagE, infl, fcnt, pcnt, rcnt, 
+                            wins, passed, produced, credited, gone, viol, 
+                            stack, xc, n, w, r, old, res, fl, we, st, fno, wfc, 
+                            pf, g, fseen, b, coll, ci, wpos, staged, ok, valid, 
+                            rbad, htag, pk, k >>
 
 c1(self) == /\ pc[self] = "c1"
             /\ lock = NoCtx /\ Run(self)
@@ -1082,11 +1152,12 @@ c1(self) == /\ pc[self] = "c1"
                        /\ UNCHANGED << irqOffT, taskOn >>
             /\ pc' = [pc EXCEPT ![self] = "c2"]
             /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, mtx, blocks, 
-                            pend, inIrq, hook, active, freed, fr, ver, tg, 
-                            tagE, infl, fcnt, rcnt, wins, passed, produced, 
-                            credited, gone, viol, stack, xc, n, w, r, old, res, 
-                            fl, we, st, fno, wfc, nr, g, fseen, b, coll, ci, 
-                            wpos, staged, ok, valid, rbad, htag, k >>
+                            pend, perm, inIrq, hook, active, freed, fr, ver, 
+                            tg, tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                            produced, credited, gone, viol, stack, xc, n, w, r, 
+                            old, res, fl, we, st, fno, wfc, pf, nr, g, fseen, 
+                            b, coll, ci, wpos, staged, ok, valid, rbad, htag, 
+                            pk, ps, k >>
 
 c2(self) == /\ pc[self] = "c2"
             /\ Run(self)
@@ -1099,51 +1170,60 @@ c2(self) == /\ pc[self] = "c2"
                        /\ UNCHANGED << irqOffT, taskOn >>
             /\ pc' = [pc EXCEPT ![self] = "c3"]
             /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, mtx, blocks, 
-                            pend, inIrq, hook, active, freed, fr, ver, tg, 
-                            tagE, infl, fcnt, rcnt, wins, passed, produced, 
-                            credited, gone, viol, stack, xc, n, w, r, old, res, 
-                            fl, we, st, fno, wfc, nr, fseen, b, coll, ci, wpos, 
-                            staged, ok, valid, rbad, htag, k >>
+                            pend, perm, inIrq, hook, active, freed, fr, ver, 
+                            tg, tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                            produced, credited, gone, viol, stack, xc, n, w, r, 
+                            old, res, fl, we, st, fno, wfc, pf, nr, fseen, b, 
+                            coll, ci, wpos, staged, ok, valid, rbad, htag, pk, 
+                            ps, k >>
 
 c3(self) == /\ pc[self] = "c3"
-            /\ IF FirstCheck /\ Fips /\ blocks # 0
-                  THEN /\ pc' = [pc EXCEPT ![self] = "c9"]
+            /\ IF PermStep /\ pk[self] = 0
+                  THEN /\ pk' = [pk EXCEPT ![self] = 1]
+                       /\ IF FirstCheck /\ Fips /\ perm
+                             THEN /\ pc' = [pc EXCEPT ![self] = "c9"]
+                             ELSE /\ pc' = [pc EXCEPT ![self] = "c3"]
                        /\ fseen' = fseen
-                  ELSE /\ IF FirstCheck /\ Fips /\ PendReset
-                             THEN /\ pc' = [pc EXCEPT ![self] = "c3p"]
+                  ELSE /\ IF FirstCheck /\ Fips /\ blocks # 0
+                             THEN /\ pc' = [pc EXCEPT ![self] = "c9"]
                                   /\ fseen' = fseen
-                             ELSE /\ fseen' = [fseen EXCEPT ![self] = fcnt]
-                                  /\ pc' = [pc EXCEPT ![self] = "c4"]
+                             ELSE /\ IF FirstCheck /\ Fips /\ PendReset
+                                        THEN /\ pc' = [pc EXCEPT ![self] = "c3p"]
+                                             /\ fseen' = fseen
+                                        ELSE /\ fseen' = [fseen EXCEPT ![self] = fcnt]
+                                             /\ pc' = [pc EXCEPT ![self] = "c4"]
+                       /\ pk' = pk
             /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                            blocks, pend, inIrq, irqOffT, taskOn, hook, active, 
-                            freed, fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                            passed, produced, credited, gone, viol, stack, xc, 
-                            n, w, r, old, res, fl, we, st, fno, wfc, nr, g, b, 
-                            coll, ci, wpos, staged, ok, valid, rbad, htag, k >>
+                            blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
+                            active, freed, fr, ver, tg, tagE, infl, fcnt, pcnt, 
+                            rcnt, wins, passed, produced, credited, gone, viol, 
+                            stack, xc, n, w, r, old, res, fl, we, st, fno, wfc, 
+                            pf, nr, g, b, coll, ci, wpos, staged, ok, valid, 
+                            rbad, htag, ps, k >>
 
 c4(self) == /\ pc[self] = "c4"
             /\ IF SumAvail(Cpus) < Blocks * Need
                   THEN /\ pc' = [pc EXCEPT ![self] = "c9"]
                   ELSE /\ pc' = [pc EXCEPT ![self] = "cb"]
             /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                            blocks, pend, inIrq, irqOffT, taskOn, hook, active, 
-                            freed, fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                            passed, produced, credited, gone, viol, stack, xc, 
-                            n, w, r, old, res, fl, we, st, fno, wfc, nr, g, 
-                            fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
-                            htag, k >>
+                            blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
+                            active, freed, fr, ver, tg, tagE, infl, fcnt, pcnt, 
+                            rcnt, wins, passed, produced, credited, gone, viol, 
+                            stack, xc, n, w, r, old, res, fl, we, st, fno, wfc, 
+                            pf, nr, g, fseen, b, coll, ci, wpos, staged, ok, 
+                            valid, rbad, htag, pk, ps, k >>
 
 cb(self) == /\ pc[self] = "cb"
             /\ IF b[self] < Blocks
                   THEN /\ pc' = [pc EXCEPT ![self] = "cl0"]
                   ELSE /\ pc' = [pc EXCEPT ![self] = "cf0"]
             /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                            blocks, pend, inIrq, irqOffT, taskOn, hook, active, 
-                            freed, fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                            passed, produced, credited, gone, viol, stack, xc, 
-                            n, w, r, old, res, fl, we, st, fno, wfc, nr, g, 
-                            fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
-                            htag, k >>
+                            blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
+                            active, freed, fr, ver, tg, tagE, infl, fcnt, pcnt, 
+                            rcnt, wins, passed, produced, credited, gone, viol, 
+                            stack, xc, n, w, r, old, res, fl, we, st, fno, wfc, 
+                            pf, nr, g, fseen, b, coll, ci, wpos, staged, ok, 
+                            valid, rbad, htag, pk, ps, k >>
 
 cl0(self) == /\ pc[self] = "cl0"
              /\ lock = NoCtx /\ Run(self)
@@ -1159,11 +1239,12 @@ cl0(self) == /\ pc[self] = "cl0"
                         /\ UNCHANGED << irqOffT, taskOn >>
              /\ pc' = [pc EXCEPT ![self] = "cl1"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, mtx, blocks, 
-                             pend, inIrq, hook, active, freed, fr, ver, tg, 
-                             tagE, infl, fcnt, rcnt, wins, passed, produced, 
-                             credited, gone, viol, stack, xc, n, w, r, old, 
-                             res, fl, we, st, fno, wfc, nr, g, fseen, b, coll, 
-                             ci, wpos, staged, ok, valid, rbad, htag, k >>
+                             pend, perm, inIrq, hook, active, freed, fr, ver, 
+                             tg, tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                             produced, credited, gone, viol, stack, xc, n, w, 
+                             r, old, res, fl, we, st, fno, wfc, pf, nr, g, 
+                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
+                             htag, pk, ps, k >>
 
 cl1(self) == /\ pc[self] = "cl1"
              /\ Run(self)
@@ -1176,11 +1257,12 @@ cl1(self) == /\ pc[self] = "cl1"
                         /\ UNCHANGED << irqOffT, taskOn >>
              /\ pc' = [pc EXCEPT ![self] = "cl2"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, mtx, blocks, pend, 
-                             inIrq, hook, active, freed, fr, ver, tg, tagE, 
-                             infl, fcnt, rcnt, wins, passed, produced, 
-                             credited, gone, viol, stack, xc, n, w, r, old, 
-                             res, fl, we, st, fno, wfc, nr, g, fseen, b, coll, 
-                             ci, wpos, staged, ok, valid, rbad, htag, k >>
+                             perm, inIrq, hook, active, freed, fr, ver, tg, 
+                             tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                             produced, credited, gone, viol, stack, xc, n, w, 
+                             r, old, res, fl, we, st, fno, wfc, pf, nr, g, 
+                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
+                             htag, pk, ps, k >>
 
 cl2(self) == /\ pc[self] = "cl2"
              /\ IF ci[self] <= NC /\ coll[self] < Need
@@ -1189,12 +1271,12 @@ cl2(self) == /\ pc[self] = "cl2"
                    ELSE /\ pc' = [pc EXCEPT ![self] = "cl4"]
                         /\ wpos' = wpos
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, stack, xc, n, w, r, old, res, fl, we, st, 
-                             fno, wfc, nr, g, fseen, b, coll, ci, staged, ok, 
-                             valid, rbad, htag, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, fseen, b, coll, ci, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 cl3(self) == /\ pc[self] = "cl3"
              /\ LET rpos == rp[ci[self]] IN
@@ -1211,11 +1293,12 @@ cl3(self) == /\ pc[self] = "cl3"
                     /\ ci' = [ci EXCEPT ![self] = ci[self] + 1]
              /\ pc' = [pc EXCEPT ![self] = "cl2"]
              /\ UNCHANGED << wp, rp, gen, rpPendGen, lock, mtx, blocks, pend, 
-                             inIrq, irqOffT, taskOn, hook, active, freed, fr, 
-                             ver, tg, tagE, infl, fcnt, rcnt, wins, passed, 
-                             produced, credited, gone, viol, stack, xc, n, w, 
-                             r, old, res, fl, we, st, fno, wfc, nr, g, fseen, 
-                             b, wpos, ok, valid, rbad, htag, k >>
+                             perm, inIrq, irqOffT, taskOn, hook, active, freed, 
+                             fr, ver, tg, tagE, infl, fcnt, pcnt, rcnt, wins, 
+                             passed, produced, credited, gone, viol, stack, xc, 
+                             n, w, r, old, res, fl, we, st, fno, wfc, pf, nr, 
+                             g, fseen, b, wpos, ok, valid, rbad, htag, pk, ps, 
+                             k >>
 
 cl4(self) == /\ pc[self] = "cl4"
              /\ IF coll[self] < Need
@@ -1224,12 +1307,12 @@ cl4(self) == /\ pc[self] = "cl4"
                    ELSE /\ pc' = [pc EXCEPT ![self] = "hs1"]
                         /\ mask' = mask
              /\ UNCHANGED << wp, rp, rpPend, gen, rpPendGen, lock, mtx, blocks, 
-                             pend, inIrq, irqOffT, taskOn, hook, active, freed, 
-                             fr, ver, tg, tagE, infl, fcnt, rcnt, wins, passed, 
-                             produced, credited, gone, viol, stack, xc, n, w, 
-                             r, old, res, fl, we, st, fno, wfc, nr, g, fseen, 
-                             b, coll, ci, wpos, staged, ok, valid, rbad, htag, 
-                             k >>
+                             pend, perm, inIrq, irqOffT, taskOn, hook, active, 
+                             freed, fr, ver, tg, tagE, infl, fcnt, pcnt, rcnt, 
+                             wins, passed, produced, credited, gone, viol, 
+                             stack, xc, n, w, r, old, res, fl, we, st, fno, 
+                             wfc, pf, nr, g, fseen, b, coll, ci, wpos, staged, 
+                             ok, valid, rbad, htag, pk, ps, k >>
 
 hs1(self) == /\ pc[self] = "hs1"
              /\ \/ /\ ok' = [ok EXCEPT ![self] = TRUE]
@@ -1240,12 +1323,12 @@ hs1(self) == /\ pc[self] = "hs1"
                    /\ UNCHANGED <<rbad, htag>>
              /\ pc' = [pc EXCEPT ![self] = "rl0"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, stack, xc, n, w, r, old, res, fl, we, st, 
-                             fno, wfc, nr, g, fseen, b, coll, ci, wpos, staged, 
-                             valid, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, fseen, b, coll, ci, wpos, 
+                             staged, valid, pk, ps, k >>
 
 rl0(self) == /\ pc[self] = "rl0"
              /\ lock = NoCtx /\ Run(self)
@@ -1261,11 +1344,12 @@ rl0(self) == /\ pc[self] = "rl0"
                         /\ UNCHANGED << irqOffT, taskOn >>
              /\ pc' = [pc EXCEPT ![self] = "rl1"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, mtx, blocks, 
-                             pend, inIrq, hook, active, freed, fr, ver, tg, 
-                             tagE, infl, fcnt, rcnt, wins, passed, produced, 
-                             credited, gone, viol, stack, xc, n, w, r, old, 
-                             res, fl, we, st, fno, wfc, nr, g, fseen, b, coll, 
-                             ci, wpos, staged, ok, valid, rbad, htag, k >>
+                             pend, perm, inIrq, hook, active, freed, fr, ver, 
+                             tg, tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                             produced, credited, gone, viol, stack, xc, n, w, 
+                             r, old, res, fl, we, st, fno, wfc, pf, nr, g, 
+                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
+                             htag, pk, ps, k >>
 
 rl1(self) == /\ pc[self] = "rl1"
              /\ Run(self)
@@ -1288,11 +1372,11 @@ rl1(self) == /\ pc[self] = "rl1"
                         /\ UNCHANGED << irqOffT, taskOn >>
              /\ pc' = [pc EXCEPT ![self] = "rl2"]
              /\ UNCHANGED << wp, rpPend, mask, gen, rpPendGen, mtx, blocks, 
-                             pend, inIrq, hook, active, freed, ver, tg, tagE, 
-                             infl, fcnt, rcnt, wins, passed, produced, 
-                             credited, viol, stack, xc, n, w, r, old, res, fl, 
-                             we, st, fno, wfc, nr, g, fseen, b, coll, ci, wpos, 
-                             staged, ok, rbad, htag, k >>
+                             pend, perm, inIrq, hook, active, freed, ver, tg, 
+                             tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                             produced, credited, viol, stack, xc, n, w, r, old, 
+                             res, fl, we, st, fno, wfc, pf, nr, g, fseen, b, 
+                             coll, ci, wpos, staged, ok, rbad, htag, pk, ps, k >>
 
 rl2(self) == /\ pc[self] = "rl2"
              /\ mask' = {}
@@ -1307,31 +1391,39 @@ rl2(self) == /\ pc[self] = "rl2"
                         /\ ok' = [ok EXCEPT ![self] = FALSE]
                         /\ pc' = [pc EXCEPT ![self] = "cb"]
              /\ UNCHANGED << wp, rp, rpPend, gen, rpPendGen, lock, mtx, blocks, 
-                             pend, inIrq, irqOffT, taskOn, hook, active, freed, 
-                             fr, ver, tg, tagE, infl, fcnt, rcnt, wins, passed, 
-                             produced, credited, gone, viol, stack, xc, n, w, 
-                             r, old, res, fl, we, st, fno, wfc, nr, g, fseen, 
-                             wpos, rbad, htag, k >>
+                             pend, perm, inIrq, irqOffT, taskOn, hook, active, 
+                             freed, fr, ver, tg, tagE, infl, fcnt, pcnt, rcnt, 
+                             wins, passed, produced, credited, gone, viol, 
+                             stack, xc, n, w, r, old, res, fl, we, st, fno, 
+                             wfc, pf, nr, g, fseen, wpos, rbad, htag, pk, ps, 
+                             k >>
 
 cf0(self) == /\ pc[self] = "cf0"
-             /\ IF FinalCheck /\ Fips /\ blocks # 0
-                   THEN /\ pc' = [pc EXCEPT ![self] = "c9"]
+             /\ IF PermStep /\ pk[self] < 2
+                   THEN /\ pk' = [pk EXCEPT ![self] = 2]
+                        /\ IF FinalCheck /\ Fips /\ perm
+                              THEN /\ pc' = [pc EXCEPT ![self] = "c9"]
+                              ELSE /\ pc' = [pc EXCEPT ![self] = "cf0"]
                         /\ fseen' = fseen
-                   ELSE /\ IF FinalCheck /\ Fips /\ PendReset /\ FinalPend
-                              THEN /\ fseen' = [fseen EXCEPT ![self] = fcnt]
-                                   /\ pc' = [pc EXCEPT ![self] = "cfp"]
-                              ELSE /\ IF FinalCheck
+                   ELSE /\ IF FinalCheck /\ Fips /\ blocks # 0
+                              THEN /\ pc' = [pc EXCEPT ![self] = "c9"]
+                                   /\ fseen' = fseen
+                              ELSE /\ IF FinalCheck /\ Fips /\ PendReset /\ FinalPend
                                          THEN /\ fseen' = [fseen EXCEPT ![self] = fcnt]
-                                         ELSE /\ TRUE
-                                              /\ fseen' = fseen
-                                   /\ pc' = [pc EXCEPT ![self] = "cf1"]
+                                              /\ pc' = [pc EXCEPT ![self] = "cfp"]
+                                         ELSE /\ IF FinalCheck
+                                                    THEN /\ fseen' = [fseen EXCEPT ![self] = fcnt]
+                                                    ELSE /\ TRUE
+                                                         /\ fseen' = fseen
+                                              /\ pc' = [pc EXCEPT ![self] = "cf1"]
+                        /\ pk' = pk
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, stack, xc, n, w, r, old, res, fl, we, st, 
-                             fno, wfc, nr, g, b, coll, ci, wpos, staged, ok, 
-                             valid, rbad, htag, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, ps, k >>
 
 cf1(self) == /\ pc[self] = "cf1"
              /\ lock = NoCtx /\ Run(self)
@@ -1347,16 +1439,18 @@ cf1(self) == /\ pc[self] = "cf1"
                         /\ UNCHANGED << irqOffT, taskOn >>
              /\ pc' = [pc EXCEPT ![self] = "cf2"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, mtx, blocks, 
-                             pend, inIrq, hook, active, freed, fr, ver, tg, 
-                             tagE, infl, fcnt, rcnt, wins, passed, produced, 
-                             credited, gone, viol, stack, xc, n, w, r, old, 
-                             res, fl, we, st, fno, wfc, nr, g, fseen, b, coll, 
-                             ci, wpos, staged, ok, valid, rbad, htag, k >>
+                             pend, perm, inIrq, hook, active, freed, fr, ver, 
+                             tg, tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                             produced, credited, gone, viol, stack, xc, n, w, 
+                             r, old, res, fl, we, st, fno, wfc, pf, nr, g, 
+                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
+                             htag, pk, ps, k >>
 
 cf2(self) == /\ pc[self] = "cf2"
              /\ Run(self)
              /\ IF gen = g[self]
-                   THEN /\ viol' = (viol \cup rbad[self] \cup Old(htag[self], fseen[self], rcnt))
+                   THEN /\ viol' = (viol \cup rbad[self] \cup Old(htag[self], fseen[self], rcnt)
+                                         \cup (IF ps[self] > 0 THEN {"PostPerm"} ELSE {}))
                         /\ credited' = credited + Blocks * Need
                    ELSE /\ TRUE
                         /\ UNCHANGED << credited, viol >>
@@ -1368,11 +1462,11 @@ cf2(self) == /\ pc[self] = "cf2"
                         /\ UNCHANGED << irqOffT, taskOn >>
              /\ pc' = [pc EXCEPT ![self] = "c9"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, mtx, blocks, 
-                             pend, inIrq, hook, active, freed, fr, ver, tg, 
-                             tagE, infl, fcnt, rcnt, wins, passed, produced, 
-                             gone, stack, xc, n, w, r, old, res, fl, we, st, 
-                             fno, wfc, nr, g, fseen, b, coll, ci, wpos, staged, 
-                             ok, valid, rbad, htag, k >>
+                             pend, perm, inIrq, hook, active, freed, fr, ver, 
+                             tg, tagE, infl, fcnt, pcnt, rcnt, wins, passed, 
+                             produced, gone, stack, xc, n, w, r, old, res, fl, 
+                             we, st, fno, wfc, pf, nr, g, fseen, b, coll, ci, 
+                             wpos, staged, ok, valid, rbad, htag, pk, ps, k >>
 
 c9(self) == /\ pc[self] = "c9"
             /\ mtx' = NoCtx
@@ -1387,12 +1481,15 @@ c9(self) == /\ pc[self] = "c9"
             /\ htag' = [htag EXCEPT ![self] = {}]
             /\ g' = [g EXCEPT ![self] = 0]
             /\ fseen' = [fseen EXCEPT ![self] = 0]
+            /\ pk' = [pk EXCEPT ![self] = 0]
+            /\ ps' = [ps EXCEPT ![self] = 0]
             /\ pc' = [pc EXCEPT ![self] = "c0"]
             /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, blocks, 
-                            pend, inIrq, irqOffT, taskOn, hook, active, freed, 
-                            fr, ver, tg, tagE, infl, fcnt, rcnt, wins, passed, 
-                            produced, credited, gone, viol, stack, xc, n, w, r, 
-                            old, res, fl, we, st, fno, wfc, nr, k >>
+                            pend, perm, inIrq, irqOffT, taskOn, hook, active, 
+                            freed, fr, ver, tg, tagE, infl, fcnt, pcnt, rcnt, 
+                            wins, passed, produced, credited, gone, viol, 
+                            stack, xc, n, w, r, old, res, fl, we, st, fno, wfc, 
+                            pf, nr, k >>
 
 c3p(self) == /\ pc[self] = "c3p"
              /\ IF pend # 0
@@ -1401,24 +1498,24 @@ c3p(self) == /\ pc[self] = "c3p"
                    ELSE /\ fseen' = [fseen EXCEPT ![self] = fcnt]
                         /\ pc' = [pc EXCEPT ![self] = "c4"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, stack, xc, n, w, r, old, res, fl, we, st, 
-                             fno, wfc, nr, g, b, coll, ci, wpos, staged, ok, 
-                             valid, rbad, htag, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 cfp(self) == /\ pc[self] = "cfp"
              /\ IF pend # 0
                    THEN /\ pc' = [pc EXCEPT ![self] = "c9"]
                    ELSE /\ pc' = [pc EXCEPT ![self] = "cf1"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, stack, xc, n, w, r, old, res, fl, we, st, 
-                             fno, wfc, nr, g, fseen, b, coll, ci, wpos, staged, 
-                             ok, valid, rbad, htag, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, fseen, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 cs(self) == c0(self) \/ c1(self) \/ c2(self) \/ c3(self) \/ c4(self)
                \/ cb(self) \/ cl0(self) \/ cl1(self) \/ cl2(self)
@@ -1438,12 +1535,12 @@ nf0(self) == /\ pc[self] = "nf0"
                    ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
                         /\ UNCHANGED << stack, xc, k >>
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, n, w, r, old, res, fl, we, st, fno, wfc, nr, 
-                             g, fseen, b, coll, ci, wpos, staged, ok, valid, 
-                             rbad, htag >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, n, w, r, old, res, fl, we, st, fno, 
+                             wfc, pf, nr, g, fseen, b, coll, ci, wpos, staged, 
+                             ok, valid, rbad, htag, pk, ps >>
 
 nt(self) == nf0(self)
 
@@ -1452,12 +1549,12 @@ ex0(self) == /\ pc[self] = "ex0"
              /\ hook' = FALSE
              /\ pc' = [pc EXCEPT ![self] = "ex1"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, active, 
-                             freed, fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                             passed, produced, credited, gone, viol, stack, xc, 
-                             n, w, r, old, res, fl, we, st, fno, wfc, nr, g, 
-                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
-                             htag, k >>
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, 
+                             active, freed, fr, ver, tg, tagE, infl, fcnt, 
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, fseen, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 ex1(self) == /\ pc[self] = "ex1"
              /\ IF RcuSync
@@ -1465,23 +1562,23 @@ ex1(self) == /\ pc[self] = "ex1"
                    ELSE /\ TRUE
              /\ pc' = [pc EXCEPT ![self] = "ex2"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
                              active, freed, fr, ver, tg, tagE, infl, fcnt, 
-                             rcnt, wins, passed, produced, credited, gone, 
-                             viol, stack, xc, n, w, r, old, res, fl, we, st, 
-                             fno, wfc, nr, g, fseen, b, coll, ci, wpos, staged, 
-                             ok, valid, rbad, htag, k >>
+                             pcnt, rcnt, wins, passed, produced, credited, 
+                             gone, viol, stack, xc, n, w, r, old, res, fl, we, 
+                             st, fno, wfc, pf, nr, g, fseen, b, coll, ci, wpos, 
+                             staged, ok, valid, rbad, htag, pk, ps, k >>
 
 ex2(self) == /\ pc[self] = "ex2"
              /\ freed' = TRUE
              /\ pc' = [pc EXCEPT ![self] = "Done"]
              /\ UNCHANGED << wp, rp, rpPend, mask, gen, rpPendGen, lock, mtx, 
-                             blocks, pend, inIrq, irqOffT, taskOn, hook, 
-                             active, fr, ver, tg, tagE, infl, fcnt, rcnt, wins, 
-                             passed, produced, credited, gone, viol, stack, xc, 
-                             n, w, r, old, res, fl, we, st, fno, wfc, nr, g, 
-                             fseen, b, coll, ci, wpos, staged, ok, valid, rbad, 
-                             htag, k >>
+                             blocks, pend, perm, inIrq, irqOffT, taskOn, hook, 
+                             active, fr, ver, tg, tagE, infl, fcnt, pcnt, rcnt, 
+                             wins, passed, produced, credited, gone, viol, 
+                             stack, xc, n, w, r, old, res, fl, we, st, fno, 
+                             wfc, pf, nr, g, fseen, b, coll, ci, wpos, staged, 
+                             ok, valid, rbad, htag, pk, ps, k >>
 
 ex(self) == ex0(self) \/ ex1(self) \/ ex2(self)
 
@@ -1607,6 +1704,11 @@ WindowDiscards ==
 
 \* Nothing is credited before the startup test passed for the first time.
 StartupGate == credited > 0 => passed
+
+\* A permanent failure is sticky: no request that begins after a permanent
+\* failure was detected is credited, whatever the source delivers and
+\* however many APT windows it completes since.
+NoPermanentCredit == "PostPerm" \notin viol
 
 \* The early return of esdm_sp80090b_startup(): while the startup test has
 \* passed and no failure began, no change is in progress - the windows that

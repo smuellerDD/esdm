@@ -107,12 +107,11 @@ that the kernel module is loaded before the `esdm-server` is started to
 ensure the ESDM uses this entropy source.
 
 The health tests of SP800-90B run in a kernel booted with `fips=1` only. After
-a permanent health test failure, the entropy source restarts its start-up test
-and resumes by itself once it has passed. With the module parameter
-`esdm_panic_on_permanent_health_failure=1` (default: off), the module panics
-the kernel instead. A configuration that claims SP800-90B compliance sets the
-parameter: SP800-90B section 4.3 requires that the entropy source produces no
-output after a permanent failure.
+a permanent health test failure, the entropy source delivers no entropy until
+the module is unloaded and loaded again: SP800-90B section 4.3 requires that
+the entropy source produces no output after a permanent failure. With the
+module parameter `esdm_panic_on_permanent_health_failure=1` (default: off),
+the module panics the kernel in addition.
 
 # Author
 
