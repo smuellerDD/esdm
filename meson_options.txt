@@ -643,10 +643,13 @@ option('ais2031_ntg1', type: 'boolean', value: false,
 When enabling this option, two entropy sources must
 deliver 240 bits of entropy each to consider a DRNG
 as fully seeded. Any two entropy sources can be used
-to fulfill this requirement. If specific entropy sources
-shall not be capable of contributing to this seeding
-strategy, the respective entropy source must be configured
-to provide less than 240 bits of entropy.
+to fulfill this requirement. The 240 bits of an entropy
+source are added up over the collections of one seeding
+of a DRNG: an entropy source configured to provide less
+than 240 bits can reach them with several collections. If
+specific entropy sources shall not be capable of
+contributing to this seeding strategy, the respective
+entropy source must be configured to provide no entropy.
 
 The strategy is consistent with the requirements for
 NTG.1 compliance in German AIS 20/31 3.0 from 2024.

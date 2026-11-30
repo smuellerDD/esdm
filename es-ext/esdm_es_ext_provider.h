@@ -39,7 +39,7 @@
  * @title: The first line of the usage
  * @socket_path: The default of --socket, which is required without
  * @short_options: Short options of the program, without a leading colon -
- *		   the common ones are s, m, u, v and h
+ *		   the common ones are s, m, g, u, v and h
  * @options: Long options of the program, ended by zeros, their codes below
  *	     0x1000
  * @option: Take option @opt with @arg: 0, or -1 having told why not

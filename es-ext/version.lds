@@ -20,3 +20,9 @@ LIBESDM_ES_EXT_1.0 {
 	local:
 		*;
 };
+
+/* New API in a node of its own: binaries keep the version they linked with */
+LIBESDM_ES_EXT_1.1 {
+	global:
+		esdm_es_ext_server_set_group;
+} LIBESDM_ES_EXT_1.0;
