@@ -58,6 +58,12 @@ if get_option('es_irq').enabled()
 	esdm_src += files('esdm_es_irq.c')
 endif
 
+# The health state the kernel module esdm_es reports for both of its entropy
+# sources
+if get_option('es_irq').enabled() or get_option('es_sched').enabled()
+	esdm_src += files('esdm_es_kernel_health.c')
+endif
+
 if get_option('es_kernel').enabled()
 	esdm_src += files('esdm_es_krng.c')
 endif

@@ -27,6 +27,7 @@
 
 #include "esdm_config.h"
 #include "esdm_es_aux.h"
+#include "esdm_es_kernel_health.h"
 #include "esdm_es_sched.h"
 #include "esdm_es_mgr.h"
 #include "helper.h"
@@ -45,6 +46,19 @@ static enum esdm_es_data_size esdm_sched_data_size = esdm_es_data_equal;
  * interleave.
  */
 static DEFINE_MUTEX_UNLOCKED(sched_mutex);
+/*
+ * The state of the health tests the kernel module reports (ESDM_SCHED_HEALTH),
+ * taken whenever the entropy source is asked for its entropy, for data or
+ * for its status. Protected by sched_mutex (write lock).
+ */
+static struct esdm_kernel_health esdm_sched_health;
+
+/* Caller must hold sched_mutex (write lock). */
+static void esdm_sched_health_poll_locked(void)
+{
+	esdm_kernel_health_poll(&esdm_sched_health, esdm_sched_entropy_fd,
+				ESDM_SCHED_HEALTH, "Scheduler");
+}
 
 /* Caller must hold sched_mutex (write lock). */
 static void esdm_sched_finalize_locked(void)
@@ -52,6 +66,7 @@ static void esdm_sched_finalize_locked(void)
 	if (esdm_sched_entropy_fd >= 0)
 		close(esdm_sched_entropy_fd);
 	esdm_sched_entropy_fd = -1;
+	esdm_kernel_health_reset(&esdm_sched_health);
 }
 
 static void esdm_sched_finalize(void)
@@ -133,6 +148,9 @@ static uint32_t esdm_sched_entropylevel_locked(uint32_t requested_bits)
 	if (esdm_sched_set_entropy_rate_locked(esdm_sched_requested_bits_set) <
 	    0)
 		return 0;
+
+	/* The health tests: a failure is why the entropy source holds nothing */
+	esdm_sched_health_poll_locked();
 
 	/* Read entropy level */
 	ret = ioctl(esdm_sched_entropy_fd, ESDM_SCHED_AVAIL_ENTROPY, &entropy);
@@ -337,6 +355,9 @@ static void esdm_sched_get(struct entropy_es *eb_es,
 	esdm_kernel_read(eb_es, esdm_sched_entropy_fd, ioctl_cmd,
 			 esdm_sched_data_size, esdm_es_sched.name);
 
+	/* The health tests: a failure is why the read delivered nothing */
+	esdm_sched_health_poll_locked();
+
 	mutex_unlock(&sched_mutex);
 	return;
 
@@ -366,7 +387,9 @@ static void esdm_sched_es_state_json(char *buf, size_t buflen)
 			 "{ \"error\": \"failure in reading kernel status\" }");
 	} else {
 		status[sizeof(status) - 1] = '\0';
-		snprintf(buf, buflen, "%s", status);
+		esdm_sched_health_poll_locked();
+		esdm_kernel_health_state_json(&esdm_sched_health, status, buf,
+					      buflen);
 	}
 
 	mutex_unlock(&sched_mutex);

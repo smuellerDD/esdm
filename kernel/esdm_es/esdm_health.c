@@ -96,6 +96,8 @@ struct esdm_health_es_state {
 	 * entropy source delivers nothing until the module is loaded again
 	 */
 	bool permanent_failure;
+	/* Health test failures since the module was loaded */
+	atomic_t failures;
 
 	/* Bitmask of esdm_health_log_bit messages pending deferred printk */
 	unsigned long pending_log;
@@ -469,6 +471,7 @@ static void esdm_sp80090b_permanent_failure(struct esdm_health *health,
 	struct esdm_health_es_state *es_state = &health->es_state[es];
 
 	WRITE_ONCE(es_state->permanent_failure, true);
+	atomic_inc(&es_state->failures);
 
 	/*
 	 * No panic() here: printing can deadlock in the hooks (see deferred
@@ -490,6 +493,8 @@ static void esdm_sp80090b_permanent_failure(struct esdm_health *health,
 static void esdm_sp80090b_failure(struct esdm_health *health,
 				  enum esdm_internal_es es)
 {
+	atomic_inc(&health->es_state[es].failures);
+
 	if (esdm_sp80090b_startup_restart(health, es))
 		esdm_health_log(es, esdm_health_log_runtime_failure);
 	else
@@ -528,6 +533,34 @@ bool esdm_sp80090b_compliant(enum esdm_internal_es es)
 {
 	return esdm_sp80090b_health_enabled() &&
 	       esdm_sp80090b_startup_complete_es(es);
+}
+
+/*
+ * The state of the health tests of an entropy source as ESDM_IRQ_HEALTH /
+ * ESDM_SCHED_HEALTH report it: the notification of a health test failure to
+ * the consuming application of SP800-90B section 4.3 requirement 2. The
+ * states are those of the start-up test and the permanent failure; a
+ * start-up test that runs is one restarted by a failure once a failure was
+ * counted.
+ *
+ * @es [in] Entropy source
+ * @failures [out] Health test failures since the module was loaded
+ * @return ESDM_ES_HEALTH_*
+ */
+u32 esdm_health_state(enum esdm_internal_es es, u32 *failures)
+{
+	struct esdm_health_es_state *es_state = &esdm_health.es_state[es];
+
+	*failures = (u32)atomic_read(&es_state->failures);
+
+	if (READ_ONCE(es_state->permanent_failure))
+		return ESDM_ES_HEALTH_PERMANENT_FAILURE;
+	if (!esdm_sp80090b_health_enabled())
+		return ESDM_ES_HEALTH_DISABLED;
+	if (esdm_sp80090b_startup_complete_es(es))
+		return ESDM_ES_HEALTH_OPERATIONAL;
+
+	return *failures ? ESDM_ES_HEALTH_FAILURE : ESDM_ES_HEALTH_STARTUP;
 }
 
 /***************************************************************************

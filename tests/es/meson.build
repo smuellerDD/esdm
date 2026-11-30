@@ -146,6 +146,19 @@ if get_option('es_irq').enabled() or get_option('es_sched').enabled()
 
 	test('ES kernel configuration per descriptor', es_kernel_conf_tester,
 	     timeout: 120, suite: 'es')
+
+	# What the ESDM does with the health state the kernel module reports:
+	# the code both sources share, without the module.
+	es_kernel_health_tester = executable(
+		'es_kernel_health_tester',
+		[ 'es_kernel_health_test.c' ],
+		dependencies: dependencies_server,
+		include_directories: [ include_dirs_server,
+				       include_directories('../common') ],
+		link_with: esdm_static_lib,
+	)
+
+	test('ES kernel health state', es_kernel_health_tester, suite: 'es')
 endif
 
 # The following hardware/service-backed sources may be absent on the test

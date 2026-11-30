@@ -79,7 +79,14 @@ static int es_sched_getstate(void)
 			     json_type_int) ||
 	    !es_state_member(state, "standards_compliance", json_type_string) ||
 	    !es_state_member(state, "high_resolution_timer",
-			     json_type_boolean)) {
+			     json_type_boolean) ||
+	    /*
+	     * The health state the module reports (ESDM_IRQ_HEALTH /
+	     * ESDM_SCHED_HEALTH), added by esdm/esdm_es_kernel_health.c
+	     */
+	    !es_state_member(state, "health_state", json_type_string) ||
+	    !es_state_member(state, "health_test_failures", json_type_int) ||
+	    !es_state_member(state, "permanent_failure", json_type_boolean)) {
 		printf("ES Scheduler - fail: state information contains unexpected content: %s\n",
 		       es_state_print(state));
 		ret = 1;
