@@ -327,13 +327,10 @@ static int esdm_shm_status_create_sem(const char *semname,
 	int ret;
 
 	/*
-	 * The name is well known, so any other local user could have created
-	 * the semaphore before, with a mode that lets it post and take the
-	 * notifications. As for the segment - esdm_shm_status_create_shm() -
-	 * the one of a previous instance or of a consumer that started first,
-	 * owned by root or by the user of this process, is kept and one of
-	 * another user or with a wider mode is removed and created anew. That
-	 * takes the privileges this path has before the server drops them.
+	 * The name is well known: another local user could have created the
+	 * semaphore to post and take the notifications. Treated like the
+	 * segment, see esdm_shm_status_create_shm(), with the privileges held
+	 * before the server drops them.
 	 */
 	ret = linux_sem_create(semname, true, &tmp, &existed);
 	if (ret) {
@@ -366,75 +363,99 @@ static void esdm_shm_status_delete_shm(void)
 	esdm_shmid = -1;
 }
 
+/* Rounds of create, check and replace before giving up */
+#define ESDM_SHM_ATTEMPTS 4
+
+/*
+ * The segment of the key: a new one, or the one that exists if it can be
+ * trusted.
+ *
+ * The status segment uses a well-known ftok() key, so any other local user
+ * could have pre-created it and would then own it and control the flags the
+ * CUSE /dev/random poll path trusts. This runs before the server drops
+ * privileges: one that exists is used only if root or our own euid created it
+ * (root in the stock deployment), see linux_shm_check(). The segment of a
+ * previous instance of this server is thereby kept, with its readers. One of
+ * another creator and a smaller one are removed and created anew, exclusively,
+ * as the key can be taken again in between. One that can be neither used nor
+ * removed fails the initialization: it is never attached.
+ */
+static int esdm_shm_status_get_shm(key_t key)
+{
+	unsigned int attempts;
+	int id, ret;
+
+	for (attempts = 0; attempts < ESDM_SHM_ATTEMPTS; attempts++) {
+		/* One that this call creates is one of the server */
+		id = shmget(key, sizeof(struct esdm_shm_status),
+			    IPC_CREAT | IPC_EXCL | S_IRUSR | S_IWUSR | S_IRGRP |
+				    S_IROTH);
+		if (id >= 0)
+			return id;
+		if (errno != EEXIST)
+			return -errno;
+
+		/*
+		 * Size and mode 0 request no access: they also find a smaller
+		 * segment and one whose mode denies the server, root without
+		 * CAP_IPC_OWNER included.
+		 */
+		id = shmget(key, 0, 0);
+		if (id < 0) {
+			if (errno == ENOENT)
+				continue;
+			return -errno;
+		}
+
+		ret = linux_shm_check(id, sizeof(struct esdm_shm_status));
+		if (!ret)
+			return id;
+
+		/* -EINVAL: too small, left by an ESDM of another version */
+		if (ret != -EINVAL) {
+			esdm_logger(
+				LOGGER_WARN, LOGGER_C_SERVER,
+				"ESDM status shared memory segment owned by a different uid - removing and recreating\n");
+		}
+
+		/*
+		 * Permitted to the creator, the owner and CAP_SYS_ADMIN, which
+		 * the server holds here. Gone already is as good.
+		 */
+		if (shmctl(id, IPC_RMID, NULL) < 0 && errno != EIDRM &&
+		    errno != EINVAL) {
+			ret = -errno;
+			esdm_logger(
+				LOGGER_ERR, LOGGER_C_SERVER,
+				"ESDM shared memory segment cannot be deleted: %s\n",
+				strerror(-ret));
+			return ret;
+		}
+		esdm_logger(LOGGER_DEBUG, LOGGER_C_SERVER,
+			    "ESDM shared memory segment deleted\n");
+	}
+
+	esdm_logger(
+		LOGGER_ERR, LOGGER_C_SERVER,
+		"ESDM status shared memory segment changes while it is created\n");
+
+	return -EAGAIN;
+}
+
 static int esdm_shm_status_create_shm(void)
 {
 	int errsv;
 	void *tmp;
 	key_t key = esdm_ftok(ESDM_SHM_NAME, ESDM_SHM_STATUS);
 
-	esdm_shmid = shmget(key, sizeof(struct esdm_shm_status),
-			    S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-	errsv = errno;
-
-	/*
-	 * The status segment uses a well-known ftok() key, so any other local
-	 * user could have pre-created it and would then own it and control the
-	 * flags the CUSE /dev/random poll path trusts. This create path runs
-	 * before the server drops privileges, so compare against our own euid
-	 * (root in the stock deployment, the service uid when the server is
-	 * started unprivileged) rather than a hardcoded 0: a segment created by
-	 * a previous instance of this server has our uid and is kept, while a
-	 * segment planted by a different uid is evicted and recreated.
-	 */
-	if (esdm_shmid >= 0) {
-		struct shmid_ds buf;
-
-		if (shmctl(esdm_shmid, IPC_STAT, &buf) < 0 ||
-		    buf.shm_perm.cuid != geteuid()) {
-			esdm_logger(
-				LOGGER_WARN, LOGGER_C_SERVER,
-				"ESDM status shared memory segment owned by a different uid - removing and recreating\n");
-			shmctl(esdm_shmid, IPC_RMID, NULL);
-			esdm_shmid = -1;
-			errsv = ENOENT;
-		}
-	}
-
-	/* If we received EINVAL, the memory is too small, force a deletion. */
-	if (esdm_shmid < 0 && errsv == EINVAL) {
-		/* Try to get it with smallest size possible. */
-		esdm_shmid =
-			shmget(key, 1, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-		if (esdm_shmid >= 0) {
-			if (shmctl(esdm_shmid, IPC_RMID, NULL) < 0) {
-				esdm_logger(
-					LOGGER_ERR, LOGGER_C_SERVER,
-					"ESDM shared memory segment cannot be deleted: %s\n",
-					strerror(errno));
-			} else {
-				esdm_logger(
-					LOGGER_DEBUG, LOGGER_C_SERVER,
-					"ESDM shared memory segment deleted\n");
-
-				/* Create SHM with the next code block. */
-				esdm_shmid = -1;
-			}
-		}
-	}
-
-	/* Create the SHM segment. */
+	esdm_shmid = esdm_shm_status_get_shm(key);
 	if (esdm_shmid < 0) {
-		esdm_shmid = shmget(key, sizeof(struct esdm_shm_status),
-				    IPC_CREAT | S_IRUSR | S_IWUSR | S_IRGRP |
-					    S_IROTH);
-		if (esdm_shmid < 0) {
-			errsv = errno;
-			esdm_logger(
-				LOGGER_ERR, LOGGER_C_ANY,
-				"ESDM shared memory segment creation failed: %s\n",
-				strerror(errsv));
-			return -errsv;
-		}
+		errsv = -esdm_shmid;
+		esdm_shmid = -1;
+		esdm_logger(LOGGER_ERR, LOGGER_C_ANY,
+			    "ESDM shared memory segment creation failed: %s\n",
+			    strerror(errsv));
+		return -errsv;
 	}
 
 	tmp = shmat(esdm_shmid, NULL, 0);
@@ -589,14 +610,10 @@ int esdm_shm_status_reinit(void)
 	int ret;
 
 	/*
-	 * Latent edge: esdm_shm_status_create_shm() compares the existing
-	 * segment's owner against the current geteuid(). If a reinit happens
-	 * after the server has dropped privileges, geteuid() no longer matches
-	 * the euid that created the original segment (e.g. root at first init),
-	 * so the still-valid segment is treated as foreign and evicted and
-	 * recreated under the reduced uid. This is benign - exit() already
-	 * detaches and the recreated segment is immediately republished - but
-	 * it does churn the segment and momentarily resets it to version 0.
+	 * Latent edge: a reinit after the process has dropped its privileges
+	 * finds the segment it created as root. That one is trusted, but its
+	 * mode grants the reduced uid no write access: attaching it fails with
+	 * -EACCES, and so does the reinit.
 	 *
 	 * Never run the IPC cleanup here: reinit means the process keeps
 	 * serving, so destroying the segment/semaphores would recreate them

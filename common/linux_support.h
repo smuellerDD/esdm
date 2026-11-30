@@ -122,26 +122,21 @@ int linux_personalization_string(char **ptr, size_t *length);
  * @brief Create a POSIX named semaphore of value 0 and mode 0644, or open the
  *	  one of that name if it can be trusted.
  *
- * Every local user can create a file in the directory of the named semaphores
- * and, with a wide mode, keep the right to post and to take what others post
- * there. A semaphore that exists is therefore used only if its file
- * /dev/shm/sem.<name> (sem_overview(7)) - /dev/shm/<name> where the C library
- * adds no prefix and the former does not exist - is a regular file that root
- * or the effective user of the caller owns and whose mode grants nothing
- * beyond 0644.
+ * Any local user can create a semaphore file and, with a wide mode, post it
+ * and take what others post. An existing one is therefore used only if its
+ * file /dev/shm/sem.<name> (sem_overview(7)), or /dev/shm/<name> for a C
+ * library without prefix, is a regular file of root or the caller's effective
+ * user with a mode granting nothing beyond 0644.
  * The file is examined without following a link, before and after sem_open(3),
- * and has to be the same one both times, as a sem_t tells nothing about its
- * file. What remains: an owner that the check accepts unlinks the semaphore
- * between the first look and sem_open(3), another user creates one in its
- * place and removes it again, and a third file of an accepted owner gets the
- * file serial number of the first before the second look. The sticky bit of
- * the directory, as tmpfs sets it, is assumed: without it any user could
- * replace the file of another.
+ * and must be the same both times, as a sem_t does not tell its file. Not
+ * caught: a file replaced after the first look and again before the second by
+ * one of an accepted owner with the same file serial number. The sticky bit of
+ * the directory, as tmpfs sets it, is assumed.
  *
  * @param [in] name Name of the semaphore as given to sem_open(3).
- * @param [in] replace Remove a semaphore that cannot be trusted and create it
- *	       anew - the right of the user that owns it and, in a directory
- *	       with the sticky bit, of root. Without: fail.
+ * @param [in] replace Remove a semaphore that cannot be trusted, or an empty
+ *	       directory at its name, and create it anew, which only its owner
+ *	       and root can. Without: fail.
  * @param [out] sem The semaphore; SEM_FAILED on error.
  * @param [out] existed Whether the semaphore was opened as found (may be
  *	       NULL).
@@ -151,6 +146,24 @@ int linux_personalization_string(char **ptr, size_t *length);
  */
 int linux_sem_create(const char *name, bool replace, sem_t **sem,
 		     bool *existed);
+
+/**
+ * @brief Whether a System V shared memory segment can be trusted.
+ *
+ * Any local user can create a segment under a key that is well known, and
+ * with it the content its readers act on. One that exists is therefore used
+ * only if root or the caller's effective user created it and it has at least
+ * the size the caller accesses.
+ *
+ * @param [in] id Identifier of the segment, as of shmget(key, 0, 0), which
+ *	       requests no access and finds a segment of any size and mode.
+ * @param [in] size Size the segment must have at least.
+ *
+ * @return 0 for a segment to trust, -EPERM for one of another creator or one
+ *	   whose mode denies the caller its status, -EINVAL for a smaller one,
+ *	   < 0 on other errors.
+ */
+int linux_shm_check(int id, size_t size);
 
 #ifdef __cplusplus
 }

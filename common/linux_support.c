@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/shm.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -519,9 +520,8 @@ out:
 }
 
 /*
- * Where the C library keeps the named semaphores - sem_overview(7): the file
- * sem.<name> with the GNU C library. A C library without the prefix has the
- * file <name>, looked at when the other is not there.
+ * Where the C library keeps named semaphores, sem_overview(7): sem.<name> with
+ * the GNU C library, <name> for one without the prefix.
  */
 #define LINUX_SEM_DIR "/dev/shm"
 #define LINUX_SEM_PREFIX "sem."
@@ -562,6 +562,30 @@ static int linux_sem_stat(int dirfd, const char *name, struct stat *sb)
 		return -EPERM;
 
 	return 0;
+}
+
+/*
+ * A directory at the name of a semaphore, which sem_unlink(3) does not remove:
+ * removed if it is empty.
+ */
+static int linux_sem_rmdir(int dirfd, const char *name)
+{
+	char file[NAME_MAX + 1];
+	int len;
+
+	while (*name == '/')
+		name++;
+
+	len = snprintf(file, sizeof(file), LINUX_SEM_PREFIX "%s", name);
+	if (len < 0 || (size_t)len >= sizeof(file))
+		return -ENAMETOOLONG;
+
+	if (!unlinkat(dirfd, file, AT_REMOVEDIR))
+		return 0;
+	if (errno != ENOENT)
+		return -errno;
+
+	return unlinkat(dirfd, name, AT_REMOVEDIR) ? -errno : 0;
 }
 
 /*
@@ -646,9 +670,21 @@ int linux_sem_create(const char *name, bool replace, sem_t **sem, bool *existed)
 			"Semaphore %s has another owner than root and this process (UID %u), or a mode wider than 0644 - removing and recreating\n",
 			name, (unsigned int)geteuid());
 		if (sem_unlink(name) < 0 && errno != ENOENT) {
+			int err = errno;
+
+			if (err == EISDIR) {
+				err = -linux_sem_rmdir(dirfd, name);
+				if (!err)
+					continue;
+				esdm_logger(
+					LOGGER_ERR, LOGGER_C_ANY,
+					"Directory at the name of semaphore %s cannot be removed: %s\n",
+					name, strerror(err));
+				break;
+			}
 			esdm_logger(LOGGER_ERR, LOGGER_C_ANY,
 				    "Semaphore %s cannot be removed: %s\n",
-				    name, strerror(errno));
+				    name, strerror(err));
 			break;
 		}
 	}
@@ -663,4 +699,19 @@ int linux_sem_create(const char *name, bool replace, sem_t **sem, bool *existed)
 		*sem = SEM_FAILED;
 
 	return ret;
+}
+
+int linux_shm_check(int id, size_t size)
+{
+	struct shmid_ds buf;
+
+	/* A segment whose mode denies its status is none of the caller */
+	if (shmctl(id, IPC_STAT, &buf) < 0)
+		return errno == EACCES ? -EPERM : -errno;
+
+	/* The creator: it can hand the ownership to any user, root included */
+	if (buf.shm_perm.cuid != 0 && buf.shm_perm.cuid != geteuid())
+		return -EPERM;
+
+	return buf.shm_segsz < size ? -EINVAL : 0;
 }
