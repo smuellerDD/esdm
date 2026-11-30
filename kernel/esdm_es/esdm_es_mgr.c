@@ -212,6 +212,7 @@ static long esdm_cdev_ioctl(struct file *filp, unsigned int cmd,
 	case ESDM_IRQ_ENT_BUF:
 	case ESDM_IRQ_CONF:
 	case ESDM_IRQ_STATUS_JSON:
+	case ESDM_IRQ_HEALTH:
 		ioctl = esdm_es_mgr_irq_ioctl;
 		conf = &f->irq;
 		break;
@@ -222,6 +223,7 @@ static long esdm_cdev_ioctl(struct file *filp, unsigned int cmd,
 	case ESDM_SCHED_ENT_BUF:
 	case ESDM_SCHED_CONF:
 	case ESDM_SCHED_STATUS_JSON:
+	case ESDM_SCHED_HEALTH:
 		ioctl = esdm_es_mgr_sched_ioctl;
 		conf = &f->sched;
 		break;

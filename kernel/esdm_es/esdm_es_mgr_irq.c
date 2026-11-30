@@ -14,6 +14,7 @@
 #include "esdm_es_ioctl.h"
 #include "esdm_es_mgr_irq.h"
 #include "esdm_es_irq.h"
+#include "esdm_health.h"
 
 /* The configuration a newly opened descriptor starts out with */
 void esdm_es_mgr_irq_conf_init(struct esdm_es_conf *conf)
@@ -81,6 +82,11 @@ int esdm_es_mgr_irq_ioctl(unsigned int cmd, union esdm_es_ioctl_arg *arg,
 		if (arg->words[1] > 0)
 			conf->entropy_rate = arg->words[1];
 
+		return 0;
+
+	case ESDM_IRQ_HEALTH:
+		arg->words[0] =
+			esdm_health_state(esdm_int_es_irq, &arg->words[1]);
 		return 0;
 
 	case ESDM_IRQ_STATUS_JSON:

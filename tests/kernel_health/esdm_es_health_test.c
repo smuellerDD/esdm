@@ -25,9 +25,11 @@
  * user space against shim/esdm_kernel_shim.h with the oversampling rate
  * ESDM_ES_OSR this file is compiled with. The test drives it through the
  * interface the module uses - esdm_health_test() per time stamp,
- * esdm_sp80090b_startup_complete_es() for the gate of the output - and
- * observes what the health tests do beyond their verdict through what they
- * call: esdm_reset_state() and the messages for the kernel log.
+ * esdm_sp80090b_startup_complete_es() for the gate of the output,
+ * esdm_health_state() for the state the IOCTLs ESDM_IRQ_HEALTH and
+ * ESDM_SCHED_HEALTH report - and observes what the health tests do beyond
+ * their verdict through what they call: esdm_reset_state() and the messages
+ * for the kernel log.
  *
  * Expected values, none of them taken from esdm_health.c:
  *
@@ -147,6 +149,8 @@ struct test_seen {
 
 static struct test_seen seen[esdm_int_es_last];
 static unsigned int seen_disabled_warning, seen_unknown;
+/* esdm_health_disable() was called */
+static bool test_disabled_tests;
 
 void esdm_reset_state(enum esdm_internal_es es)
 {
@@ -237,6 +241,33 @@ static unsigned int test_failures(enum esdm_internal_es es)
 	       seen[es].permanent_failure + seen[es].panic;
 }
 
+/*
+ * The state reported to the ESDM (esdm_es_ioctl.h) against what the messages
+ * and the gate of the output say: every failure that was logged is counted,
+ * a permanent failure stays, the tests are disabled without fips=1 and after
+ * esdm_health_disable(), and a start-up test that has not passed is the one
+ * after a failure once a failure was counted.
+ */
+static void check_state(enum esdm_internal_es es)
+{
+	u32 failures = U32_MAX, exp;
+	u32 state = esdm_health_state(es, &failures);
+
+	if (seen[es].permanent_failure || seen[es].panic)
+		exp = ESDM_ES_HEALTH_PERMANENT_FAILURE;
+	else if (!fips_enabled || test_disabled_tests)
+		exp = ESDM_ES_HEALTH_DISABLED;
+	else if (esdm_sp80090b_startup_complete_es(es))
+		exp = ESDM_ES_HEALTH_OPERATIONAL;
+	else if (test_failures(es))
+		exp = ESDM_ES_HEALTH_FAILURE;
+	else
+		exp = ESDM_ES_HEALTH_STARTUP;
+
+	CHECK_EQ(state, exp);
+	CHECK_EQ(failures, test_failures(es));
+}
+
 static enum esdm_health_res feed(enum esdm_internal_es es, uint64_t ts)
 {
 	/* The comparison ends with the permanent failure, see above */
@@ -244,6 +275,7 @@ static enum esdm_health_res feed(enum esdm_internal_es es, uint64_t ts)
 	enum esdm_health_res res = esdm_health_test(ts, es);
 
 	last_ts[es] = ts;
+	check_state(es);
 
 	if (ebpf_compare && !permanent) {
 		uint32_t ebpf_stuck = esdm_ebpf_health_test(&ebpf[es], ts);
@@ -809,6 +841,50 @@ static void test_independent(enum esdm_internal_es es)
 }
 
 /*
+ * The state the module reports to the ESDM with ESDM_IRQ_HEALTH and
+ * ESDM_SCHED_HEALTH, through the states of an entropy source: the start-up
+ * test, operation, a failure at runtime with the start-up test it restarts,
+ * operation again with the failure still counted, and the permanent failure,
+ * which stays. check_state() asserts the state after every time stamp of
+ * every case; this case states the sequence.
+ */
+static void test_health_state(enum esdm_internal_es es)
+{
+	u32 failures;
+
+	CHECK_EQ(esdm_health_state(es, &failures), ESDM_ES_HEALTH_STARTUP);
+	CHECK_EQ(failures, 0);
+	feed_good(es, TEST_STARTUP_SAMPLES - 1, NIB_ANY);
+	CHECK_EQ(esdm_health_state(es, &failures), ESDM_ES_HEALTH_STARTUP);
+	feed_good(es, 1, NIB_ANY);
+	CHECK_EQ(esdm_health_state(es, &failures), ESDM_ES_HEALTH_OPERATIONAL);
+	CHECK_EQ(failures, 0);
+
+	/* The RCT at its cutoff */
+	feed_ramp_start(es);
+	feed_ramp(es, TEST_RCT);
+	CHECK_EQ(esdm_health_state(es, &failures), ESDM_ES_HEALTH_FAILURE);
+	CHECK_EQ(failures, 1);
+
+	feed_good(es, TEST_RESTART_SAMPLES, NIB_ANY);
+	CHECK_EQ(esdm_health_state(es, &failures), ESDM_ES_HEALTH_OPERATIONAL);
+	CHECK_EQ(failures, 1);
+
+	/* Up to its permanent cutoff: a failure with every time stamp */
+	feed_ramp_start(es);
+	feed_ramp(es, TEST_RCT_PERM);
+	CHECK_EQ(esdm_health_state(es, &failures),
+		 ESDM_ES_HEALTH_PERMANENT_FAILURE);
+	CHECK_EQ(failures, 1 + TEST_RCT_PERM - TEST_RCT + 1);
+
+	good_res = esdm_health_fail_drop;
+	feed_good(es, TEST_RESTART_SAMPLES, NIB_ANY);
+	CHECK_EQ(esdm_health_state(es, &failures),
+		 ESDM_ES_HEALTH_PERMANENT_FAILURE);
+	CHECK_EQ(failures, 1 + TEST_RCT_PERM - TEST_RCT + 1);
+}
+
+/*
  * esdm_health_disable(), which the module calls for a timer found too coarse:
  * no test runs any more, the stuck test included, and the start-up test
  * counts as passed. With fips=1 the kernel log is told that the module is not
@@ -820,6 +896,7 @@ static void test_disabled(enum esdm_internal_es es)
 
 	ebpf_compare = false;
 	esdm_health_disable();
+	test_disabled_tests = true;
 	CHECK_EQ(seen_disabled_warning, 1);
 
 	CHECK(esdm_sp80090b_startup_complete_es(es), "output gated");
@@ -911,6 +988,7 @@ static const struct test_case {
 	{ "APT during start-up, fail", test_apt_startup_fail },
 	{ "APT window", test_apt_window },
 	{ "independent entropy sources", test_independent },
+	{ "state reported to the ESDM", test_health_state },
 	{ "health tests disabled", test_disabled },
 };
 
