@@ -42,17 +42,24 @@
 #include <fcntl.h>
 #include <linux/capability.h>
 #include <linux/random.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../test_namespace.h"
 #include "common_test.h"
+#include "conv_be_le.h"
+#include "esdm_ppoll.h"
+#include "esdm_rpc_protocol.h"
 
 /* The unit under test */
 /* The test writes the status segment itself, in place of a server */
@@ -1137,6 +1144,268 @@ static void test_shm_status(void)
 	esdm_cuse_shm_status_close_shm();
 }
 
+/*
+ * A server on the privileged socket that takes one request per connection and
+ * answers it in one of the ways that leave the RPC client without a usable
+ * answer - or refuses it properly, for comparison.
+ */
+enum test_answer {
+	/* Fewer bytes than a header */
+	ANSWER_SHORT,
+	/* A header that announces more than a message may hold */
+	ANSWER_OVERSIZED,
+	/* A header of another request */
+	ANSWER_OTHER_REQUEST,
+	/* A well-formed header, a body that is no RetResponse */
+	ANSWER_UNDECODABLE,
+	/* The connection is closed instead */
+	ANSWER_CLOSE,
+	/* None at all */
+	ANSWER_NONE,
+	/* RetResponse with ret = -EPERM: the request was refused */
+	ANSWER_REFUSED,
+};
+
+struct test_server {
+	int fd;
+	pthread_t thread;
+	enum test_answer answer;
+	atomic_int requests;
+	atomic_bool stop;
+};
+
+static void test_server_answer(struct test_server *srv, int conn,
+			       const uint8_t *req)
+{
+	struct esdm_rpc_proto_cs_header cs;
+	struct esdm_rpc_proto_sc_header sc;
+	/* RetResponse: field 1, varint, -1 as the ten bytes of an int32 */
+	static const uint8_t refused[] = { 0x08, 0xff, 0xff, 0xff, 0xff, 0xff,
+					   0xff, 0xff, 0xff, 0xff, 0x01 };
+	/* Field 1 with a varint that does not end */
+	static const uint8_t undecodable[] = { 0x08, 0xff, 0xff };
+	uint8_t resp[sizeof(sc) + sizeof(refused)];
+	size_t len = sizeof(sc), body = 0;
+
+	/* The header fields are little endian, as the machines of the tests */
+	memcpy(&cs, req, sizeof(cs));
+	memset(&sc, 0, sizeof(sc));
+	sc.status_code = PROTOBUF_C_RPC_STATUS_CODE_SUCCESS;
+	sc.method_index = cs.method_index;
+	sc.request_id = cs.request_id;
+
+	switch (srv->answer) {
+	case ANSWER_SHORT:
+		len = sizeof(sc) / 2;
+		break;
+	case ANSWER_OVERSIZED:
+		sc.message_length =
+			le_bswap32(ESDM_RPC_MAX_INTERNAL_MSG_SIZE + 1);
+		break;
+	case ANSWER_OTHER_REQUEST:
+		sc.request_id = le_bswap32(le_bswap32(cs.request_id) + 1);
+		break;
+	case ANSWER_UNDECODABLE:
+		body = sizeof(undecodable);
+		memcpy(resp + sizeof(sc), undecodable, body);
+		break;
+	case ANSWER_REFUSED:
+		body = sizeof(refused);
+		memcpy(resp + sizeof(sc), refused, body);
+		break;
+	case ANSWER_CLOSE:
+	case ANSWER_NONE:
+		return;
+	}
+
+	if (body) {
+		sc.message_length = le_bswap32((uint32_t)body);
+		len += body;
+	}
+	memcpy(resp, &sc, sizeof(sc));
+
+	if (write(conn, resp, len) != (ssize_t)len)
+		printf("fake server: cannot write the answer\n");
+}
+
+static void *test_server_serve(void *arg)
+{
+	struct test_server *srv = arg;
+	struct pollfd pfd[8];
+	nfds_t n = 1, i;
+	uint8_t buf[4096];
+
+	pfd[0].fd = srv->fd;
+	pfd[0].events = POLLIN;
+
+	while (!atomic_load(&srv->stop)) {
+		if (esdm_ppoll_ms(pfd, n, 20) <= 0)
+			continue;
+
+		for (i = 1; i < n; i++) {
+			if (!(pfd[i].revents & (POLLIN | POLLHUP)))
+				continue;
+			if (read(pfd[i].fd, buf, sizeof(buf)) >=
+			    (ssize_t)sizeof(struct esdm_rpc_proto_cs_header)) {
+				atomic_fetch_add(&srv->requests, 1);
+				test_server_answer(srv, pfd[i].fd, buf);
+				if (srv->answer != ANSWER_CLOSE)
+					continue;
+			}
+			close(pfd[i].fd);
+			pfd[i--] = pfd[--n];
+		}
+
+		if ((pfd[0].revents & POLLIN) && n < ARRAY_SIZE(pfd)) {
+			int conn = accept(srv->fd, NULL, NULL);
+
+			if (conn >= 0) {
+				pfd[n].fd = conn;
+				pfd[n].events = POLLIN;
+				pfd[n].revents = 0;
+				n++;
+			}
+		}
+	}
+
+	for (i = 1; i < n; i++)
+		close(pfd[i].fd);
+
+	return NULL;
+}
+
+static int test_server_start(struct test_server *srv, enum test_answer answer)
+{
+	struct sockaddr_un addr = { .sun_family = AF_UNIX };
+
+	memset(srv, 0, sizeof(*srv));
+	srv->answer = answer;
+	srv->fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	if (srv->fd < 0)
+		return -errno;
+
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s",
+		 ESDM_RPC_PRIV_SOCKET);
+	unlink(ESDM_RPC_PRIV_SOCKET);
+	if (bind(srv->fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+	    listen(srv->fd, 8) < 0 ||
+	    pthread_create(&srv->thread, NULL, test_server_serve, srv)) {
+		int ret = errno ? -errno : -EIO;
+
+		close(srv->fd);
+		unlink(ESDM_RPC_PRIV_SOCKET);
+		return ret;
+	}
+
+	return 0;
+}
+
+static int test_server_stop(struct test_server *srv)
+{
+	atomic_store(&srv->stop, true);
+	pthread_join(srv->thread, NULL);
+	close(srv->fd);
+	unlink(ESDM_RPC_PRIV_SOCKET);
+
+	return atomic_load(&srv->requests);
+}
+
+/*
+ * The ioctls that credit entropy, with an ESDM that took the request and gave
+ * no usable answer: the ESDM may have credited the entropy, so the request
+ * must not go to the kernel device as well, where it would count a second
+ * time. The caller gets the error of the call.
+ *
+ * The device behind is /dev/null, which answers the ioctl with ENOTTY: that
+ * error in the reply shows that the fallback was taken. It is taken when the
+ * ESDM refused the request and when there is no ESDM.
+ */
+static void test_ioctl_outcome_unknown(void)
+{
+	static const struct {
+		enum test_answer answer;
+		const char *name;
+		/* The reply; ENOTTY: the kernel device was asked */
+		int err;
+	} tests[] = {
+		{ ANSWER_SHORT, "short answer", EPROTO },
+		{ ANSWER_OVERSIZED, "oversized answer", EOVERFLOW },
+		{ ANSWER_OTHER_REQUEST, "answer to another request", EPROTO },
+		{ ANSWER_UNDECODABLE, "undecodable answer", EFAULT },
+		{ ANSWER_CLOSE, "closed connection", ECONNRESET },
+		{ ANSWER_NONE, "no answer", ETIMEDOUT },
+		{ ANSWER_REFUSED, "refused request", ENOTTY },
+	};
+	uint8_t raw[sizeof(struct rand_pool_info) + 32] = { 0 };
+	struct rand_pool_info *rpi = (struct rand_pool_info *)raw;
+	uint32_t bits = 8;
+	unsigned int i;
+	int fd, ret;
+
+	/* The socket has a fixed name in /tmp: bind it in a /tmp of its own */
+	ret = test_isolate_namespaces();
+	if (ret) {
+		printf("SKIP unknown outcome of the entropy ioctls: cannot isolate the namespaces: %s\n",
+		       strerror(-ret));
+		return;
+	}
+
+	fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		CHECK(0, "cannot open /dev/null: %s", strerror(errno));
+		return;
+	}
+
+	rpi->buf_size = 32;
+	rpi->entropy_count = 8;
+
+	caller_is_root(true);
+
+	/* One connection, so that each call meets the server of its turn */
+	esdm_rpcc_set_max_online_nodes(1);
+	CHECK_EQ(esdm_rpcc_init_priv_service(NULL), 0);
+
+	/* No ESDM at all: the kernel device is asked */
+	ioctl_call(RNDADDTOENTCNT, &bits, sizeof(bits), 0, fd);
+	CHECK_EQ(reply.kind, REPLY_ERR);
+	CHECK_EQ(reply.err, ENOTTY);
+	ioctl_call(RNDADDENTROPY, raw, sizeof(raw), 0, fd);
+	CHECK_EQ(reply.kind, REPLY_ERR);
+	CHECK_EQ(reply.err, ENOTTY);
+
+	for (i = 0; i < ARRAY_SIZE(tests); i++) {
+		struct test_server srv;
+		int requests;
+
+		ret = test_server_start(&srv, tests[i].answer);
+		if (ret) {
+			CHECK(0, "cannot start the fake server: %s",
+			      strerror(-ret));
+			break;
+		}
+
+		ioctl_call(RNDADDTOENTCNT, &bits, sizeof(bits), 0, fd);
+		CHECK(reply.kind == REPLY_ERR && reply.err == tests[i].err,
+		      "RNDADDTOENTCNT, %s: reply kind %d, error %d, expected error %d",
+		      tests[i].name, reply.kind, reply.err, tests[i].err);
+
+		ioctl_call(RNDADDENTROPY, raw, sizeof(raw), 0, fd);
+		CHECK(reply.kind == REPLY_ERR && reply.err == tests[i].err,
+		      "RNDADDENTROPY, %s: reply kind %d, error %d, expected error %d",
+		      tests[i].name, reply.kind, reply.err, tests[i].err);
+
+		/* Neither request was sent a second time */
+		requests = test_server_stop(&srv);
+		CHECK(requests == 2, "%s: %d requests for two ioctls",
+		      tests[i].name, requests);
+	}
+
+	esdm_rpcc_fini_priv_service();
+	close(fd);
+
+	caller_is_root(false);
+}
+
 int main(int argc, char *argv[])
 {
 	(void)argc;
@@ -1158,6 +1427,8 @@ int main(int argc, char *argv[])
 	test_pollmask();
 	test_privileged_ioctls();
 	test_shm_status();
+	/* Last: it replaces /tmp and /dev/shm for itself */
+	test_ioctl_outcome_unknown();
 
 	return common_test_result("cuse_device");
 }
