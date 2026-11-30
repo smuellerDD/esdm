@@ -85,6 +85,21 @@ static struct esdm_pool esdm_pools[ESDM_NUM_AUX_POOLS] = { 0 };
 
 /********************************** Helper ***********************************/
 
+/*
+ * Entropy in bits a pool delivers for the @count_bits bits it is credited
+ * with: its output is generated in blocks of at most the security strength of
+ * the XDRBG (esdm_aux_get_pool()), each of them credited with what the pool
+ * holds for it less the oversampling due to the aux pool conditioning.
+ */
+static uint32_t esdm_aux_extractable(uint32_t count_bits)
+{
+#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
+	return count_bits;
+#else
+	return esdm_xdrbg_extractable_bits(count_bits, esdm_compress_osr());
+#endif
+}
+
 /* Entropy in bits present in aux pool */
 static uint32_t esdm_aux_avail_entropy_pool(struct esdm_pool *pool)
 {
@@ -93,12 +108,7 @@ static uint32_t esdm_aux_avail_entropy_pool(struct esdm_pool *pool)
 		min_uint32(esdm_get_digestsize(),
 			   atomic_read_u32(&pool->aux_entropy_bits));
 
-#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
-	return avail_bits;
-#else
-	/* Consider oversampling rate due to aux pool conditioning */
-	return esdm_reduce_by_osr(avail_bits);
-#endif
+	return esdm_aux_extractable(avail_bits);
 }
 
 static uint32_t esdm_aux_avail_entropy(uint32_t __unused u)
@@ -120,11 +130,7 @@ uint32_t esdm_get_aux_ent(void)
 
 static void esdm_set_wakeup_bits(void)
 {
-#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
-	uint32_t digestsize = esdm_get_digestsize();
-#else
-	uint32_t digestsize = esdm_reduce_by_osr(esdm_get_digestsize());
-#endif
+	uint32_t digestsize = esdm_aux_extractable(esdm_get_digestsize());
 
 	esdm_write_wakeup_bits = ESDM_NUM_AUX_POOLS * digestsize;
 }
@@ -520,8 +526,9 @@ static uint32_t esdm_aux_get_pool(struct esdm_pool *pool, uint8_t *outbuf,
 				  uint32_t requested_bits)
 {
 	uint8_t alpha[ESDM_AUX_XDRBG_ALPHA_LEN];
-	uint32_t collected_ent_bits, returned_ent_bits,
-		unused_bits = 0, digestsize_bits, requested_bits_osr;
+	uint32_t collected_ent_bits, returned_ent_bits = 0, block_ent_bits,
+				     unused_bits, digestsize_bits, block_bits,
+				     block_bits_osr, done_bits;
 #ifndef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
 	/*
 	 * Read once: force_fips may switch it meanwhile, and a discount less
@@ -544,64 +551,93 @@ static uint32_t esdm_aux_get_pool(struct esdm_pool *pool, uint8_t *outbuf,
 	 */
 	requested_bits =
 		min_uint32(requested_bits, ESDM_DRNG_INIT_SEED_SIZE_BITS);
-#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
-	requested_bits_osr = requested_bits;
-#else
-	requested_bits_osr = requested_bits + osr_bits;
-#endif
-
-	/* Cap entropy with entropy counter from aux pool and the used digest */
-	collected_ent_bits = min_uint32(
-		digestsize_bits,
-		(uint32_t)atomic_exchange(&pool->aux_entropy_bits, 0));
-
-	/* We collected too much entropy and put the overflow back */
-	if (collected_ent_bits > requested_bits_osr) {
-		/* Amount of bits we collected too much */
-		unused_bits = collected_ent_bits - requested_bits_osr;
-		/* Put entropy back */
-		atomic_fetch_add(&pool->aux_entropy_bits, (int)unused_bits);
-		/* Fix collected entropy */
-		collected_ent_bits = requested_bits_osr;
-	}
-
-	/* Apply oversampling: discount requested oversampling rate */
-#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
-	returned_ent_bits = collected_ent_bits;
-#else
-	returned_ent_bits = (collected_ent_bits >= osr_bits) ?
-				    (collected_ent_bits - osr_bits) :
-				    0;
-#endif
-
-	esdm_logger(
-		LOGGER_DEBUG, LOGGER_C_ES,
-		"obtained %u bits by collecting %u bits of entropy from aux pool, %u bits of entropy remaining\n",
-		returned_ent_bits, collected_ent_bits, unused_bits);
 
 	esdm_aux_alpha(pool->idx, alpha);
-	if (esdm_xdrbg_extract(&pool->xdrbg, alpha, sizeof(alpha), outbuf,
-			       requested_bits >> 3)) {
+
+	/*
+	 * The output is generated in blocks of at most the security strength
+	 * of the XDRBG, each one by a reseed and a generate of its own - the
+	 * limit of FIPS 140-3 IG D.K resolutions 5 and 19 for the output of a
+	 * DRBG as conditioning component. A request above the security
+	 * strength - the seed of a build with the SP800-90C oversampling -
+	 * takes a second block, and each block is credited with the entropy
+	 * collected for it, less the oversampling of its own: see
+	 * esdm_aux_extractable().
+	 */
+	for (done_bits = 0; done_bits < requested_bits;
+	     done_bits += block_bits) {
+		block_bits = min_uint32(requested_bits - done_bits,
+					ESDM_XDRBG_SECURITY_STRENGTH_BITS);
+#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
+		block_bits_osr = block_bits;
+#else
+		block_bits_osr = block_bits + osr_bits;
+#endif
+
 		/*
-		 * The XDRBG failed part way and discarded its state: the next
-		 * insert initializes the pool for the seed of a new
-		 * instantiation rather than continuing on a torn state.
-		 *
-		 * That instantiation discards everything the pool has
-		 * absorbed, so the entropy it was credited with is gone with it
-		 * - the bits drained above as well as the overflow put back.
-		 * Clear the counter (the caller holds pool->lock, so this is the
-		 * only writer): giving the drained bits back would credit the
-		 * next extraction with entropy of data that never reaches it,
-		 * and the source would report it as available meanwhile.
+		 * Cap entropy with entropy counter from aux pool and the used
+		 * digest
 		 */
-		esdm_pool_set_entropy_pool(pool, 0);
-		memset_secure(outbuf, 0, requested_bits >> 3);
-		returned_ent_bits = 0;
+		collected_ent_bits = min_uint32(
+			digestsize_bits,
+			(uint32_t)atomic_exchange(&pool->aux_entropy_bits, 0));
+		unused_bits = 0;
+
+		/* We collected too much entropy and put the overflow back */
+		if (collected_ent_bits > block_bits_osr) {
+			/* Amount of bits we collected too much */
+			unused_bits = collected_ent_bits - block_bits_osr;
+			/* Put entropy back */
+			atomic_fetch_add(&pool->aux_entropy_bits,
+					 (int)unused_bits);
+			/* Fix collected entropy */
+			collected_ent_bits = block_bits_osr;
+		}
+
+		/* Apply oversampling: discount requested oversampling rate */
+#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
+		block_ent_bits = collected_ent_bits;
+#else
+		block_ent_bits = (collected_ent_bits >= osr_bits) ?
+					 (collected_ent_bits - osr_bits) :
+					 0;
+#endif
+
+		esdm_logger(
+			LOGGER_DEBUG, LOGGER_C_ES,
+			"obtained %u bits by collecting %u bits of entropy from aux pool, %u bits of entropy remaining\n",
+			block_ent_bits, collected_ent_bits, unused_bits);
+
+		if (esdm_xdrbg_extract(&pool->xdrbg, alpha, sizeof(alpha),
+				       outbuf + (done_bits >> 3),
+				       block_bits >> 3)) {
+			/*
+			 * The XDRBG failed part way and discarded its state:
+			 * the next insert initializes the pool for the seed of
+			 * a new instantiation rather than continuing on a torn
+			 * state.
+			 *
+			 * That instantiation discards everything the pool has
+			 * absorbed, so the entropy it was credited with is gone
+			 * with it - the bits drained above as well as the
+			 * overflow put back. Clear the counter (the caller
+			 * holds pool->lock, so this is the only writer): giving
+			 * the drained bits back would credit the next
+			 * extraction with entropy of data that never reaches
+			 * it, and the source would report it as available
+			 * meanwhile. The blocks generated before are part of
+			 * an output that is not delivered: wiped as well.
+			 */
+			esdm_pool_set_entropy_pool(pool, 0);
+			memset_secure(outbuf, 0, requested_bits >> 3);
+			return 0;
+		}
+
+		returned_ent_bits += block_ent_bits;
 	}
 
 	/*
-	 * The output is not truncated to collected_ent_bits, as the aux pool
+	 * The output is not truncated to the entropy collected, as the aux pool
 	 * may contain data that is not credited with entropy, but we want to
 	 * use them to stir the DRNG state.
 	 */
@@ -689,11 +725,7 @@ static void esdm_aux_get_backtrack(struct entropy_es *eb_es,
 
 static uint32_t esdm_aux_max_entropy(void)
 {
-#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
-	return esdm_get_digestsize() * ESDM_NUM_AUX_POOLS;
-#else
-	return esdm_reduce_by_osr(esdm_get_digestsize()) * ESDM_NUM_AUX_POOLS;
-#endif
+	return esdm_aux_extractable(esdm_get_digestsize()) * ESDM_NUM_AUX_POOLS;
 }
 
 static void esdm_aux_es_state_json(char *buf, size_t buflen)

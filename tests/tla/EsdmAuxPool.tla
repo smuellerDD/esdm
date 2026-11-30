@@ -13,8 +13,8 @@
 (*                                                                         *)
 (* Abstractions:                                                           *)
 (* - Entropy is counted in units: the digest size of a pool is Cap, the    *)
-(*   SP800-90C oversampling OsrU, and a build with                         *)
-(*   ESDM_AUX_INPUT_HAS_FULL_ENTROPY has OsrU = 0.                         *)
+(*   security strength of its XDRBG Str, the SP800-90C oversampling OsrU,  *)
+(*   and a build with ESDM_AUX_INPUT_HAS_FULL_ENTROPY has OsrU = 0.        *)
 (* - The XDRBG of a pool is its seed_initialized flag. An insert or        *)
 (*   extraction of the XOF may fail where XofFail says so, which discards  *)
 (*   the state. The data itself is left out: an insert carries at least    *)
@@ -60,6 +60,7 @@ EXTENDS Integers, FiniteSets, Sequences, TLC
 CONSTANTS
     NP,         \* ESDM_NUM_AUX_POOLS
     Cap,        \* esdm_get_digestsize(), entropy units
+    Str,        \* ESDM_XDRBG_SECURITY_STRENGTH_BITS, entropy units
     OsrU,       \* ESDM_OVERSAMPLE_ES_BITS, entropy units
     OsrInit,    \* esdm_es_oversampling() at start
     Flips,      \* how often force_fips flips
@@ -86,8 +87,12 @@ CONSTANTS
     WakeCapRead, \* esdm_need_entropy() caps the threshold when it reads it
     AddNeedsState, \* esdm_pool_add_entropy() credits a pool only while its
                    \* XDRBG holds a state
-    FailPublishes  \* esdm_pool_insert_aux() publishes the need when the
+    FailPublishes, \* esdm_pool_insert_aux() publishes the need when the
                    \* insert failed and discarded the credit of the pool
+    OutCap      \* esdm_aux_get_pool() generates its output in blocks of at
+                \* most the security strength of the XDRBG, each credited
+                \* on its own, and the available entropy is what such blocks
+                \* deliver (esdm_aux_extractable())
 
 Pools == 0..NP-1
 NoProc == "none"
@@ -95,6 +100,7 @@ EnvProcs == IF Flips > 0 THEN {"env"} ELSE {}
 AllProcs == Writers \cup Seeders \cup Readers \cup EnvProcs
 
 ASSUME WakeVals \subseteq 1..NP * Cap
+ASSUME Str \in 1..Cap
 
 Min(a, b) == IF a < b THEN a ELSE b
 RECURSIVE SumF(_, _)
@@ -102,6 +108,12 @@ SumF(f, S) == IF S = {} THEN 0
               ELSE LET x == CHOOSE x \in S : TRUE IN f[x] + SumF(f, S \ {x})
 \* esdm_reduce_by_osr() with the oversampling o
 Red(c, o) == IF c >= o THEN c - o ELSE 0
+\* esdm_aux_extractable() with the oversampling o: what the blocks of an
+\* extraction deliver for the count c, each at most Str and less the
+\* oversampling; before the fix one block took whatever was requested
+Ext(c, o) == IF OutCap
+             THEN (c \div (Str + o)) * Str + Red(c % (Str + o), o)
+             ELSE Red(c, o)
 \* esdm_pool_add_entropy_pool()
 AddCap(c, e) == IF e > Cap - Min(c, Cap) THEN Cap ELSE Min(c + e, Cap)
 XofOK == IF XofFail THEN BOOLEAN ELSE {TRUE}
@@ -113,10 +125,10 @@ variables
     lock = [p \in Pools |-> NoProc],    \* pool->lock
     osrOn = OsrInit,                    \* force_fips
     \* esdm_write_wakeup_bits, as esdm_set_wakeup_bits() starts it
-    wakeup = NP * Red(Cap, IF OsrInit THEN OsrU ELSE 0),
+    wakeup = NP * Ext(Cap, IF OsrInit THEN OsrU ELSE 0),
     needLock = NoProc,                  \* esdm_shm_need_lock
     \* status->need_entropy, as esdm_aux_init() publishes it at start
-    needPub = NP * Red(Cap, IF OsrInit THEN OsrU ELSE 0) > 0,
+    needPub = NP * Ext(Cap, IF OsrInit THEN OsrU ELSE 0) > 0,
     \* the value an evaluation of esdm_need_entropy() returned, until its
     \* caller used it
     nres = [p \in AllProcs |-> FALSE],
@@ -136,11 +148,11 @@ variables
 define {
     Osr == IF osrOn THEN OsrU ELSE 0
     \* esdm_aux_avail_entropy_pool()
-    Avail(c) == Red(Min(Cap, c), Osr)
+    Avail(c) == Ext(Min(Cap, c), Osr)
     \* The room of a pool as esdm_pool_insert_aux() measures it
     Room(c) == Cap - (IF RawRoom THEN Min(Cap, c) ELSE Avail(c))
     \* esdm_aux_max_entropy(), esdm_avail_poolsize_aux()
-    MaxEnt == NP * Red(Cap, Osr)
+    MaxEnt == NP * Ext(Cap, Osr)
 }
 
 \* esdm_need_entropy(): esdm_get_aux_ent() sums up the pools, reading per
@@ -152,7 +164,7 @@ procedure need()
 {
 nd1: while (ni < NP) {
          ncnt := Min(Cap, count[ni]);
-nd2:     nsum := nsum + Red(ncnt, Osr);
+nd2:     nsum := nsum + Ext(ncnt, Osr);
          ncnt := 0;
          ni := ni + 1;
      };
@@ -319,7 +331,7 @@ ri1: while (ri < NP) {
          emptied[ri] := TRUE;
          ri := ri + 1;
      };
-ri2: rm := Red(Cap, Osr);
+ri2: rm := Ext(Cap, Osr);
 ri3: wakeup := NP * rm;
      if (Publish) {
          call publish();
@@ -332,11 +344,11 @@ ri3: wakeup := NP * rm;
 \* esdm_aux_get_backtrack(): look the pools over, each under its lock,
 \* keeping the lock of the first one that satisfies the request, else lock
 \* the one with the most entropy again; extract from it
-\* (esdm_aux_get_pool()). The caller, esdm_fill_seed_buffer(), publishes the
+\* (esdm_aux_get_pool()), block by block. The caller, esdm_fill_seed_buffer(), publishes the
 \* need afterwards (esdm_writer_wakeup()).
 procedure extract(rq)
     variables ei = 0, maxEnt = 0, pwm = 0, held = FALSE, thr = 0,
-              r = 0, o = 0, coll = 0;
+              r = 0, o = 0, b = 0, coll = 0;
 {
 ex0: thr := rq + Osr;
 ex1: while (ei < NP) {
@@ -359,7 +371,6 @@ ex2: if (~held) {
          await lock[pwm] = NoProc;
          lock[pwm] := self;
      };
-     \* drain the count: atomic_exchange()
 ex3: viol := viol
          \cup (IF lock[pwm] # self THEN {"ExtractUnlocked"} ELSE {})
          \* the pool looked up is the one extracted from
@@ -370,31 +381,45 @@ ex3: viol := viol
      if (~seeded[pwm]) {
          goto ex6;
      } else {
+         \* the request still to generate, and the oversampling read once
          r := Min(rq, Cap);
          o := Osr;
+     };
+     \* One reseed and one generate of the XDRBG per block of at most its
+     \* security strength; before the fix one block took the request.
+     \* Drain the count for the block: atomic_exchange()
+exb: while (r > 0) {
+         b := IF OutCap THEN Min(r, Str) ELSE r;
          coll := Min(Cap, count[pwm]);
          count[pwm] := 0;
-     };
-     \* put the overflow back: atomic_fetch_add()
-ex4: if (coll > r + o) {
-         count[pwm] := count[pwm] + coll - (r + o);
-         coll := r + o;
-     };
-     \* discount the oversampling, read once more unless OsrOnce
-ex5: with (red = Red(coll, IF OsrOnce THEN o ELSE Osr), ok \in XofOK) {
-         if (ok) {
-             outTot := outTot + red;
-             osrLoss := osrLoss + coll - red;
-             \* never more credit than bits of output, requested_bits
-             if (red > r) viol := viol \cup {"OverOutput"};
-         } else {
-             \* esdm_xdrbg_extract() failed: the state and its credit go
-             failLoss := failLoss + count[pwm] + coll;
-             count[pwm] := 0;
-             seeded[pwm] := FALSE;
-             emptied[pwm] := TRUE;
+         \* put the overflow back: atomic_fetch_add()
+ex4:     if (coll > b + o) {
+             count[pwm] := count[pwm] + coll - (b + o);
+             coll := b + o;
          };
-         coll := 0;
+         \* discount the oversampling, read once more unless OsrOnce
+ex5:     with (red = Red(coll, IF OsrOnce THEN o ELSE Osr), ok \in XofOK) {
+             if (ok) {
+                 outTot := outTot + red;
+                 osrLoss := osrLoss + coll - red;
+                 \* never more credit than bits of output of the block,
+                 \* nor than the security strength of the XDRBG
+                 viol := viol
+                     \cup (IF red > b THEN {"OverOutput"} ELSE {})
+                     \cup (IF red > Str THEN {"OverStrength"} ELSE {});
+                 r := r - b;
+             } else {
+                 \* esdm_xdrbg_extract() failed: the state and its credit
+                 \* go, and the request ends
+                 failLoss := failLoss + count[pwm] + coll;
+                 count[pwm] := 0;
+                 seeded[pwm] := FALSE;
+                 emptied[pwm] := TRUE;
+                 r := 0;
+             };
+             coll := 0;
+             b := 0;
+         };
      };
 ex6: if (lock[pwm] = self) {
          lock[pwm] := NoProc;
@@ -472,21 +497,21 @@ VARIABLES count, seeded, lock, osrOn, wakeup, needLock, needPub, nres, inTot,
 (* define statement *)
 Osr == IF osrOn THEN OsrU ELSE 0
 
-Avail(c) == Red(Min(Cap, c), Osr)
+Avail(c) == Ext(Min(Cap, c), Osr)
 
 Room(c) == Cap - (IF RawRoom THEN Min(Cap, c) ELSE Avail(c))
 
-MaxEnt == NP * Red(Cap, Osr)
+MaxEnt == NP * Ext(Cap, Osr)
 
 VARIABLES ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-          wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, coll, nw, ns, nr, 
-          nf
+          wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, ns, 
+          nr, nf
 
 vars == << count, seeded, lock, osrOn, wakeup, needLock, needPub, nres, inTot, 
            outTot, capLoss, failLoss, clearLoss, osrLoss, emptied, viol, pc, 
            stack, ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, ae, 
-           ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, coll, nw, 
-           ns, nr, nf >>
+           ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, 
+           nw, ns, nr, nf >>
 
 ProcSet == (Writers) \cup (Seeders) \cup (Readers) \cup (EnvProcs)
 
@@ -495,9 +520,9 @@ Init == (* Global variables *)
         /\ seeded = [p \in Pools |-> TRUE]
         /\ lock = [p \in Pools |-> NoProc]
         /\ osrOn = OsrInit
-        /\ wakeup = NP * Red(Cap, IF OsrInit THEN OsrU ELSE 0)
+        /\ wakeup = NP * Ext(Cap, IF OsrInit THEN OsrU ELSE 0)
         /\ needLock = NoProc
-        /\ needPub = (NP * Red(Cap, IF OsrInit THEN OsrU ELSE 0) > 0)
+        /\ needPub = (NP * Ext(Cap, IF OsrInit THEN OsrU ELSE 0) > 0)
         /\ nres = [p \in AllProcs |-> FALSE]
         /\ inTot = 0
         /\ outTot = 0
@@ -539,6 +564,7 @@ Init == (* Global variables *)
         /\ thr = [ self \in ProcSet |-> 0]
         /\ r = [ self \in ProcSet |-> 0]
         /\ o = [ self \in ProcSet |-> 0]
+        /\ b = [ self \in ProcSet |-> 0]
         /\ coll = [ self \in ProcSet |-> 0]
         (* Process w *)
         /\ nw = [self \in Writers |-> 0]
@@ -565,10 +591,10 @@ nd1(self) == /\ pc[self] = "nd1"
                              clearLoss, osrLoss, emptied, viol, stack, ni, 
                              nsum, nwk, ie, ii, maxRoom, sel, si, sfail, ae, 
                              ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, coll, nw, ns, nr, nf >>
+                             thr, r, o, b, coll, nw, ns, nr, nf >>
 
 nd2(self) == /\ pc[self] = "nd2"
-             /\ nsum' = [nsum EXCEPT ![self] = nsum[self] + Red(ncnt[self], Osr)]
+             /\ nsum' = [nsum EXCEPT ![self] = nsum[self] + Ext(ncnt[self], Osr)]
              /\ ncnt' = [ncnt EXCEPT ![self] = 0]
              /\ ni' = [ni EXCEPT ![self] = ni[self] + 1]
              /\ pc' = [pc EXCEPT ![self] = "nd1"]
@@ -576,7 +602,7 @@ nd2(self) == /\ pc[self] = "nd2"
                              needPub, nres, inTot, outTot, capLoss, failLoss, 
                              clearLoss, osrLoss, emptied, viol, stack, nwk, ie, 
                              ii, maxRoom, sel, si, sfail, ae, ci, wv, wm, ri, 
-                             rm, rq, ei, maxEnt, pwm, held, thr, r, o, coll, 
+                             rm, rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, 
                              nw, ns, nr, nf >>
 
 nd3(self) == /\ pc[self] = "nd3"
@@ -587,7 +613,7 @@ nd3(self) == /\ pc[self] = "nd3"
                              clearLoss, osrLoss, emptied, viol, stack, ni, 
                              ncnt, nsum, ie, ii, maxRoom, sel, si, sfail, ae, 
                              ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, coll, nw, ns, nr, nf >>
+                             thr, r, o, b, coll, nw, ns, nr, nf >>
 
 nd4(self) == /\ pc[self] = "nd4"
              /\ nres' = [nres EXCEPT ![self] = nsum[self] < (IF WakeCapRead THEN Min(nwk[self], MaxEnt) ELSE nwk[self])]
@@ -601,7 +627,7 @@ nd4(self) == /\ pc[self] = "nd4"
                              needPub, inTot, outTot, capLoss, failLoss, 
                              clearLoss, osrLoss, emptied, viol, ie, ii, 
                              maxRoom, sel, si, sfail, ae, ci, wv, wm, ri, rm, 
-                             rq, ei, maxEnt, pwm, held, thr, r, o, coll, nw, 
+                             rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, 
                              ns, nr, nf >>
 
 need(self) == nd1(self) \/ nd2(self) \/ nd3(self) \/ nd4(self)
@@ -625,7 +651,7 @@ pb1(self) == /\ pc[self] = "pb1"
                              inTot, outTot, capLoss, failLoss, clearLoss, 
                              osrLoss, emptied, viol, ie, ii, maxRoom, sel, si, 
                              sfail, ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, coll, nw, ns, nr, nf >>
+                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
 
 pb2(self) == /\ pc[self] = "pb2"
              /\ needPub' = nres[self]
@@ -637,7 +663,7 @@ pb2(self) == /\ pc[self] = "pb2"
                              capLoss, failLoss, clearLoss, osrLoss, emptied, 
                              viol, ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, 
                              si, sfail, ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, coll, nw, ns, nr, nf >>
+                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
 
 publish(self) == pb1(self) \/ pb2(self)
 
@@ -659,7 +685,7 @@ is1(self) == /\ pc[self] = "is1"
                              needPub, nres, inTot, outTot, capLoss, failLoss, 
                              clearLoss, osrLoss, emptied, viol, stack, ni, 
                              ncnt, nsum, nwk, ie, si, sfail, ae, ci, wv, wm, 
-                             ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
+                             ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, b, 
                              coll, nw, ns, nr, nf >>
 
 is2(self) == /\ pc[self] = "is2"
@@ -702,7 +728,7 @@ is2(self) == /\ pc[self] = "is2"
              /\ UNCHANGED << lock, osrOn, wakeup, needLock, needPub, nres, 
                              outTot, clearLoss, osrLoss, ni, ncnt, nsum, nwk, 
                              si, sfail, ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, coll, nw, ns, nr, nf >>
+                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
 
 insert(self) == is1(self) \/ is2(self)
 
@@ -739,7 +765,7 @@ st1(self) == /\ pc[self] = "st1"
                              inTot, outTot, capLoss, clearLoss, osrLoss, viol, 
                              ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, ae, ci, 
                              wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, 
-                             o, coll, nw, ns, nr, nf >>
+                             o, b, coll, nw, ns, nr, nf >>
 
 stir(self) == st1(self)
 
@@ -768,7 +794,7 @@ ad1(self) == /\ pc[self] = "ad1"
                              nres, outTot, failLoss, clearLoss, osrLoss, viol, 
                              ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, 
                              sfail, ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, 
-                             held, thr, r, o, coll, nw, ns, nr, nf >>
+                             held, thr, r, o, b, coll, nw, ns, nr, nf >>
 
 add(self) == ad1(self)
 
@@ -795,7 +821,7 @@ cl1(self) == /\ pc[self] = "cl1"
                              nres, inTot, outTot, capLoss, failLoss, osrLoss, 
                              viol, ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, 
                              si, sfail, ae, wv, wm, ri, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, coll, nw, ns, nr, nf >>
+                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
 
 clear(self) == cl1(self)
 
@@ -807,7 +833,7 @@ wk1(self) == /\ pc[self] = "wk1"
                              clearLoss, osrLoss, emptied, viol, stack, ni, 
                              ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, 
                              ae, ci, wv, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, coll, nw, ns, nr, nf >>
+                             thr, r, o, b, coll, nw, ns, nr, nf >>
 
 wk2(self) == /\ pc[self] = "wk2"
              /\ wakeup' = Min(wv[self], wm[self])
@@ -826,7 +852,7 @@ wk2(self) == /\ pc[self] = "wk2"
                              nres, inTot, outTot, capLoss, failLoss, clearLoss, 
                              osrLoss, emptied, viol, ni, ncnt, nsum, nwk, ie, 
                              ii, maxRoom, sel, si, sfail, ae, ci, ri, rm, rq, 
-                             ei, maxEnt, pwm, held, thr, r, o, coll, nw, ns, 
+                             ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, ns, 
                              nr, nf >>
 
 wake(self) == wk1(self) \/ wk2(self)
@@ -846,17 +872,17 @@ ri1(self) == /\ pc[self] = "ri1"
                              inTot, outTot, capLoss, failLoss, osrLoss, viol, 
                              stack, ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, 
                              si, sfail, ae, ci, wv, wm, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, coll, nw, ns, nr, nf >>
+                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
 
 ri2(self) == /\ pc[self] = "ri2"
-             /\ rm' = [rm EXCEPT ![self] = Red(Cap, Osr)]
+             /\ rm' = [rm EXCEPT ![self] = Ext(Cap, Osr)]
              /\ pc' = [pc EXCEPT ![self] = "ri3"]
              /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
                              needPub, nres, inTot, outTot, capLoss, failLoss, 
                              clearLoss, osrLoss, emptied, viol, stack, ni, 
                              ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, 
                              ae, ci, wv, wm, ri, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, coll, nw, ns, nr, nf >>
+                             thr, r, o, b, coll, nw, ns, nr, nf >>
 
 ri3(self) == /\ pc[self] = "ri3"
              /\ wakeup' = NP * rm[self]
@@ -875,7 +901,7 @@ ri3(self) == /\ pc[self] = "ri3"
                              nres, inTot, outTot, capLoss, failLoss, clearLoss, 
                              osrLoss, emptied, viol, ni, ncnt, nsum, nwk, ie, 
                              ii, maxRoom, sel, si, sfail, ae, ci, wv, wm, rq, 
-                             ei, maxEnt, pwm, held, thr, r, o, coll, nw, ns, 
+                             ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, ns, 
                              nr, nf >>
 
 reinit(self) == ri1(self) \/ ri2(self) \/ ri3(self)
@@ -888,7 +914,7 @@ ex0(self) == /\ pc[self] = "ex0"
                              clearLoss, osrLoss, emptied, viol, stack, ni, 
                              ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, 
                              ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             r, o, coll, nw, ns, nr, nf >>
+                             r, o, b, coll, nw, ns, nr, nf >>
 
 ex1(self) == /\ pc[self] = "ex1"
              /\ IF ei[self] < NP
@@ -914,7 +940,8 @@ ex1(self) == /\ pc[self] = "ex1"
                              nres, inTot, outTot, capLoss, failLoss, clearLoss, 
                              osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
                              nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, rq, thr, r, o, coll, nw, ns, nr, nf >>
+                             wm, ri, rm, rq, thr, r, o, b, coll, nw, ns, nr, 
+                             nf >>
 
 ex2(self) == /\ pc[self] = "ex2"
              /\ IF ~held[self]
@@ -928,7 +955,7 @@ ex2(self) == /\ pc[self] = "ex2"
                              osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
                              nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
                              wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
-                             coll, nw, ns, nr, nf >>
+                             b, coll, nw, ns, nr, nf >>
 
 ex3(self) == /\ pc[self] = "ex3"
              /\ viol' =     viol
@@ -940,23 +967,36 @@ ex3(self) == /\ pc[self] = "ex3"
                               THEN {"MaxAtExtract"} ELSE {})
              /\ IF ~seeded[pwm[self]]
                    THEN /\ pc' = [pc EXCEPT ![self] = "ex6"]
-                        /\ UNCHANGED << count, r, o, coll >>
+                        /\ UNCHANGED << r, o >>
                    ELSE /\ r' = [r EXCEPT ![self] = Min(rq[self], Cap)]
                         /\ o' = [o EXCEPT ![self] = Osr]
+                        /\ pc' = [pc EXCEPT ![self] = "exb"]
+             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
+                             needPub, nres, inTot, outTot, capLoss, failLoss, 
+                             clearLoss, osrLoss, emptied, stack, ni, ncnt, 
+                             nsum, nwk, ie, ii, maxRoom, sel, si, sfail, ae, 
+                             ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
+                             thr, b, coll, nw, ns, nr, nf >>
+
+exb(self) == /\ pc[self] = "exb"
+             /\ IF r[self] > 0
+                   THEN /\ b' = [b EXCEPT ![self] = IF OutCap THEN Min(r[self], Str) ELSE r[self]]
                         /\ coll' = [coll EXCEPT ![self] = Min(Cap, count[pwm[self]])]
                         /\ count' = [count EXCEPT ![pwm[self]] = 0]
                         /\ pc' = [pc EXCEPT ![self] = "ex4"]
+                   ELSE /\ pc' = [pc EXCEPT ![self] = "ex6"]
+                        /\ UNCHANGED << count, b, coll >>
              /\ UNCHANGED << seeded, lock, osrOn, wakeup, needLock, needPub, 
                              nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, stack, ni, ncnt, nsum, nwk, ie, 
-                             ii, maxRoom, sel, si, sfail, ae, ci, wv, wm, ri, 
-                             rm, rq, ei, maxEnt, pwm, held, thr, nw, ns, nr, 
-                             nf >>
+                             osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
+                             nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
+                             wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
+                             nw, ns, nr, nf >>
 
 ex4(self) == /\ pc[self] = "ex4"
-             /\ IF coll[self] > r[self] + o[self]
-                   THEN /\ count' = [count EXCEPT ![pwm[self]] = count[pwm[self]] + coll[self] - (r[self] + o[self])]
-                        /\ coll' = [coll EXCEPT ![self] = r[self] + o[self]]
+             /\ IF coll[self] > b[self] + o[self]
+                   THEN /\ count' = [count EXCEPT ![pwm[self]] = count[pwm[self]] + coll[self] - (b[self] + o[self])]
+                        /\ coll' = [coll EXCEPT ![self] = b[self] + o[self]]
                    ELSE /\ TRUE
                         /\ UNCHANGED << count, coll >>
              /\ pc' = [pc EXCEPT ![self] = "ex5"]
@@ -965,7 +1005,7 @@ ex4(self) == /\ pc[self] = "ex4"
                              osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
                              nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
                              wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
-                             nw, ns, nr, nf >>
+                             b, nw, ns, nr, nf >>
 
 ex5(self) == /\ pc[self] = "ex5"
              /\ LET red == Red(coll[self], IF OsrOnce THEN o[self] ELSE Osr) IN
@@ -973,24 +1013,26 @@ ex5(self) == /\ pc[self] = "ex5"
                     /\ IF ok
                           THEN /\ outTot' = outTot + red
                                /\ osrLoss' = osrLoss + coll[self] - red
-                               /\ IF red > r[self]
-                                     THEN /\ viol' = (viol \cup {"OverOutput"})
-                                     ELSE /\ TRUE
-                                          /\ viol' = viol
+                               /\ viol' =     viol
+                                          \cup (IF red > b[self] THEN {"OverOutput"} ELSE {})
+                                          \cup (IF red > Str THEN {"OverStrength"} ELSE {})
+                               /\ r' = [r EXCEPT ![self] = r[self] - b[self]]
                                /\ UNCHANGED << count, seeded, failLoss, 
                                                emptied >>
                           ELSE /\ failLoss' = failLoss + count[pwm[self]] + coll[self]
                                /\ count' = [count EXCEPT ![pwm[self]] = 0]
                                /\ seeded' = [seeded EXCEPT ![pwm[self]] = FALSE]
                                /\ emptied' = [emptied EXCEPT ![pwm[self]] = TRUE]
+                               /\ r' = [r EXCEPT ![self] = 0]
                                /\ UNCHANGED << outTot, osrLoss, viol >>
                     /\ coll' = [coll EXCEPT ![self] = 0]
-             /\ pc' = [pc EXCEPT ![self] = "ex6"]
+                    /\ b' = [b EXCEPT ![self] = 0]
+             /\ pc' = [pc EXCEPT ![self] = "exb"]
              /\ UNCHANGED << lock, osrOn, wakeup, needLock, needPub, nres, 
                              inTot, capLoss, clearLoss, stack, ni, ncnt, nsum, 
                              nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
-                             nw, ns, nr, nf >>
+                             wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, o, nw, 
+                             ns, nr, nf >>
 
 ex6(self) == /\ pc[self] = "ex6"
              /\ IF lock[pwm[self]] = self
@@ -999,7 +1041,8 @@ ex6(self) == /\ pc[self] = "ex6"
                    ELSE /\ viol' = (viol \cup {"UnlockOwned"})
                         /\ lock' = lock
              /\ IF Publish
-                   THEN /\ /\ coll' = [coll EXCEPT ![self] = Head(stack[self]).coll]
+                   THEN /\ /\ b' = [b EXCEPT ![self] = Head(stack[self]).b]
+                           /\ coll' = [coll EXCEPT ![self] = Head(stack[self]).coll]
                            /\ ei' = [ei EXCEPT ![self] = Head(stack[self]).ei]
                            /\ held' = [held EXCEPT ![self] = Head(stack[self]).held]
                            /\ maxEnt' = [maxEnt EXCEPT ![self] = Head(stack[self]).maxEnt]
@@ -1020,6 +1063,7 @@ ex6(self) == /\ pc[self] = "ex6"
                         /\ thr' = [thr EXCEPT ![self] = Head(stack[self]).thr]
                         /\ r' = [r EXCEPT ![self] = Head(stack[self]).r]
                         /\ o' = [o EXCEPT ![self] = Head(stack[self]).o]
+                        /\ b' = [b EXCEPT ![self] = Head(stack[self]).b]
                         /\ coll' = [coll EXCEPT ![self] = Head(stack[self]).coll]
                         /\ rq' = [rq EXCEPT ![self] = Head(stack[self]).rq]
                         /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
@@ -1030,7 +1074,7 @@ ex6(self) == /\ pc[self] = "ex6"
                              nw, ns, nr, nf >>
 
 extract(self) == ex0(self) \/ ex1(self) \/ ex2(self) \/ ex3(self)
-                    \/ ex4(self) \/ ex5(self) \/ ex6(self)
+                    \/ exb(self) \/ ex4(self) \/ ex5(self) \/ ex6(self)
 
 wr0(self) == /\ pc[self] = "wr0"
              /\ IF nw[self] < MaxOps
@@ -1119,8 +1163,8 @@ wr0(self) == /\ pc[self] = "wr0"
              /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
                              needPub, nres, inTot, outTot, capLoss, failLoss, 
                              clearLoss, osrLoss, emptied, viol, ni, ncnt, nsum, 
-                             nwk, rq, ei, maxEnt, pwm, held, thr, r, o, coll, 
-                             ns, nr, nf >>
+                             nwk, rq, ei, maxEnt, pwm, held, thr, r, o, b, 
+                             coll, ns, nr, nf >>
 
 w(self) == wr0(self)
 
@@ -1138,6 +1182,7 @@ sd0(self) == /\ pc[self] = "sd0"
                                                                          thr       |->  thr[self],
                                                                          r         |->  r[self],
                                                                          o         |->  o[self],
+                                                                         b         |->  b[self],
                                                                          coll      |->  coll[self],
                                                                          rq        |->  rq[self] ] >>
                                                                      \o stack[self]]
@@ -1148,11 +1193,12 @@ sd0(self) == /\ pc[self] = "sd0"
                              /\ thr' = [thr EXCEPT ![self] = 0]
                              /\ r' = [r EXCEPT ![self] = 0]
                              /\ o' = [o EXCEPT ![self] = 0]
+                             /\ b' = [b EXCEPT ![self] = 0]
                              /\ coll' = [coll EXCEPT ![self] = 0]
                              /\ pc' = [pc EXCEPT ![self] = "ex0"]
                    ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
                         /\ UNCHANGED << stack, rq, ei, maxEnt, pwm, held, thr, 
-                                        r, o, coll, ns >>
+                                        r, o, b, coll, ns >>
              /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
                              needPub, nres, inTot, outTot, capLoss, failLoss, 
                              clearLoss, osrLoss, emptied, viol, ni, ncnt, nsum, 
@@ -1182,7 +1228,7 @@ rd0(self) == /\ pc[self] = "rd0"
                              needPub, nres, inTot, outTot, capLoss, failLoss, 
                              clearLoss, osrLoss, emptied, viol, ie, ii, 
                              maxRoom, sel, si, sfail, ae, ci, wv, wm, ri, rm, 
-                             rq, ei, maxEnt, pwm, held, thr, r, o, coll, nw, 
+                             rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, 
                              ns, nf >>
 
 rd1(self) == /\ pc[self] = "rd1"
@@ -1193,7 +1239,7 @@ rd1(self) == /\ pc[self] = "rd1"
                              clearLoss, osrLoss, emptied, viol, stack, ni, 
                              ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, 
                              ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, coll, nw, ns, nr, nf >>
+                             thr, r, o, b, coll, nw, ns, nr, nf >>
 
 rd(self) == rd0(self) \/ rd1(self)
 
@@ -1209,7 +1255,7 @@ en0(self) == /\ pc[self] = "en0"
                              osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
                              nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
                              wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
-                             coll, nw, ns, nr >>
+                             b, coll, nw, ns, nr >>
 
 en(self) == en0(self)
 
@@ -1351,8 +1397,12 @@ UnlockOwned == "UnlockOwned" \notin viol
 \* pool that satisfies the request only.
 MaxAtExtract == "MaxAtExtract" \notin viol
 
-\* An extraction credits no more bits than it outputs.
+\* A block of an extraction is credited with no more bits than it outputs.
 CreditFitsOutput == "OverOutput" \notin viol
+
+\* A block - one reseed and one generate of the XDRBG - is credited with no
+\* more than the security strength of the XDRBG.
+CreditFitsStrength == "OverStrength" \notin viol
 
 \* An insert loses credit to the cap only if no other pool had room for it.
 NoLossWithRoom == "LossWithRoom" \notin viol
