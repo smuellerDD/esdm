@@ -698,6 +698,31 @@ out:
 		fuse_reply_write(req, written);
 }
 
+/*
+ * Did a request that credits entropy possibly reach the ESDM? The RPC client
+ * does not send such a request twice and reports its outcome as unknown with
+ * these errors: the request was written and no usable answer came - none in
+ * time or after an interruption (-ETIMEDOUT), none before the server closed
+ * the connection (-ECONNRESET), one with an invalid header or to another
+ * request (-EPROTO, -EOVERFLOW), one that does not decode (-EFAULT). The ESDM
+ * may have credited the entropy then, and the kernel must not credit it a
+ * second time. Every other error is one of a request that was not sent - no
+ * server to connect to - or one the ESDM answered with, having refused it.
+ */
+static bool esdm_cuse_rpc_outcome_unknown(int ret)
+{
+	switch (ret) {
+	case -ETIMEDOUT:
+	case -ECONNRESET:
+	case -EPROTO:
+	case -EOVERFLOW:
+	case -EFAULT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void esdm_cuse_ioctl(int backend_fd, fuse_req_t req, unsigned long cmd,
 		     void *arg, struct fuse_file_info *fi, unsigned flags,
 		     const void *in_buf, size_t in_bufsz, size_t out_bufsz)
@@ -758,11 +783,12 @@ void esdm_cuse_ioctl(int backend_fd, fuse_req_t req, unsigned long cmd,
 			esdm_invoke(esdm_rpcc_rnd_add_to_ent_cnt_int(
 				ent_count_bits, req));
 			/*
-			 * In case of an error, update the kernel - not after
-			 * -ETIMEDOUT: the request reached the ESDM, which may
-			 * have credited it, and must not count twice.
+			 * In case of an error, update the kernel - not when
+			 * the request may have reached the ESDM, which may
+			 * have credited it: it must not count twice.
 			 */
-			if (ret && ret != -ETIMEDOUT && backend_fd >= 0) {
+			if (ret && !esdm_cuse_rpc_outcome_unknown(ret) &&
+			    backend_fd >= 0) {
 				if (ioctl(backend_fd, RNDADDTOENTCNT,
 					  &ent_count_bits) == -1)
 					ret = -errno;
@@ -820,7 +846,8 @@ void esdm_cuse_ioctl(int backend_fd, fuse_req_t req, unsigned long cmd,
 				(uint32_t)rpi->entropy_count, req));
 
 			/* In case of an error, update the kernel, as above */
-			if (ret && ret != -ETIMEDOUT && backend_fd >= 0) {
+			if (ret && !esdm_cuse_rpc_outcome_unknown(ret) &&
+			    backend_fd >= 0) {
 				if (ioctl(backend_fd, RNDADDENTROPY, rpi) == -1)
 					ret = -errno;
 				else
