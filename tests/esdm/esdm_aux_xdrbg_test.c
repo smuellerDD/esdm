@@ -35,9 +35,13 @@
 #include <string.h>
 
 #include "esdm.h"
+#include "esdm_config.h"
 #include "esdm_definitions.h"
+#include "esdm_drng_mgr.h"
 #include "esdm_es_mgr.h"
 #include "esdm_logger.h"
+#include "esdm_xdrbg.h"
+#include "helper.h"
 
 #define ESDM_AXT_OUTLEN 32
 #define ESDM_AXT_SEEDLEN 64
@@ -97,6 +101,133 @@ static int esdm_axt_extract(struct esdm_es_cb *aux, const uint8_t *seed,
 	return 0;
 }
 
+/* Security strength of the XDRBG-256 of a pool in bits */
+#define ESDM_AXT_STRENGTH_BITS 256
+#define ESDM_AXT_REQUESTS_MAX 8
+
+/*
+ * The output of the XDRBG-256 of pool 0 for a request of @outlen bytes when
+ * no generate operation emits more than the security strength: blocks of at
+ * most 32 bytes, each after a reseed - the first one with @seed, if any.
+ */
+static int esdm_axt_blocks(struct esdm_xdrbg *xdrbg, const uint8_t *seed,
+			   size_t seedlen, uint8_t *out, size_t outlen)
+{
+	/* "ESDM aux pool" and the index 0 as two bytes */
+	static const char alpha[] = "ESDM aux pool\0";
+	int ret;
+
+	while (outlen) {
+		size_t len = outlen;
+
+		if (len > (ESDM_AXT_STRENGTH_BITS >> 3))
+			len = ESDM_AXT_STRENGTH_BITS >> 3;
+
+		ret = esdm_xdrbg_seed(xdrbg, seed, seedlen,
+				      (const uint8_t *)alpha, sizeof(alpha));
+		if (!ret)
+			ret = esdm_xdrbg_generate(xdrbg, (const uint8_t *)alpha,
+						  sizeof(alpha), out, len);
+		if (ret)
+			return ret;
+
+		seed = NULL;
+		seedlen = 0;
+		out += len;
+		outlen -= len;
+	}
+
+	return 0;
+}
+
+/*
+ * No generate operation of the XDRBG-256 of a pool emits or is credited with
+ * more than its security strength of 256 bits (FIPS 140-3 IG D.K resolutions
+ * 5 and 19). The seeding requests more - 384 bits for the initial seed of a
+ * build with the SP800-90C oversampling: the pool then generates a second
+ * block after a reseed of its own, so its output is that of an XDRBG-256
+ * operated in blocks of at most 256 bits. Each block spends the oversampling
+ * of its own, and the available entropy the source reports is what the
+ * requests deliver: for a full pool the initial seed, in one request.
+ */
+static int esdm_axt_strength(struct esdm_es_cb *aux, const uint8_t *seed)
+{
+	const size_t reqlen = ESDM_DRNG_INIT_SEED_SIZE_BYTES;
+	struct esdm_xdrbg ref = { 0 };
+	struct entropy_es eb_es;
+	uint8_t exp[ESDM_DRNG_INIT_SEED_SIZE_BYTES];
+	uint32_t avail, delivered = 0;
+	unsigned int n;
+	int ret = 0;
+
+	if (esdm_xdrbg_alloc(&ref)) {
+		printf("Strength: no XDRBG-256 for the reference\n");
+		return 1;
+	}
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		esdm_xdrbg_zero_free(&ref);
+		return 1;
+	}
+
+	if (esdm_pool_insert_aux(seed, ESDM_AXT_SEEDLEN,
+				 ESDM_AXT_SEEDLEN << 3)) {
+		printf("Strength: insert into the auxiliary pool failed\n");
+		ret = 1;
+		goto out;
+	}
+	avail = esdm_get_aux_ent();
+	printf("Strength: oversampling of %u bits, %u bits available\n",
+	       esdm_compress_osr(), avail);
+
+	for (n = 0; n < ESDM_AXT_REQUESTS_MAX; n++) {
+		memset(&eb_es, 0, sizeof(eb_es));
+		aux->get_ent(&eb_es, ESDM_DRNG_INIT_SEED_SIZE_BITS);
+
+		printf("Strength: request %u for %u bits is credited with %u bits\n",
+		       n, (uint32_t)ESDM_DRNG_INIT_SEED_SIZE_BITS,
+		       eb_es.e_bits);
+
+		if (esdm_axt_blocks(&ref, n ? NULL : seed,
+				    n ? 0 : ESDM_AXT_SEEDLEN, exp, reqlen)) {
+			printf("Strength: the reference XDRBG-256 failed\n");
+			ret = 1;
+			break;
+		}
+		if (memcmp(eb_es.e, exp, reqlen)) {
+			printf("Strength: the output of request %u is not that of XDRBG-256 generating at most %u bits per reseed\n",
+			       n, ESDM_AXT_STRENGTH_BITS);
+			ret = 1;
+		}
+		if (!n &&
+		    eb_es.e_bits !=
+			    min_uint32(avail, ESDM_DRNG_INIT_SEED_SIZE_BITS)) {
+			printf("Strength: a full pool reporting %u bits delivers %u of the %u bits of the initial seed\n",
+			       avail, eb_es.e_bits,
+			       (uint32_t)ESDM_DRNG_INIT_SEED_SIZE_BITS);
+			ret = 1;
+		}
+
+		if (!eb_es.e_bits)
+			break;
+		delivered += eb_es.e_bits;
+	}
+
+	if (delivered != avail) {
+		printf("Strength: %u bits reported as available, %u bits delivered by %u requests\n",
+		       avail, delivered, n);
+		ret = 1;
+	}
+	if (!ret)
+		printf("Strength: %u bits delivered in blocks of at most %u bits\n",
+		       delivered, ESDM_AXT_STRENGTH_BITS);
+
+out:
+	aux->fini();
+	esdm_xdrbg_zero_free(&ref);
+	return ret;
+}
+
 int main(int argc, char *argv[])
 {
 	static const uint8_t exp_instantiate[] = {
@@ -148,6 +279,13 @@ int main(int argc, char *argv[])
 
 		aux->fini();
 	}
+
+	/* Without the SP800-90C oversampling, and with it where it is built */
+	esdm_config_force_fips_set(esdm_config_force_fips_disabled);
+	ret += esdm_axt_strength(aux, seed);
+	esdm_config_force_fips_set(esdm_config_force_sp80090c_enabled);
+	ret += esdm_axt_strength(aux, seed);
+	esdm_config_force_fips_set(esdm_config_force_fips_unset);
 
 	return ret;
 }

@@ -128,8 +128,10 @@ static inline int test_pr_setup(void)
  *
  * The auxiliary pool is the only source of entropy: credited with n bits, it
  * delivers them to the next collection, less its own oversampling, and never
- * more than the collection asked for. The entropy of every collection is
- * recorded by the test mode in seed_entropy[].
+ * more than the collection asked for. It generates its output in blocks of at
+ * most the security strength of its XDRBG, 256 bits, and takes its
+ * oversampling off each of them: a collection of 320 bits is two blocks. The
+ * entropy of every collection is recorded by the test mode in seed_entropy[].
  */
 
 /* The seed size of a PR reseed and the oversampling added to it, in bits */
@@ -187,10 +189,27 @@ static inline int test_pr_mode_check(void)
 	return 0;
 }
 
-/* Credit with which the auxiliary pool reports @avail bits */
+/*
+ * Credit with which the auxiliary pool reports @avail bits, which is the
+ * credit a collection of @avail bits takes from it: the bits and the
+ * oversampling of the pool for each block of at most 256 bits, or for the
+ * one that delivers nothing.
+ */
 static inline uint32_t test_pr_credit(uint32_t avail)
 {
-	return avail + test_pr_aux_osr;
+	uint32_t blocks = (avail + TEST_PR_SEED_BITS - 1) / TEST_PR_SEED_BITS;
+
+	return avail + (blocks ? blocks : 1) * test_pr_aux_osr;
+}
+
+/* What the auxiliary pool reports with @credit bits: the reverse */
+static inline uint32_t test_pr_avail(uint32_t credit)
+{
+	uint32_t block = TEST_PR_SEED_BITS + test_pr_aux_osr;
+	uint32_t rest = credit % block;
+
+	return credit / block * TEST_PR_SEED_BITS + rest -
+	       min_uint32(rest, test_pr_aux_osr);
 }
 
 /*

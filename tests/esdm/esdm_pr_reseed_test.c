@@ -79,8 +79,8 @@ static int test_mode(bool nonblock)
 	 * for and keeps the rest: the size of the request for entropy.
 	 */
 	ret = test_pr_request("full pool", pool_bits, 32, nonblock, &req);
-	left = pool_bits - min_uint32(pool_bits, seed_bits + test_pr_aux_osr);
-	left -= min_uint32(left, test_pr_aux_osr);
+	left = test_pr_avail(pool_bits -
+			     min_uint32(pool_bits, test_pr_credit(seed_bits)));
 	if (req.rc != 32 || req.collections != 1 ||
 	    req.entropy[0] != seed_bits || req.aux_left != left) {
 		printf("full pool: expected 32 bytes from one collection of %u bits, leaving %u bits (%u left)\n",

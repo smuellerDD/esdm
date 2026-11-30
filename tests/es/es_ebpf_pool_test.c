@@ -179,6 +179,78 @@ static void ebpf_pool_xdrbg(struct esdm_ebpf_es *es, bool chunked)
 	      chunked ? "in chunks" : "at once");
 }
 
+/* Security strength of the XDRBG-256 of the pool in bits */
+#define EBPF_POOL_STRENGTH_BITS 256
+/* Records handed to the pool: the events of more than two output blocks */
+#define EBPF_POOL_STRENGTH_RECORDS                                             \
+	(4 * EBPF_POOL_STRENGTH_BITS / ESDM_EBPF_BATCH_EVENTS)
+
+/*
+ * No generate operation of the XDRBG-256 of the pool emits or is credited
+ * with more than its security strength of 256 bits (FIPS 140-3 IG D.K
+ * resolutions 5 and 19). The seeding requests more - 384 bits for the initial
+ * seed of a build with the SP800-90C oversampling: the pool then generates a
+ * second block after a reseed of its own, so its output is that of an
+ * XDRBG-256 operated in blocks of at most 256 bits. The pool collects what
+ * one block costs and no more, and the source reports what its blocks
+ * deliver: one for the events of the pool, a second one for as many events
+ * waiting in the ring buffer. The source of the test is not loaded and
+ * fetches nothing for the second block, which is credited with nothing.
+ */
+static void ebpf_pool_strength(struct esdm_ebpf_es *es)
+{
+	static const uint8_t deltas[ESDM_EBPF_BATCH_EVENTS * sizeof(__u64)];
+	const size_t reqlen = ESDM_DRNG_INIT_SEED_SIZE_BYTES;
+	uint8_t alpha[ESDM_XDRBG_MAX_ALPHA],
+		exp[ESDM_DRNG_INIT_SEED_SIZE_BYTES];
+	uint32_t osr = esdm_compress_osr();
+	struct esdm_xdrbg ref = { 0 };
+	struct entropy_es eb_es;
+	size_t alphalen, off, len;
+	unsigned int i;
+
+	esdm_xdrbg_zero(&es->pool);
+	es->credited_events = 0;
+	for (i = 0; i < EBPF_POOL_STRENGTH_RECORDS; i++)
+		ebpf_pool_events(es, ESDM_EBPF_BATCH_EVENTS);
+	CHECK_EQ(esdm_ebpf_collected_entropy(es),
+		 EBPF_POOL_STRENGTH_BITS + osr);
+
+	/* A source that is loaded reports; nothing is fetched meanwhile */
+	es->loaded = true;
+	CHECK_EQ(esdm_ebpf_avail_entropy(es), EBPF_POOL_STRENGTH_BITS);
+	es->pending_events = es->credited_events;
+	CHECK_EQ(esdm_ebpf_avail_entropy(es), 2 * EBPF_POOL_STRENGTH_BITS);
+	es->pending_events = 0;
+	es->loaded = false;
+
+	memset(&eb_es, 0, sizeof(eb_es));
+	esdm_ebpf_get_ent(es, &eb_es, ESDM_DRNG_INIT_SEED_SIZE_BITS);
+	CHECK(eb_es.e_bits <= EBPF_POOL_STRENGTH_BITS,
+	      "the block of the events of the pool is credited with %u of %u bits requested, more than the security strength of %u bits of the XDRBG-256",
+	      eb_es.e_bits, (uint32_t)ESDM_DRNG_INIT_SEED_SIZE_BITS,
+	      EBPF_POOL_STRENGTH_BITS);
+	CHECK_EQ(eb_es.e_bits, EBPF_POOL_STRENGTH_BITS);
+	CHECK_EQ(es->credited_events, 0);
+
+	/* The same deltas, generated from in blocks of at most 256 bits */
+	alphalen = esdm_ebpf_pool_alpha(es, alpha);
+	CHECK_EQ(esdm_xdrbg_alloc(&ref), 0);
+	for (i = 0; i < EBPF_POOL_STRENGTH_RECORDS; i++)
+		CHECK_EQ(esdm_xdrbg_insert(&ref, deltas, sizeof(deltas)), 0);
+	for (off = 0; off < reqlen; off += len) {
+		len = min_size(reqlen - off, EBPF_POOL_STRENGTH_BITS >> 3);
+		CHECK_EQ(esdm_xdrbg_seed(&ref, NULL, 0, alpha, alphalen), 0);
+		CHECK_EQ(esdm_xdrbg_generate(&ref, alpha, alphalen, exp + off,
+					     len),
+			 0);
+	}
+	CHECK(!memcmp(eb_es.e, exp, reqlen),
+	      "the output is not that of XDRBG-256 generating at most %u bits per reseed",
+	      EBPF_POOL_STRENGTH_BITS);
+	esdm_xdrbg_zero_free(&ref);
+}
+
 int main(void)
 {
 	struct esdm_ebpf_es es = {
@@ -203,6 +275,13 @@ int main(void)
 
 	ebpf_pool_xdrbg(&es, false);
 	ebpf_pool_xdrbg(&es, true);
+
+	/* Without the SP800-90C oversampling, and with it where it is built */
+	esdm_config_force_fips_set(esdm_config_force_fips_disabled);
+	ebpf_pool_strength(&es);
+	esdm_config_force_fips_set(esdm_config_force_sp80090c_enabled);
+	ebpf_pool_strength(&es);
+	esdm_config_force_fips_set(esdm_config_force_fips_unset);
 
 	ebpf_pool_credit(&es);
 	CHECK(ebpf_pool_extract(&es), "a credited pool delivered no entropy");
