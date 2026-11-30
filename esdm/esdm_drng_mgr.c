@@ -49,6 +49,7 @@
 #include "helper.h"
 #include "queue.h"
 #include "ret_checkers.h"
+#include "test_pertubation.h"
 #include "threading_support.h"
 #include "visibility.h"
 #include "xoshiro_prng.h"
@@ -799,7 +800,8 @@ static bool esdm_drng_inject(struct esdm_drng *drng, const uint8_t *inbuf,
 	if (!drng->drng)
 		return false;
 
-	if (drng->drng_cb->drng_seed(drng->drng, inbuf, inbuflen, addtl,
+	if (esdm_test_drng_seed_fails() ||
+	    drng->drng_cb->drng_seed(drng->drng, inbuf, inbuflen, addtl,
 				     addtllen) < 0) {
 		esdm_logger(LOGGER_WARN, LOGGER_C_DRNG,
 			    "seeding of %s DRNG failed\n", drng_type);
@@ -888,7 +890,7 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 	memset(&addtl, 0, sizeof(addtl));
 
 	do {
-		uint32_t seed_entropy;
+		uint32_t pass_entropy;
 		bool fully_seeded;
 
 		if (collected_entropy) {
@@ -928,12 +930,12 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 				atomic_load(&drng->reset_generation);
 		}
 
-		seed_entropy = stale ? 0 : esdm_entropy_rate_eb(&seedbuf);
+		pass_entropy = stale ? 0 : esdm_entropy_rate_eb(&seedbuf);
 		if (stale) {
 			collected_entropy = 0;
 			injected_entropy = 0;
 		}
-		collected_entropy += seed_entropy;
+		collected_entropy += pass_entropy;
 
 		/* Sum iterations up. */
 		for_each_esdm_es (i) {
@@ -982,14 +984,14 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 				     (uint8_t *)&addtl, sizeof(addtl),
 				     fully_seeded, drng_type)) {
 			seeded = true;
-			injected_entropy += seed_entropy;
+			injected_entropy += pass_entropy;
 			reached = fully_seeded;
 		} else if (!stale) {
 			/*
 			 * What a failed injection collected is not in the DRNG:
 			 * it must not count towards the next injection.
 			 */
-			collected_entropy -= seed_entropy;
+			collected_entropy -= pass_entropy;
 			for_each_esdm_es (i)
 				collected_seedbuf.entropy_es[i].e_bits -=
 					seedbuf.entropy_es[i].e_bits;
@@ -2015,8 +2017,9 @@ static void esdm_drng_get_reseed(struct esdm_drng *drng, bool nonblock)
  * @brief Get random data out of the DRNG which is reseeded frequently.
  *
  * Stops short when @drng leaves the fully seeded state, reaches the maximum it
- * may produce without a full reseed, or - the PR DRNG - runs out of fresh
- * entropy or, for @nonblock, finds another PR request collecting.
+ * may produce without a full reseed, or - the PR DRNG - gets less than the
+ * security strength of fresh entropy or, for @nonblock, finds another PR
+ * request collecting.
  *
  * @param [in] drng DRNG instance
  * @param [in] outbuf buffer for storing random data
@@ -2113,6 +2116,23 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 			 * again.
 			 */
 			if (!atomic_load(&drng->initiated)) {
+				mutex_w_unlock(&drng->lock);
+				break;
+			}
+
+			/*
+			 * No output from a reseed below the security strength:
+			 * SP800-90A 8.6.3 and SP800-90C 5.3 requirement 8 and
+			 * 6.3 requirement 6 ask for at least that much entropy
+			 * in a reseed. A seeding collects less when it reads
+			 * the entropy sources although they hold less - it is
+			 * forced, the initial DRNG is not fully seeded, or a
+			 * source waits for a working read, see
+			 * esdm_get_seed_buffers(). What it collected stays in
+			 * the DRNG; the request ends like one that found no
+			 * entropy.
+			 */
+			if (injected < esdm_security_strength()) {
 				mutex_w_unlock(&drng->lock);
 				break;
 			}

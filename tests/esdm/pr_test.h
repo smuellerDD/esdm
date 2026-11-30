@@ -148,6 +148,8 @@ struct test_pr_request {
 	ssize_t rc;
 	unsigned int collections;
 	uint32_t entropy[TEST_PR_COLLECTIONS_MAX];
+	/* Seedings of the PR DRNG that injected, each of one or more of them */
+	long long seedings;
 	/* What esdm_get_aux_ent() reports after the request */
 	uint32_t aux_left;
 };
@@ -213,20 +215,34 @@ static inline uint32_t test_pr_avail(uint32_t credit)
 }
 
 /*
- * One PR request for @len bytes with @credit bits in the auxiliary pool.
- * Checked for every request: one seeding per collection, the output is the
- * sum of what the collections allow - the entropy of each less the
- * oversampling, in whole bytes and capped at the security strength - and the
- * buffer is written up to there.
+ * Bytes a reseed that injected @entropy bits allows: none below the security
+ * strength, else the entropy less the oversampling, in whole bytes and capped
+ * at the security strength.
  */
-static inline int test_pr_request(const char *name, uint32_t credit, size_t len,
-				  bool nonblock, struct test_pr_request *req)
+static inline size_t test_pr_chunk_bytes(uint32_t entropy)
+{
+	if (entropy < esdm_security_strength())
+		return 0;
+
+	return min_uint32(esdm_reduce_by_osr(entropy),
+			  esdm_security_strength()) >>
+	       3;
+}
+
+/*
+ * One PR request for @len bytes with @credit bits in the auxiliary pool: the
+ * collections made for it and the seedings of the PR DRNG they went into are
+ * recorded in @req. Checked for every request: the buffer is written up to
+ * the bytes returned and no further.
+ */
+static inline int test_pr_request_run(const char *name, uint32_t credit,
+				      size_t len, bool nonblock,
+				      struct test_pr_request *req)
 {
 	uint8_t buf[TEST_PR_BUF_BYTES], fill[TEST_PR_BUF_BYTES];
 	long long seedings = test_pr_stats().seed_generation;
-	size_t allowed = 0, written;
+	size_t written;
 	unsigned int i;
-	ssize_t want;
 	int count, ret = 0;
 
 	memset(buf, TEST_PR_FILL, sizeof(buf));
@@ -238,7 +254,7 @@ static inline int test_pr_request(const char *name, uint32_t credit, size_t len,
 			     esdm_get_random_bytes_pr(buf, len);
 
 	count = atomic_load(&seed_entropy_ptr) + 1;
-	seedings = test_pr_stats().seed_generation - seedings;
+	req->seedings = test_pr_stats().seed_generation - seedings;
 	req->aux_left = esdm_get_aux_ent();
 	if (count < 1 || count > TEST_PR_COLLECTIONS_MAX) {
 		printf("%s: %d collections\n", name, count);
@@ -252,25 +268,8 @@ static inline int test_pr_request(const char *name, uint32_t credit, size_t len,
 	for (i = 0; i < req->collections; i++) {
 		req->entropy[i] = seed_entropy[i];
 		printf(" %u", req->entropy[i]);
-		allowed += min_uint32(esdm_reduce_by_osr(req->entropy[i]),
-				      esdm_security_strength()) >>
-			   3;
 	}
 	printf(" bits\n");
-
-	if (seedings != (long long)req->collections) {
-		printf("%s: %lld seedings of the PR DRNG for %u collections\n",
-		       name, seedings, req->collections);
-		ret = 1;
-	}
-
-	allowed = min_size(allowed, len);
-	want = allowed ? (ssize_t)allowed : (nonblock ? -EAGAIN : 0);
-	if (req->rc != want) {
-		printf("%s: %zd returned, the collected entropy allows %zd\n",
-		       name, req->rc, want);
-		ret = 1;
-	}
 
 	written = (req->rc > 0) ? (size_t)req->rc : 0;
 	if (written > sizeof(buf) ||
@@ -283,6 +282,42 @@ static inline int test_pr_request(const char *name, uint32_t credit, size_t len,
 	if (written >= 16 && !memcmp(buf, fill, written)) {
 		printf("%s: no data in the %zu bytes returned\n", name,
 		       written);
+		ret = 1;
+	}
+
+	return ret;
+}
+
+/*
+ * test_pr_request_run() for a request whose reseeds are not forced: one
+ * seeding per collection, and the output is the sum of what the collections
+ * allow, see test_pr_chunk_bytes().
+ */
+static inline int test_pr_request(const char *name, uint32_t credit, size_t len,
+				  bool nonblock, struct test_pr_request *req)
+{
+	size_t allowed = 0;
+	unsigned int i;
+	ssize_t want;
+	int ret = test_pr_request_run(name, credit, len, nonblock, req);
+
+	if (ret)
+		return ret;
+
+	for (i = 0; i < req->collections; i++)
+		allowed += test_pr_chunk_bytes(req->entropy[i]);
+
+	if (req->seedings != (long long)req->collections) {
+		printf("%s: %lld seedings of the PR DRNG for %u collections\n",
+		       name, req->seedings, req->collections);
+		ret = 1;
+	}
+
+	allowed = min_size(allowed, len);
+	want = allowed ? (ssize_t)allowed : (nonblock ? -EAGAIN : 0);
+	if (req->rc != want) {
+		printf("%s: %zd returned, the collected entropy allows %zd\n",
+		       name, req->rc, want);
 		ret = 1;
 	}
 

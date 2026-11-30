@@ -19,8 +19,9 @@
 
 /*
  * A reseed of a prediction resistance request that delivers less than the
- * security strength: the chunk it seeds holds that entropy, less the
- * oversampling, in whole bytes - esdm_drng_get() with the PR DRNG.
+ * security strength: no output follows from it - esdm_drng_get() with the PR
+ * DRNG. A reseed has to bring at least the security strength (SP800-90A 8.6.3,
+ * SP800-90C 5.3 requirement 8 and 6.3 requirement 6).
  *
  * A seeding does not collect while the entropy sources hold less than the
  * security strength, see esdm_pr_reseed_test.c, unless one of them waits for
@@ -28,8 +29,12 @@
  * That is the state of this test: every read of the CPU RNG fails, through
  * the test mode, after it delivered once. The CPU entropy source is credited
  * with nothing, and each collection delivers what the auxiliary pool holds.
+ * Below the security strength it is injected and the request ends without a
+ * chunk; from there on the chunk holds that entropy, less the oversampling,
+ * in whole bytes.
  *
- * See pr_test.h for the set-up and for what is checked for every request.
+ * See pr_test.h for the set-up and for what is checked for every request, and
+ * esdm_pr_forced_test.c for the other reseeds that collect less.
  */
 
 #include <errno.h>
@@ -52,38 +57,44 @@
 
 static int test_mode(bool nonblock)
 {
-	static const struct {
-		/* Entropy of the collection above the oversampling, in bits */
-		uint32_t net;
-		ssize_t want;
-		/* The second collection finds nothing and ends the request */
-		unsigned int collections;
-	} partial[] = {
-		{ 248, 31, 2 }, { 128, 16, 2 }, { 100, 12, 2 },
-		{ 8, 1, 2 },	{ 7, 0, 1 },	{ 0, 0, 1 },
+	/* Entropy of the collection, in bits */
+	static const uint32_t partial[] = {
+		/* The security strength: a chunk */
+		TEST_PR_SEED_BITS,
+		/* Below: injected, no chunk */
+		TEST_PR_SEED_BITS - 1,
+		TEST_PR_SEED_BITS - 8,
+		TEST_PR_SEED_BITS - TEST_PR_OSR_BITS,
+		TEST_PR_SEED_BITS / 2,
+		100,
+		8,
+		7,
+		0,
 	};
 	struct test_pr_request req = { 0 };
 	char name[32];
 	uint32_t ent;
-	ssize_t want;
-	unsigned int i;
+	ssize_t bytes, want;
+	unsigned int i, collections;
 	int ret = 0;
 
 	for (i = 0; i < ARRAY_SIZE(partial); i++) {
-		ent = partial[i].net + test_pr_osr;
+		ent = partial[i];
 		snprintf(name, sizeof(name), "%u bits available", ent);
 		ret |= test_pr_request(name, test_pr_credit(ent), 32, nonblock,
 				       &req);
 
-		want = partial[i].want;
-		if (!want && nonblock)
-			want = -EAGAIN;
-		if (req.rc != want ||
-		    req.collections != partial[i].collections ||
+		bytes = (ent < TEST_PR_SEED_BITS) ?
+				0 :
+				(ssize_t)((ent - test_pr_osr) >> 3);
+		want = (!bytes && nonblock) ? -EAGAIN : bytes;
+		/* A chunk below the request: a collection that finds nothing */
+		collections = (bytes && bytes < 32) ? 2 : 1;
+		if (req.rc != want || req.collections != collections ||
 		    req.entropy[0] != ent ||
 		    (req.collections > 1 && req.entropy[1]) || req.aux_left) {
 			printf("%s: expected %zd from %u collections, the first of %u bits\n",
-			       name, want, partial[i].collections, ent);
+			       name, want, collections, ent);
 			ret = 1;
 		}
 	}

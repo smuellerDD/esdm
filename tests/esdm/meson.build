@@ -342,8 +342,9 @@ if get_option('esdm-server').enabled()
 		suite: 'core')
 
 	# The prediction resistance DRNG. The entropy of every reseed is read
-	# from the test mode, which also fails the CPU RNG and replaces the
-	# device of the hwrng entropy source.
+	# from the test mode, which also fails the CPU RNG and the seed
+	# operation of a DRNG and replaces the device of the hwrng entropy
+	# source.
 	if get_option('testmode').enabled()
 		esdm_pr_reseed_test = executable(
 			'esdm_pr_reseed_test',
@@ -355,6 +356,24 @@ if get_option('esdm-server').enabled()
 
 		test('ESDM PR request bounded by its reseed',
 			esdm_pr_reseed_test,
+			timeout: 120,
+			suite: 'core')
+
+		esdm_pr_forced_test = executable(
+			'esdm_pr_forced_test',
+			[ esdm_ipc_ns, 'esdm_pr_forced_test.c' ],
+			include_directories: include_dirs_server,
+			link_with: esdm_static_lib,
+			dependencies: dependencies_server,
+		)
+
+		test('ESDM PR request with a forced reseed below the seed size',
+			esdm_pr_forced_test,
+			timeout: 120,
+			suite: 'core')
+		test('ESDM PR request with a forced reseed below the seed size, non-blocking',
+			esdm_pr_forced_test,
+			args : [ 'nonblock' ],
 			timeout: 120,
 			suite: 'core')
 
