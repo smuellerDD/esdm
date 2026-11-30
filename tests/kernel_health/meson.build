@@ -57,3 +57,52 @@ foreach osr : [ '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12',
 	test('esdm_es health tests OSR ' + osr, kernel_health_tester,
 	     suite: 'kernel_health')
 endforeach
+
+# The raw entropy interface of the kernel module esdm_es, the debugfs files
+# of kernel/esdm_es/esdm_testing.c: the file itself, compiled for user space
+# like esdm_health.c above, read with events of known values. One build per
+# entropy source, as kernel/esdm_es/Makefile selects the files and thereby
+# how a reader waits: on a wait queue with the interrupt entropy source alone,
+# polling with the scheduler entropy source.
+foreach es : [ 'irq', 'sched' ]
+	kernel_testing_args = [
+		'-D_GNU_SOURCE',
+		'-DESDM_TESTING',
+		'-DKBUILD_MODNAME="esdm_es"',
+	]
+	if es == 'irq'
+		kernel_testing_args += [
+			'-DCONFIG_ESDM_RAW_HIRES_ENTROPY',
+			'-DCONFIG_ESDM_IRQ_PERF',
+		]
+	else
+		kernel_testing_args += [
+			'-DTEST_SCHED',
+			'-DCONFIG_ESDM_RAW_SCHED_HIRES_ENTROPY',
+			'-DCONFIG_ESDM_SCHED_PERF',
+		]
+	endif
+
+	kernel_testing_lib = static_library(
+		'esdm_es_testing_' + es,
+		[ '../../kernel/esdm_es/esdm_testing.c' ],
+		c_args: kernel_testing_args + [
+			'-Wno-conversion',
+			'-Wno-sign-conversion',
+			'-Wno-unused-parameter',
+		],
+		include_directories: kernel_health_includes,
+	)
+
+	kernel_testing_tester = executable(
+		'esdm_es_testing_tester_' + es,
+		[ 'esdm_es_testing_test.c' ],
+		# esdm_testing.h has stubs for the files not built
+		c_args: kernel_testing_args + [ '-Wno-unused-parameter' ],
+		include_directories: kernel_health_includes,
+		link_with: kernel_testing_lib,
+	)
+
+	test('esdm_es raw entropy interface ' + es, kernel_testing_tester,
+	     suite: 'kernel_health')
+endforeach
