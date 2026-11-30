@@ -3,7 +3,10 @@
 # /etc/systemd/system/esdm-server.service.d/pkcs11.conf:
 #
 #	[Service]
-#	Environment="ESDM_SERVER_OPTIONS=--es_ext /run/esdm-es-pkcs11/esdm-es-pkcs11.socket --es_ext_uid esdm-es-pkcs11"
+#	Environment="ESDM_SERVER_OPTIONS=--es_ext /run/esdm-es-pkcs11/esdm-es-pkcs11.socket --es_ext_uid esdm-es-pkcs11 --groupname esdm-es-pkcs11"
+#
+# --groupname keeps the ESDM in the group of the daemon once it dropped its
+# privileges: the socket has the mode 0660 and that group.
 #
 # /etc/systemd/system/esdm-es-pkcs11.service.d/token.conf:
 #
@@ -36,8 +39,10 @@ After=pcscd.socket
 ExecStart=@PATH@/esdm-es-pkcs11 -vvv $ESDM_ES_PKCS11_OPTIONS
 User=esdm-es-pkcs11
 Group=esdm-es-pkcs11
-# A directory the ESDM, as nobody, traverses; the daemon serves nobody and root
-# only, so the socket is open to everybody
+# A directory the ESDM, as nobody, traverses. The socket in it has the mode
+# 0660 and the group of the daemon: root and the ESDM started with
+# --groupname esdm-es-pkcs11 connect, and of those the daemon serves root and
+# nobody
 RuntimeDirectory=esdm-es-pkcs11
 RuntimeDirectoryMode=0755
 ImportCredential=pkcs11-pin

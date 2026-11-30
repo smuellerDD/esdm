@@ -21,7 +21,9 @@
  * The external entropy source of the esdm-server, configured with --es_ext:
  * connected to, shown with the name and the status of its provider, and
  * connected to again - by the daemon, its privileges dropped by then - once
- * the provider was restarted.
+ * the provider was restarted. The provider runs with its defaults: its socket
+ * has the mode 0660 and its group, which the daemon is given with --groupname
+ * to connect again as nobody.
  *
  * Skipped (77) unless run as root, as the esdm-server refuses to start
  * otherwise. The daemon claims the fixed socket, semaphore and IPC names, so
@@ -32,10 +34,12 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <grp.h>
 #include <json-c/json.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "../test_env.h"
 #include "../test_namespace.h"
@@ -147,14 +151,30 @@ static const char *test_es_print(struct json_object *es)
 
 static void test_server(const char *server, const char *serve)
 {
-	char *const argv[] = { (char *)server, "-f", "--es_ext", test_socket,
+	/* The group of the provider, started by this test */
+	struct group *gr = getgrgid(getegid());
+	char *const argv[] = { (char *)server,
+			       "-f",
+			       "--es_ext",
+			       test_socket,
+			       "--groupname",
+			       gr ? gr->gr_name : "",
 			       NULL };
 	static uint8_t seed[8192];
 	struct json_object *es;
+	struct stat sb = { 0 };
 	pid_t provider, pid;
+
+	CHECK(gr != NULL, "the group %u of the provider has no name",
+	      (unsigned int)getegid());
+	if (!gr)
+		return;
 
 	provider = es_ext_test_serve(serve, test_socket, NULL, NULL);
 	CHECK(provider > 0, "the provider did not come up");
+	CHECK(!lstat(test_socket, &sb) && (sb.st_mode & 0777) == 0660,
+	      "the socket of the provider is not of the default mode 0660: %04o",
+	      (unsigned int)(sb.st_mode & 0777));
 	pid = es_ext_test_spawn(argv, test_envp);
 	CHECK(pid > 0, "cannot start %s", server);
 	if (pid <= 0)

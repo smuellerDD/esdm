@@ -31,6 +31,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
@@ -58,6 +59,7 @@ static void test_refusals(const char *serve)
 	static const char *const bad[][2] = {
 		{ "--mode", "0999" },
 		{ "--client_uid", "no-such-user-esdm-test" },
+		{ "--group", "no-such-group-esdm-test" },
 		{ "stray", NULL },
 		{ "--name", "" },
 		{ "--name", "0123456789abcdef0123456789abcdef0" },
@@ -186,88 +188,145 @@ static void test_stuck_init(const char *serve)
 	unlink(test_socket);
 }
 
+#define NO_GROUP ((gid_t) - 1)
+
+/* What test_client_as() returns */
+enum {
+	CLIENT_SERVED,
+	/* Connected, and the provider closed the connection */
+	CLIENT_CLOSED,
+	CLIENT_FAILED,
+	/* The user cannot be taken on */
+	CLIENT_NO_USER,
+	/* connect(2) failed with EACCES: the mode of the socket file */
+	CLIENT_NO_ACCESS,
+};
+
 /*
- * A client of the user @uid: 0 if it is served, 1 if the provider closed its
- * connection, 2 if it could not connect, 3 if the user cannot be taken on.
+ * A client of the user @uid with the group @gid and, unless NO_GROUP, the
+ * supplementary group @group - as the ESDM has the one of --groupname once it
+ * dropped its privileges.
  */
-static int test_client_as(uid_t uid)
+static int test_client_as(uid_t uid, gid_t gid, gid_t group)
 {
 	struct es_ext_test_client c;
-	int status;
+	int status, ret;
 	pid_t pid;
 
 	fflush(NULL);
 	pid = fork();
 	if (pid < 0)
-		return 2;
+		return CLIENT_FAILED;
 	if (!pid) {
-		if (setgid(uid) || setuid(uid) || geteuid() != uid)
-			_exit(3);
-		if (es_ext_test_client_open(&c, test_socket))
-			_exit(2);
-		_exit(es_ext_test_client_ask(&c, GET, 16) ? 1 : 0);
+		if (uid && (setgroups(group == NO_GROUP ? 0 : 1, &group) ||
+			    setgid(gid) || setuid(uid) || geteuid() != uid))
+			_exit(CLIENT_NO_USER);
+		ret = es_ext_test_client_open(&c, test_socket);
+		if (ret)
+			_exit(ret == -EACCES ? CLIENT_NO_ACCESS :
+					       CLIENT_FAILED);
+		_exit(es_ext_test_client_ask(&c, GET, 16) ? CLIENT_CLOSED :
+							    CLIENT_SERVED);
 	}
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
-		return 2;
+		return CLIENT_FAILED;
 
 	return WEXITSTATUS(status);
 }
 
-/*
- * The same as root, which can be the users in question: the socket has the
- * mode 0666, so every user connects, and the provider serves root and nobody
- * and closes the connection of any other user at once.
- */
-static void test_default_clients_root(const char *serve, uid_t nobody)
+/* Is a client as above answered with @expected? Skipped without the user */
+static void test_client_gets(const char *what, uid_t uid, gid_t gid,
+			     gid_t group, int expected)
 {
-	char *const argv[] = { (char *)serve, "--socket", test_socket, NULL };
+	int ret = test_client_as(uid, gid, group);
+
+	if (ret == CLIENT_NO_USER)
+		printf("%s: cannot become UID %u - skipped\n", what,
+		       (unsigned int)uid);
+	else
+		CHECK(ret == expected, "%s: UID %u got %d instead of %d", what,
+		      (unsigned int)uid, ret, expected);
+}
+
+/*
+ * As root, which can be the users in question. By default the socket has the
+ * mode 0660 and the group of the provider: root connects, and so does the
+ * user the ESDM drops to with that group as its supplementary one, as
+ * esdm-server --groupname sets it; every other user is refused by connect(2).
+ * With --group the socket has the group of the ESDM itself. Only with the
+ * mode 0666 asked for does every user connect, and the provider closes the
+ * connection of one that is neither root nor nobody.
+ */
+static void test_default_clients_root(const char *serve,
+				      const struct passwd *nobody)
+{
 	/* Neither root nor nobody; mapped by a user namespace of 65536 IDs */
-	uid_t other = nobody > 1 ? nobody - 1 : nobody + 1;
-	struct stat sb;
+	uid_t other =
+		nobody->pw_uid > 1 ? nobody->pw_uid - 1 : nobody->pw_uid + 1;
+	const char *const wide[] = { "--mode", "0666", NULL };
+	const char *group[] = { "--group", NULL, NULL };
+	char gid[16];
+	struct stat sb = { 0 };
 	pid_t pid;
-	int ret;
 
 	/* The directory of the socket, for the other users to pass */
 	CHECK(!chmod(test_dir, 0755), "cannot open the directory to others");
 
-	pid = es_ext_test_spawn(argv, NULL);
-	CHECK(pid > 0 && es_ext_test_wait_socket(test_socket),
-	      "the provider did not come up");
-	CHECK(!lstat(test_socket, &sb) && (sb.st_mode & 0777) == 0666,
-	      "the socket is not of the default mode 0666");
-
-	CHECK_EQ(test_client_as(0), 0);
-
-	ret = test_client_as(nobody);
-	if (ret == 3)
-		printf("cannot become UID %u - skipping its client check\n",
-		       (unsigned int)nobody);
-	else
-		CHECK(ret == 0, "a client of nobody is not served: %d", ret);
-
-	ret = test_client_as(other);
-	if (ret == 3)
-		printf("cannot become UID %u - skipping its client check\n",
-		       (unsigned int)other);
-	else
-		CHECK(ret == 1,
-		      "a client of UID %u, neither root nor nobody: %d instead of a closed connection",
-		      (unsigned int)other, ret);
-
+	pid = es_ext_test_serve(serve, test_socket, NULL, NULL);
+	CHECK(pid > 0, "the provider did not come up");
+	CHECK(!lstat(test_socket, &sb) && (sb.st_mode & 0777) == 0660 &&
+		      sb.st_gid == getegid(),
+	      "the socket is not of the default mode 0660 and the group of the provider: mode %04o, group %u",
+	      (unsigned int)(sb.st_mode & 0777), (unsigned int)sb.st_gid);
+	test_client_gets("default, root", 0, 0, NO_GROUP, CLIENT_SERVED);
+	test_client_gets("default, nobody in the group", nobody->pw_uid,
+			 nobody->pw_gid, sb.st_gid, CLIENT_SERVED);
+	test_client_gets("default, nobody", nobody->pw_uid, nobody->pw_gid,
+			 NO_GROUP, CLIENT_NO_ACCESS);
+	test_client_gets("default, a third user", other, other, NO_GROUP,
+			 CLIENT_NO_ACCESS);
 	es_ext_test_terminate(pid);
+
+	snprintf(gid, sizeof(gid), "%u", (unsigned int)nobody->pw_gid);
+	group[1] = gid;
+	pid = es_ext_test_serve(serve, test_socket, group, NULL);
+	CHECK(pid > 0, "the provider did not come up with --group");
+	CHECK(!lstat(test_socket, &sb) && (sb.st_mode & 0777) == 0660 &&
+		      sb.st_gid == nobody->pw_gid,
+	      "the socket is not of the group of --group");
+	test_client_gets("--group, nobody", nobody->pw_uid, nobody->pw_gid,
+			 NO_GROUP, CLIENT_SERVED);
+	test_client_gets("--group, a third user", other, other, NO_GROUP,
+			 CLIENT_NO_ACCESS);
+	es_ext_test_terminate(pid);
+
+	pid = es_ext_test_serve(serve, test_socket, wide, NULL);
+	CHECK(pid > 0, "the provider did not come up with --mode 0666");
+	test_client_gets("--mode 0666, nobody", nobody->pw_uid, nobody->pw_gid,
+			 NO_GROUP, CLIENT_SERVED);
+	test_client_gets("--mode 0666, a third user", other, other, NO_GROUP,
+			 CLIENT_CLOSED);
+	es_ext_test_terminate(pid);
+
 	CHECK(!chmod(test_dir, 0700), "cannot close the directory again");
 }
 
-/* Without --client_uid, root and nobody - the ESDM - and nobody else */
+/*
+ * Without --mode and --group: the mode 0660 and the group of the provider.
+ * Without --client_uid, root and nobody - the ESDM - and nobody else
+ */
 static void test_default_clients(const char *serve)
 {
 	char *const argv[] = { (char *)serve, "--socket", test_socket, NULL };
+	const char *group[] = { "--group", NULL, NULL };
 	struct passwd *pw = getpwnam("nobody");
 	struct es_ext_test_client c;
+	struct stat sb = { 0 };
+	char gid[16];
 	pid_t pid;
 
 	if (!getuid() && pw && pw->pw_uid) {
-		test_default_clients_root(serve, pw->pw_uid);
+		test_default_clients_root(serve, pw);
 		return;
 	}
 
@@ -279,10 +338,23 @@ static void test_default_clients(const char *serve)
 	pid = es_ext_test_spawn(argv, NULL);
 	CHECK(pid > 0 && es_ext_test_wait_socket(test_socket),
 	      "the provider did not come up");
+	CHECK(!lstat(test_socket, &sb) && (sb.st_mode & 0777) == 0660 &&
+		      sb.st_gid == getegid(),
+	      "the socket is not of the default mode 0660 and the group of the provider: mode %04o, group %u",
+	      (unsigned int)(sb.st_mode & 0777), (unsigned int)sb.st_gid);
 	CHECK_EQ(es_ext_test_client_open(&c, test_socket), 0);
 	CHECK(es_ext_test_client_ask(&c, GET, 16) == 1,
 	      "a client of another user is served by default");
 	es_ext_test_client_close(&c);
+	es_ext_test_terminate(pid);
+
+	/* A group the provider is in, here its own, by its number */
+	snprintf(gid, sizeof(gid), "%u", (unsigned int)getegid());
+	group[1] = gid;
+	pid = es_ext_test_serve(serve, test_socket, group, NULL);
+	CHECK(pid > 0, "the provider did not come up with --group");
+	CHECK(!lstat(test_socket, &sb) && sb.st_gid == getegid(),
+	      "the socket is not of the group of --group");
 	es_ext_test_terminate(pid);
 }
 

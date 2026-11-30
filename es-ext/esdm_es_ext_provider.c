@@ -22,6 +22,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <getopt.h>
+#include <grp.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
@@ -100,6 +101,7 @@ enum {
 static const struct option provider_options[] = {
 	{ "socket", required_argument, NULL, 's' },
 	{ "mode", required_argument, NULL, 'm' },
+	{ "group", required_argument, NULL, 'g' },
 	{ "client_uid", required_argument, NULL, 'u' },
 	{ "name", required_argument, NULL, PROVIDER_OPT_NAME },
 	{ "entropy_rate", required_argument, NULL, PROVIDER_OPT_ENTROPY_RATE },
@@ -123,6 +125,23 @@ static uid_t provider_parse_uid(const char *arg)
 
 	pw = getpwnam(arg);
 	return pw ? pw->pw_uid : (uid_t)-1;
+}
+
+/* A gid, or the one of a group name; (gid_t)-1 for neither */
+static gid_t provider_parse_gid(const char *arg)
+{
+	struct group *gr;
+	unsigned long val;
+	char *end;
+
+	errno = 0;
+	val = strtoul(arg, &end, 10);
+	if (arg[0] && arg[0] != '-' && !*end && !errno &&
+	    val < (unsigned long)(gid_t)-1)
+		return (gid_t)val;
+
+	gr = getgrnam(arg);
+	return gr ? gr->gr_gid : (gid_t)-1;
 }
 
 /* A number in @base from 0 to @max, or -1 */
@@ -159,7 +178,9 @@ static void provider_usage(const struct esdm_es_ext_provider_cli *cli,
 		cli->usage(stderr);
 	fprintf(stderr,
 		"\t-s --socket <PATH>\tUnix domain socket to serve on%s%s%s\n"
-		"\t-m --mode <MODE>\tAccess mode of the socket (default 0666)\n"
+		"\t-m --mode <MODE>\tAccess mode of the socket (default 0660)\n"
+		"\t-g --group <GROUP>\tGroup of the socket (default: the group\n"
+		"\t\t\tof the provider)\n"
 		"\t-u --client_uid <USER>\tServe USER next to root, repeatable\n"
 		"\t\t\t(default: nobody)\n"
 		"\t   --entropy_rate <BITS>\tDeclare BITS per 256 bits, 0 to 256\n"
@@ -209,7 +230,7 @@ provider_options_merge(const struct esdm_es_ext_provider_cli *cli,
 	opts = calloc(ARRAY_SIZE(provider_options) + n + 1, sizeof(*opts));
 	/* A leading colon: no message of getopt_long(), see above */
 	if (!opts ||
-	    asprintf(short_options, "%ss:m:u:vh%s", cli->secret ? ":" : "",
+	    asprintf(short_options, "%ss:m:g:u:vh%s", cli->secret ? ":" : "",
 		     cli->short_options ? cli->short_options : "") < 0) {
 		free(opts);
 		return NULL;
@@ -235,7 +256,14 @@ int esdm_es_ext_provider_cli_main(const struct esdm_es_ext_provider_cli *cli,
 	pthread_t signal_thread;
 	uint32_t rate = ESDM_ES_EXT_PROTO_RATE_NONE;
 	unsigned int client_uids_num = 0, i, verbose = 0;
-	mode_t mode = 0666;
+	/*
+	 * Root, the user and the group of the provider: the ESDM, its
+	 * privileges dropped, connects as a member of that group
+	 * (esdm-server --groupname) or of the one of --group. With a mode for
+	 * every user, each could occupy the backlog the ESDM connects through.
+	 */
+	mode_t mode = 0660;
+	gid_t group = (gid_t)-1;
 	long val;
 	int c, err, ret = 1;
 
@@ -276,6 +304,15 @@ int esdm_es_ext_provider_cli_main(const struct esdm_es_ext_provider_cli *cli,
 				goto out;
 			}
 			mode = (mode_t)val;
+			break;
+		case 'g':
+			group = provider_parse_gid(optarg);
+			if (group == (gid_t)-1) {
+				fprintf(stderr,
+					"--group takes a gid or a group name, not \"%s\"\n",
+					optarg);
+				goto out;
+			}
 			break;
 		case 'u':
 			if (client_uids_num >= ESDM_ES_EXT_MAX_CLIENT_UIDS) {
@@ -385,6 +422,16 @@ int esdm_es_ext_provider_cli_main(const struct esdm_es_ext_provider_cli *cli,
 		goto out_signals;
 	}
 	atomic_store(&provider_server, server);
+
+	if (group != (gid_t)-1) {
+		err = esdm_es_ext_server_set_group(server, group);
+		if (err) {
+			fprintf(stderr, "Cannot give %s to the group %u: %s\n",
+				socket_path, (unsigned int)group,
+				strerror(-err));
+			goto out_signals;
+		}
+	}
 
 	/*
 	 * The ESDM runs as nobody unless told otherwise - else root alone. Any
