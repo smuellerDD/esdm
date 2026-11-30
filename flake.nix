@@ -1401,21 +1401,28 @@
 
         # The compliant configurations of the design document (chapter
         # Compliant Configurations), each with the meson options the chapter
-        # names for it and none of the other compliance options. The package
-        # esdm-config-<name> builds one with warnings as errors and runs the
-        # meson test suite, the check config_<name> is that package, and the
-        # workflow Nix runs each check as a job. A configuration documented
-        # there gets an entry here.
+        # names for it. The package esdm-config-<name> builds one with
+        # warnings as errors and runs the meson test suite, the check
+        # config_<name> is that package, and the workflow Nix runs each check
+        # as a job. A configuration documented there gets an entry here.
+        #
+        # A configuration is built with configurationBuildFlags, the flags
+        # of its entry and the meson defaults otherwise: no flag of the
+        # package esdm is inherited. That package selects the ChaCha20 DRNG
+        # of Botan and entropy rates of its own, which no configuration of
+        # the chapter documents. The defaults give the builtin crypto backend
+        # with the SP 800-90A Hash DRBG with SHA-512.
         complianceConfigurations = {
           # SP 800-90C without the FIPS 140 mode
-          sp80090c = [ "-Dsp80090c=true" ];
+          sp80090c = [ "-Dsp80090c=true" ] ++ sp80090cEntropyRates;
 
           # SP 800-90C and FIPS 140-3. The FIPS mode is entered at runtime,
           # by a kernel booted with fips=1: not in the sandbox of a build.
-          fips140 = [ "-Dfips140=true" ];
+          fips140 = [ "-Dfips140=true" ] ++ sp80090cEntropyRates;
 
           # NTG.1 with two entropy sources that deliver 240 bits each. The
-          # sandbox of a build has the Jitter RNG and the CPU.
+          # sandbox of a build has the Jitter RNG, credited with 256 bits by
+          # default, and the CPU.
           ntg1 = [
             "-Dais2031_ntg1=true"
             "-Des_cpu_entropy_rate=256"
@@ -1446,7 +1453,9 @@
             "-Des_jent_ntg1=enabled"
           ];
 
-          # DRG.4: only a physical source credited, the CPU
+          # DRG.4: only a physical source credited, the CPU - the worked
+          # example DRG.4 of the chapter. The rates of the hwrand and the
+          # TPM 2.0 entropy sources are 0 by default.
           drg4 = [
             "-Dais2031_drg4=true"
             "-Des_irq_entropy_rate=0"
@@ -1460,20 +1469,38 @@
           ];
         };
 
-        # The options the configurations above differ in. A flag of the esdm
-        # package for one of them is dropped, so that a configuration is built
-        # with what its entry sets and the meson defaults otherwise.
-        complianceOptions = [
-          "fips140"
-          "sp80090c"
-          "ais2031_ntg1"
-          "ais2031_drg3"
-          "ais2031_drg4"
-          "es_jent_ntg1"
+        # The entropy rates of the SP 800-90C configuration: an entropy
+        # source without a validation to SP 800-90B is credited with no
+        # entropy. The checks take the Jitter RNG as the validated entropy
+        # source - the sandbox of a build has no other one that delivers
+        # and may be credited - and set the rate of every other source the
+        # section names to 0. The ESDM itself credits the kernel RNG with no
+        # entropy in this mode; the interrupt entropy source keeps its
+        # default rate and is not present in the sandbox.
+        sp80090cEntropyRates = [
+          "-Des_jent_entropy_rate=256"
+          "-Des_cpu_entropy_rate=0"
+          "-Des_hwrand_entropy_rate=0"
+          "-Des_tpm2_entropy_rate=0"
+          "-Des_jent_kernel_entropy_rate=0"
+          "-Des_ext_entropy_rate=0"
         ];
-        withoutComplianceOptions = builtins.filter (
-          x: !(lib.any (o: lib.hasPrefix "-D${o}=" x) complianceOptions)
-        );
+
+        # What every configuration build sets and no configuration is about:
+        # warnings as errors; the test mode, as several tests drive the ESDM
+        # through its test perturbation hooks and are compiled out without
+        # it; no SELinux, which the build inputs do not have; the OpenSSL
+        # provider, for its suite.
+        configurationBuildFlags = [
+          "-Dwerror=true"
+          "-Dtestmode=enabled"
+          "-Dselinux=disabled"
+          "-Dopenssl-rand-provider=enabled"
+        ];
+
+        # The build inputs of a configuration build: those of the package
+        # esdm without Botan, as the builtin crypto backend is built.
+        configurationBuildInputs = builtins.filter (p: (p.pname or "") != "botan");
       in
       {
         # nix fmt
@@ -2317,18 +2344,13 @@
           esdm-config-rejected = self.packages.${system}.esdm.overrideAttrs (prev: {
             pname = "esdm-config-rejected";
 
-            # The builtin crypto backend: nothing is compiled, and the check
-            # is not to wait for a build of Botan.
-            buildInputs = builtins.filter (p: (p.pname or "") != "botan") prev.buildInputs;
-            mesonFlags =
-              (builtins.filter (
-                x: (!lib.hasInfix "crypto_backend" x) && (!lib.hasInfix "botan_drng_type" x)
-              ) (withoutComplianceOptions prev.mesonFlags))
-              ++ [
-                "-Dcrypto_backend=builtin"
-                "-Dais2031_drg3=true"
-                "-Dais2031_drg4=true"
-              ];
+            # Built like a configuration of complianceConfigurations: nothing
+            # is compiled, and the check is not to wait for a build of Botan.
+            buildInputs = configurationBuildInputs prev.buildInputs;
+            mesonFlags = configurationBuildFlags ++ [
+              "-Dais2031_drg3=true"
+              "-Dais2031_drg4=true"
+            ];
 
             # In a subshell: the phase ends the build where meson fails.
             configurePhase = ''
@@ -2636,12 +2658,13 @@
                 cp $run/testlog.junit.xml $doc/
               '';
 
-          # The design document and the slide deck from their Typst sources
-          # in doc/typst, with doc/typst/Makefile: the figures are rendered
+          # The design document, the formal verification report, the manual, the
+          # slide deck and the poster from their Typst sources in
+          # doc/typst, with doc/typst/Makefile: the figures are rendered
           # from their draw.io and PlantUML sources here.
           #
           #   nix build .#esdm-doc
-          #   xdg-open result/share/doc/esdm/esdm-a4.pdf
+          #   xdg-open result/share/doc/esdm/esdm-design-a4.pdf
           esdm-doc = pkgs.stdenvNoCC.mkDerivation rec {
             pname = "esdm-doc";
             inherit (self.packages.${system}.esdm) version;
@@ -2665,7 +2688,7 @@
               runHook postBuild
             '';
             dontInstall = true;
-            meta.description = "ESDM design document and slide deck";
+            meta.description = "ESDM design document, formal verification report, manual and slide deck";
           };
 
           esdm-coverage = coverageOf "esdm-coverage" self.packages.${system}.esdm;
@@ -2806,27 +2829,21 @@
             };
 
         }
-        # One build per compliant configuration, e.g. esdm-config-drg4: a
-        # test mode build with the options of complianceConfigurations,
-        # warnings as errors, and the meson test suite as its check phase.
-        # The tests run unprivileged in the sandbox of the build, so those
-        # needing root are skipped - see esdm-coverage-vm for these. The log
-        # of the suite is kept next to the programs.
+        # One build per compliant configuration, e.g. esdm-config-drg4: the
+        # options of complianceConfigurations and configurationBuildFlags,
+        # and the meson test suite as its check phase. Of the package esdm
+        # it keeps the source, the build inputs and the fixup, not the meson
+        # flags. The tests run unprivileged in the sandbox of the build, so
+        # those needing root are skipped - see esdm-coverage-vm for these.
+        # The log of the suite is kept next to the programs.
         // lib.mapAttrs' (
           name: flags:
           lib.nameValuePair "esdm-config-${name}" (
             self.packages.${system}.esdm.overrideAttrs (prev: {
               pname = "esdm-config-${name}";
 
-              mesonFlags =
-                withoutComplianceOptions prev.mesonFlags
-                ++ flags
-                ++ [
-                  "-Dwerror=true"
-                  # Several tests drive the ESDM through its test
-                  # perturbation hooks and are compiled out without this.
-                  "-Dtestmode=enabled"
-                ];
+              buildInputs = configurationBuildInputs prev.buildInputs;
+              mesonFlags = configurationBuildFlags ++ flags;
 
               doCheck = true;
               checkPhase = ''
@@ -2956,7 +2973,7 @@
         };
 
         # make diff of doc/typst/Makefile with the tools and fonts of
-        # nix build .#esdm-doc: the design document and the slide deck with
+        # nix build .#esdm-doc: the three documents and the slide deck with
         # the changes since a git revision marked. It needs the history of
         # the checkout it is run in, so it is not a package:
         #   nix run .#esdm-doc-diff -- doc-1.2.3 [make variables, e.g. OUT=dir]

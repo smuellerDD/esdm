@@ -1,7 +1,8 @@
 name: Documentation
 
-# Builds the design document, the slide deck and the poster from their Typst
-# sources in doc/typst (nix build .#esdm-doc) and checks the identifiers they
+# Builds the design document, the formal verification report, the manual,
+# the slide deck and the poster from their Typst sources in doc/typst
+# (nix build .#esdm-doc) and checks the identifiers they
 # name. Nothing is uploaded.
 
 on:
@@ -33,7 +34,7 @@ defaults:
 
 jobs:
   doc:
-    name: design document and slide deck
+    name: documents and slide deck
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
