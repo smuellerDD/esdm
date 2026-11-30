@@ -442,6 +442,37 @@ static void test_ioctl_addentropy_rejected(void)
 }
 
 /*
+ * RNDADDENTROPY without data succeeds, as with the kernel, for a caller that
+ * may issue it. The daemon answers it itself: no privilege is raised, as
+ * nothing is sent or credited - not even a count the caller claims.
+ */
+static void test_ioctl_addentropy_empty(void)
+{
+	struct rand_pool_info rpi;
+
+	memset(&rpi, 0, sizeof(rpi));
+	rpi.entropy_count = 8;
+
+	caller_is_root(true);
+	ioctl_call(RNDADDENTROPY, &rpi, sizeof(rpi), 0, -1);
+	CHECK_EQ(reply.kind, REPLY_IOCTL);
+	CHECK_EQ(raise_calls, 0);
+
+	/* A negative count is refused first, as there */
+	rpi.entropy_count = -1;
+	ioctl_call(RNDADDENTROPY, &rpi, sizeof(rpi), 0, -1);
+	CHECK_EQ(reply.kind, REPLY_ERR);
+	CHECK_EQ(reply.err, EINVAL);
+
+	caller_is_root(false);
+	rpi.entropy_count = 0;
+	ioctl_call(RNDADDENTROPY, &rpi, sizeof(rpi), 0, -1);
+	CHECK_EQ(reply.kind, REPLY_ERR);
+	CHECK_EQ(reply.err, EPERM);
+	CHECK_EQ(raise_calls, 0);
+}
+
+/*
  * The commands that change the ESDM's state are for root. This is the check
  * that stands between any user of /dev/random and the entropy accounting, so
  * each command is asked for as an ordinary user and has to be refused.
@@ -1435,6 +1466,7 @@ int main(int argc, char *argv[])
 	test_ioctl_compat();
 	test_ioctl_retries();
 	test_ioctl_addentropy_rejected();
+	test_ioctl_addentropy_empty();
 	test_ioctl_privileged_refused();
 	test_ioctl_status_and_unknown();
 	test_read_fallback();

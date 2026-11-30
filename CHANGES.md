@@ -299,10 +299,11 @@ updated together:
     poll without notification handle keeps the registration of a waiting
     poller, and a suspend notification reaches a poll in flight
   - fix: RNDADDTOENTCNT refuses a negative count with EINVAL; it and
-    RNDADDENTROPY report the error when the request reached neither the ESDM
-    nor the device of the kernel, and do not credit the kernel after a
-    request whose outcome in the ESDM is unknown
-  - fix: the content of /proc is generated per open; uuid was always empty
+    RNDADDENTROPY do not credit the kernel after a request whose outcome in
+    the ESDM is unknown
+  - fix: RNDADDENTROPY without data succeeds as with the kernel instead of
+    failing with EFAULT; it credits nothing
+  - fix: the content of /proc is generated per open
 
 * getrandom library: GRND_NONBLOCK returns EAGAIN before the full seeding,
 refused flags set errno, PID 1 and processes that embed libesdm use the
