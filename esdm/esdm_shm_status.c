@@ -37,6 +37,7 @@
 #include "esdm_rpc_service.h"
 #include "esdm_shm_status.h"
 #include "helper.h"
+#include "linux_support.h"
 #include "esdm_logger.h"
 #include "mutex_w.h"
 #include "ret_checkers.h"
@@ -323,18 +324,24 @@ static int esdm_shm_status_create_sem(const char *semname,
 {
 	bool existed = false;
 	sem_t *tmp;
-	int errsv;
+	int ret;
 
-	tmp = sem_open(semname, O_CREAT | O_EXCL, 0644, 0);
-	if (tmp == SEM_FAILED) {
-		if (errno == EEXIST) {
-			tmp = sem_open(semname, O_CREAT, 0644, 0);
-			if (tmp == SEM_FAILED)
-				goto err;
-			existed = true;
-		} else {
-			goto err;
-		}
+	/*
+	 * The name is well known, so any other local user could have created
+	 * the semaphore before, with a mode that lets it post and take the
+	 * notifications. As for the segment - esdm_shm_status_create_shm() -
+	 * the one of a previous instance or of a consumer that started first,
+	 * owned by root or by the user of this process, is kept and one of
+	 * another user or with a wider mode is removed and created anew. That
+	 * takes the privileges this path has before the server drops them.
+	 */
+	ret = linux_sem_create(semname, true, &tmp, &existed);
+	if (ret) {
+		esdm_logger(
+			LOGGER_ERR, LOGGER_C_ANY,
+			"ESDM change indicator semaphore %s creation failed: %s\n",
+			semname, strerror(-ret));
+		return ret;
 	}
 
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_ANY,
@@ -347,13 +354,6 @@ static int esdm_shm_status_create_sem(const char *semname,
 		_esdm_shm_status_up(s);
 
 	return 0;
-
-err:
-	errsv = errno;
-	esdm_logger(LOGGER_ERR, LOGGER_C_ANY,
-		    "ESDM change indicator semaphore creation failed: %s\n",
-		    strerror(errsv));
-	return -errsv;
 }
 
 static void esdm_shm_status_delete_shm(void)

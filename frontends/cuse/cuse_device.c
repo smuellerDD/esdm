@@ -240,34 +240,29 @@ static void esdm_cuse_shm_status_close_sem(void)
 
 static int esdm_cuse_shm_status_create_sem(void)
 {
-	int errsv;
+	int ret;
 
 	if (!esdm_sem_name)
 		return -EFAULT;
 
-	esdm_cuse_semid = sem_open(esdm_sem_name, O_CREAT | O_EXCL, 0644, 0);
-	if (esdm_cuse_semid == SEM_FAILED) {
-		if (errno == EEXIST) {
-			esdm_cuse_semid =
-				sem_open(esdm_sem_name, O_CREAT, 0644, 0);
-			if (esdm_cuse_semid == SEM_FAILED)
-				goto err;
-		} else {
-			goto err;
-		}
+	/*
+	 * A semaphore of another user than root and the one of this process,
+	 * or with a mode wider than 0644, is one that user can post and take
+	 * the notifications of: it is not used. Only the server removes it.
+	 */
+	ret = linux_sem_create(esdm_sem_name, false, &esdm_cuse_semid, NULL);
+	if (ret) {
+		esdm_logger(
+			LOGGER_ERR, LOGGER_C_ANY,
+			"ESDM change indicator semaphore creation failed: %s\n",
+			strerror(-ret));
+		return ret;
 	}
 
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_CUSE,
 		    "ESDM change indicator semaphore initialized\n");
 
 	return 0;
-
-err:
-	errsv = errno;
-	esdm_logger(LOGGER_ERR, LOGGER_C_ANY,
-		    "ESDM change indicator semaphore creation failed: %s\n",
-		    strerror(errsv));
-	return -errsv;
 }
 
 /******************************************************************************

@@ -28,6 +28,7 @@
 #include "esdm_aux_client.h"
 #include "esdm_logger.h"
 #include "esdm_rpc_service.h"
+#include "linux_support.h"
 #include "ret_checkers.h"
 #include "visibility.h"
 
@@ -215,32 +216,27 @@ static void esdm_cuse_shm_status_close_sem(void)
 
 static int esdm_cuse_shm_status_create_sem(void)
 {
-	int errsv;
+	int ret;
 
-	esdm_semid_need_entropy_level = sem_open(ESDM_SEM_NEED_ENTROPY_LEVEL,
-						 O_CREAT | O_EXCL, 0644, 0);
-	if (esdm_semid_need_entropy_level == SEM_FAILED) {
-		if (errno == EEXIST) {
-			esdm_semid_need_entropy_level = sem_open(
-				ESDM_SEM_NEED_ENTROPY_LEVEL, O_CREAT, 0644, 0);
-			if (esdm_semid_need_entropy_level == SEM_FAILED)
-				goto err;
-		} else {
-			goto err;
-		}
+	/*
+	 * A semaphore of another user than root and the one of this process,
+	 * or with a mode wider than 0644, is one that user can post and take
+	 * the notifications of: it is not used. Only the server removes it.
+	 */
+	ret = linux_sem_create(ESDM_SEM_NEED_ENTROPY_LEVEL, false,
+			       &esdm_semid_need_entropy_level, NULL);
+	if (ret) {
+		esdm_logger(
+			LOGGER_ERR, LOGGER_C_ANY,
+			"ESDM change indicator semaphore creation failed: %s\n",
+			strerror(-ret));
+		return ret;
 	}
 
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_ANY,
 		    "ESDM change indicator semaphore initialized\n");
 
 	return 0;
-
-err:
-	errsv = errno;
-	esdm_logger(LOGGER_ERR, LOGGER_C_ANY,
-		    "ESDM change indicator semaphore creation failed: %s\n",
-		    strerror(errsv));
-	return -errsv;
 }
 
 DSO_PUBLIC
