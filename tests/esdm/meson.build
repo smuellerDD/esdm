@@ -341,6 +341,21 @@ if get_option('esdm-server').enabled()
 		timeout: 120,
 		suite: 'core')
 
+	# Skips unless the build has the test mode, which fails the seed
+	# operation of a DRNG.
+	esdm_seed_fail_test = executable(
+		'esdm_seed_fail_test',
+		[ esdm_ipc_ns, 'esdm_seed_fail_test.c' ],
+		include_directories: include_dirs_server,
+		link_with: esdm_static_lib,
+		dependencies: dependencies_server,
+	)
+
+	test('ESDM seeding with a seed operation that fails',
+		esdm_seed_fail_test,
+		timeout: 120,
+		suite: 'core')
+
 	# The prediction resistance DRNG. The entropy of every reseed is read
 	# from the test mode, which also fails the CPU RNG and the seed
 	# operation of a DRNG and replaces the device of the hwrng entropy
