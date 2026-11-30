@@ -51,6 +51,10 @@ bool esdm_test_jent_sync_read_fails(void);
 void esdm_test_cpu_fail_reads(unsigned int reads);
 bool esdm_test_cpu_read_fails(void);
 
+/* Fail the next @ops seed operations of the DRNGs */
+void esdm_test_drng_fail_seeds(unsigned int ops);
+bool esdm_test_drng_seed_fails(void);
+
 int esdm_test_shm_status_init(void);
 void esdm_test_shm_status_fini(void);
 void esdm_test_shm_status_reset(void);
@@ -69,6 +73,11 @@ static inline bool esdm_test_jent_sync_read_fails(void)
 }
 
 static inline bool esdm_test_cpu_read_fails(void)
+{
+	return false;
+}
+
+static inline bool esdm_test_drng_seed_fails(void)
 {
 	return false;
 }

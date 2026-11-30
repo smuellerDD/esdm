@@ -86,6 +86,9 @@ CONSTANTS
                   \* the DRNG was found at the call
     CountPasses,  \* a ghost counts the collections an emergency reseeding
                   \* adds up; off, the count stays 0
+    PRFullReseed, \* no PR chunk from a seeding that injected less than
+                  \* the security strength; before the fix, a chunk of
+                  \* what it injected less the oversampling
     Liveness    \* the environment eventually turns good
 
 PR == NN
@@ -548,6 +551,8 @@ dg1: while (glen > 0) {
                              0, 0);
              };
 dgP:         with (t = IF PRWaitInit /\ ~initiated[PR] THEN 0
+                       \* a reseed below the security strength: no chunk
+                       ELSE IF PRFullReseed /\ injRet[self] < SS THEN 0
                        ELSE Min(Min(glen, injRet[self] - Osr), SS)) {
                  if (t <= 0) {
                      stop := TRUE;
@@ -555,6 +560,8 @@ dgP:         with (t = IF PRWaitInit /\ ~initiated[PR] THEN 0
                      viol := viol
                          \cup (IF t > freshOut[PR] - Osr
                                THEN {"PROutput"} ELSE {})
+                         \cup (IF freshOut[PR] < SS
+                               THEN {"PRReseed"} ELSE {})
                          \cup (IF ~initiated[PR] THEN {"PRInitiated"} ELSE {});
                      freshOut[PR] := 0;
                      freshES[PR] := ZeroV;
@@ -1907,6 +1914,8 @@ dg1(self) == /\ pc[self] = "dg1"
 
 dgP(self) == /\ pc[self] = "dgP"
              /\ LET t == IF PRWaitInit /\ ~initiated[PR] THEN 0
+                         
+                         ELSE IF PRFullReseed /\ injRet[self] < SS THEN 0
                          ELSE Min(Min(glen[self], injRet[self] - Osr), SS) IN
                   /\ IF t <= 0
                         THEN /\ stop' = [stop EXCEPT ![self] = TRUE]
@@ -1915,6 +1924,8 @@ dgP(self) == /\ pc[self] = "dgP"
                         ELSE /\ viol' =     viol
                                         \cup (IF t > freshOut[PR] - Osr
                                               THEN {"PROutput"} ELSE {})
+                                        \cup (IF freshOut[PR] < SS
+                                              THEN {"PRReseed"} ELSE {})
                                         \cup (IF ~initiated[PR] THEN {"PRInitiated"} ELSE {})
                              /\ freshOut' = [freshOut EXCEPT ![PR] = 0]
                              /\ freshES' = [freshES EXCEPT ![PR] = ZeroV]
@@ -3014,6 +3025,11 @@ CreditSinceOutput == "CreditSinceOutput" \notin viol
 \* A PR chunk is no larger than the entropy injected for it less the
 \* oversampling.
 PROutput == "PROutput" \notin viol
+
+\* A PR chunk follows only a reseed that injected the security strength at
+\* least (SP800-90A 8.6.3, SP800-90C 5.3 requirement 8 and 6.3 requirement
+\* 6): one that collected less ends the request.
+PRReseed == "PRReseed" \notin viol
 
 \* Every chunk of the initial or a node DRNG comes from a seed that met the
 \* seeding rule with entropy injected after the DRNG's previous output: an
