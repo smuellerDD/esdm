@@ -20,6 +20,8 @@
 #ifndef LINUX_SUPPORT_H
 #define LINUX_SUPPORT_H
 
+#include <semaphore.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <sys/types.h>
 
@@ -115,6 +117,40 @@ void linux_pidns_arm_parent_death(void);
  */
 int linux_pidns_watch_supervisor(void);
 int linux_personalization_string(char **ptr, size_t *length);
+
+/**
+ * @brief Create a POSIX named semaphore of value 0 and mode 0644, or open the
+ *	  one of that name if it can be trusted.
+ *
+ * Every local user can create a file in the directory of the named semaphores
+ * and, with a wide mode, keep the right to post and to take what others post
+ * there. A semaphore that exists is therefore used only if its file
+ * /dev/shm/sem.<name> (sem_overview(7)) - /dev/shm/<name> where the C library
+ * adds no prefix and the former does not exist - is a regular file that root
+ * or the effective user of the caller owns and whose mode grants nothing
+ * beyond 0644.
+ * The file is examined without following a link, before and after sem_open(3),
+ * and has to be the same one both times, as a sem_t tells nothing about its
+ * file. What remains: an owner that the check accepts unlinks the semaphore
+ * between the first look and sem_open(3), another user creates one in its
+ * place and removes it again, and a third file of an accepted owner gets the
+ * file serial number of the first before the second look. The sticky bit of
+ * the directory, as tmpfs sets it, is assumed: without it any user could
+ * replace the file of another.
+ *
+ * @param [in] name Name of the semaphore as given to sem_open(3).
+ * @param [in] replace Remove a semaphore that cannot be trusted and create it
+ *	       anew - the right of the user that owns it and, in a directory
+ *	       with the sticky bit, of root. Without: fail.
+ * @param [out] sem The semaphore; SEM_FAILED on error.
+ * @param [out] existed Whether the semaphore was opened as found (may be
+ *	       NULL).
+ *
+ * @return 0 on success, -EPERM for a semaphore that cannot be trusted and is
+ *	   not or cannot be replaced, < 0 on other errors.
+ */
+int linux_sem_create(const char *name, bool replace, sem_t **sem,
+		     bool *existed);
 
 #ifdef __cplusplus
 }

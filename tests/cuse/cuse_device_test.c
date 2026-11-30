@@ -1141,6 +1141,24 @@ static void test_shm_status(void)
 	CHECK_EQ(esdm_cuse_semid, SEM_FAILED);
 	esdm_cuse_shm_status_close_sem();
 
+	/*
+	 * One that is there with a mode wider than 0644 can be posted and
+	 * taken by every user: the daemon does not wait on it, and leaves its
+	 * removal to the server.
+	 */
+	{
+		mode_t old = umask(0);
+		sem_t *sem = sem_open(esdm_sem_name, O_CREAT | O_EXCL, 0666, 0);
+
+		umask(old);
+		CHECK(sem != SEM_FAILED, "cannot create the semaphore");
+		if (sem != SEM_FAILED)
+			sem_close(sem);
+		CHECK_EQ(esdm_cuse_shm_status_create_sem(), -EPERM);
+		CHECK_EQ(esdm_cuse_semid, SEM_FAILED);
+		CHECK_EQ(sem_unlink(esdm_sem_name), 0);
+	}
+
 	esdm_cuse_shm_status_close_shm();
 }
 

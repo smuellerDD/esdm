@@ -30,15 +30,19 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <semaphore.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "common_test.h"
 #include "esdm_aux_client.h"
+#include "esdm_rpc_service.h"
 
 static double elapsed_since(const struct timespec *start)
 {
@@ -145,12 +149,41 @@ static void test_wait_honours_timeout(void)
 	esdm_aux_fini_wait_for_need_entropy();
 }
 
+/*
+ * The semaphore has a well-known name. One that exists with a mode wider than
+ * 0644 lets every user post it and take its posts, whoever created it: the
+ * library does not wait on it, and leaves its removal to the server.
+ */
+static void test_untrusted_sem(void)
+{
+	mode_t old = umask(0);
+	sem_t *sem;
+
+	sem_unlink(ESDM_SEM_NEED_ENTROPY_LEVEL);
+	sem = sem_open(ESDM_SEM_NEED_ENTROPY_LEVEL, O_CREAT | O_EXCL, 0666, 0);
+	umask(old);
+	if (sem == SEM_FAILED) {
+		CHECK(0, "cannot create the semaphore: %s", strerror(errno));
+		return;
+	}
+	sem_close(sem);
+
+	CHECK_EQ(esdm_aux_init_wait_for_need_entropy(), -EPERM);
+	esdm_aux_fini_wait_for_need_entropy();
+
+	/* It is still there, and one with the mode 0644 in its place is used */
+	CHECK_EQ(sem_unlink(ESDM_SEM_NEED_ENTROPY_LEVEL), 0);
+	CHECK_EQ(esdm_aux_init_wait_for_need_entropy(), 0);
+	esdm_aux_fini_wait_for_need_entropy();
+}
+
 int main(int argc, char *argv[])
 {
 	(void)argc;
 	(void)argv;
 
 	test_wait_without_init();
+	test_untrusted_sem();
 	test_init_fini();
 	test_wait_honours_timeout();
 
