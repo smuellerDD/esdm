@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "common_test.h"
@@ -185,6 +186,78 @@ static void test_stuck_init(const char *serve)
 	unlink(test_socket);
 }
 
+/*
+ * A client of the user @uid: 0 if it is served, 1 if the provider closed its
+ * connection, 2 if it could not connect, 3 if the user cannot be taken on.
+ */
+static int test_client_as(uid_t uid)
+{
+	struct es_ext_test_client c;
+	int status;
+	pid_t pid;
+
+	fflush(NULL);
+	pid = fork();
+	if (pid < 0)
+		return 2;
+	if (!pid) {
+		if (setgid(uid) || setuid(uid) || geteuid() != uid)
+			_exit(3);
+		if (es_ext_test_client_open(&c, test_socket))
+			_exit(2);
+		_exit(es_ext_test_client_ask(&c, GET, 16) ? 1 : 0);
+	}
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		return 2;
+
+	return WEXITSTATUS(status);
+}
+
+/*
+ * The same as root, which can be the users in question: the socket has the
+ * mode 0666, so every user connects, and the provider serves root and nobody
+ * and closes the connection of any other user at once.
+ */
+static void test_default_clients_root(const char *serve, uid_t nobody)
+{
+	char *const argv[] = { (char *)serve, "--socket", test_socket, NULL };
+	/* Neither root nor nobody; mapped by a user namespace of 65536 IDs */
+	uid_t other = nobody > 1 ? nobody - 1 : nobody + 1;
+	struct stat sb;
+	pid_t pid;
+	int ret;
+
+	/* The directory of the socket, for the other users to pass */
+	CHECK(!chmod(test_dir, 0755), "cannot open the directory to others");
+
+	pid = es_ext_test_spawn(argv, NULL);
+	CHECK(pid > 0 && es_ext_test_wait_socket(test_socket),
+	      "the provider did not come up");
+	CHECK(!lstat(test_socket, &sb) && (sb.st_mode & 0777) == 0666,
+	      "the socket is not of the default mode 0666");
+
+	CHECK_EQ(test_client_as(0), 0);
+
+	ret = test_client_as(nobody);
+	if (ret == 3)
+		printf("cannot become UID %u - skipping its client check\n",
+		       (unsigned int)nobody);
+	else
+		CHECK(ret == 0, "a client of nobody is not served: %d", ret);
+
+	ret = test_client_as(other);
+	if (ret == 3)
+		printf("cannot become UID %u - skipping its client check\n",
+		       (unsigned int)other);
+	else
+		CHECK(ret == 1,
+		      "a client of UID %u, neither root nor nobody: %d instead of a closed connection",
+		      (unsigned int)other, ret);
+
+	es_ext_test_terminate(pid);
+	CHECK(!chmod(test_dir, 0700), "cannot close the directory again");
+}
+
 /* Without --client_uid, root and nobody - the ESDM - and nobody else */
 static void test_default_clients(const char *serve)
 {
@@ -193,8 +266,13 @@ static void test_default_clients(const char *serve)
 	struct es_ext_test_client c;
 	pid_t pid;
 
+	if (!getuid() && pw && pw->pw_uid) {
+		test_default_clients_root(serve, pw->pw_uid);
+		return;
+	}
+
 	if (!getuid() || (pw && pw->pw_uid == getuid())) {
-		printf("root or nobody - skipping the client check\n");
+		printf("root without nobody, or nobody - skipping the client check\n");
 		return;
 	}
 
