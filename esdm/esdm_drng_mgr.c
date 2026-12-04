@@ -111,6 +111,9 @@ DEFINE_MUTEX_W_UNLOCKED(esdm_crypto_cb_update);
 
 const struct esdm_xof_cb *esdm_default_xof_cb = ESDM_DEFAULT_XOF_CB;
 
+/* The hash of the ESDM: the input hash of the auxiliary pool */
+const struct esdm_hash_cb *esdm_default_hash_cb = ESDM_DEFAULT_HASH_CB;
+
 /*
  * Default DRNG callback that provides the crypto primitive.
  */

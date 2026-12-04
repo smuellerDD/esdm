@@ -149,7 +149,7 @@ static int test_round(const char *path, int fd)
 
 	memset(blocking, TEST_FILL, sizeof(blocking));
 	memset(nonblocking, TEST_FILL, sizeof(nonblocking));
-	esdm_pool_set_entropy(esdm_get_digestsize());
+	test_pr_pool_set(esdm_get_digestsize());
 	atomic_store(&seed_entropy_ptr, -1);
 
 	if (pthread_create(&holder.thread, NULL, test_holder_thread, &holder)) {
@@ -203,10 +203,10 @@ static int test_round(const char *path, int fd)
 
 	/* The same calls are served once no request is in flight */
 	ret |= test_fifo_fill(fd);
-	esdm_pool_set_entropy(esdm_get_digestsize());
+	test_pr_pool_set(esdm_get_digestsize());
 	rc_blocking = esdm_get_random_bytes_pr(blocking, sizeof(blocking));
 	ret |= test_fifo_fill(fd);
-	esdm_pool_set_entropy(esdm_get_digestsize());
+	test_pr_pool_set(esdm_get_digestsize());
 	rc_nonblocking = esdm_get_random_bytes_pr_noblock(nonblocking,
 							  sizeof(nonblocking));
 	printf("after the PR request: esdm_get_random_bytes_pr %zd, esdm_get_random_bytes_pr_noblock %zd\n",

@@ -71,7 +71,7 @@ extern "C" {
  * The caller serializes the calls on one XDRBG.
  */
 
-/* Size of the state V, which is the most entropy a pool holds */
+/* Size of the state V, which is the most entropy an XDRBG holds */
 #define ESDM_XDRBG_V_SIZE 64
 
 /*

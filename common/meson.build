@@ -307,7 +307,8 @@ conf_data.set('ESDM_RPC_IDLE_TIMEOUT_USEC', get_option('esdm-server-rpc-idle-tim
 
 conf_data.set('ESDM_HAS_AUX_CLIENT', get_option('esdm-aux-client').enabled())
 
-conf_data.set('ESDM_NUM_AUX_POOLS', get_option('num-aux-pools'))
+conf_data.set('ESDM_NUM_AUX_BLOCKS', get_option('num-aux-blocks'))
+conf_data.set('ESDM_AUX_BLOCK_MAX_AGE', get_option('aux-block-max-age'))
 conf_data.set('ESDM_AUX_INPUT_HAS_FULL_ENTROPY', get_option('aux-has-full-entropy').enabled())
 
 conf_data.set('ESDM_MEMORY_DEBUG', get_option('memory-debug').enabled())

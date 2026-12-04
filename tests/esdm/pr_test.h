@@ -48,9 +48,23 @@
  * it. Then every source is declared to deliver no entropy. Without
  * esdm_init_monitor() no reseed worker and no ES monitor runs, and the only
  * DRNG is fully seeded, so nothing but a PR request collects from then on:
- * the auxiliary pool holds what the test set with esdm_pool_set_entropy()
- * until the PR request draws it.
+ * the auxiliary pool holds what the test set with test_pr_pool_set() until
+ * the PR request draws it.
  */
+
+/*
+ * Set the entropy of the auxiliary pool to @credit bits. The level is given
+ * to data the pool holds without credit, and an extraction takes these data
+ * along: so data without entropy are inserted first.
+ */
+static inline void test_pr_pool_set(uint32_t credit)
+{
+	static const uint8_t data[] = "data without entropy";
+
+	if (esdm_pool_insert_aux(data, sizeof(data), 0))
+		printf("no data inserted into the auxiliary pool\n");
+	esdm_pool_set_entropy(credit);
+}
 
 /* Seconds the entropy sources of the machine are given for the seeding */
 #define TEST_PR_SEED_WAIT_SECONDS 30
@@ -128,9 +142,9 @@ static inline int test_pr_setup(void)
  *
  * The auxiliary pool is the only source of entropy: credited with n bits, it
  * delivers them to the next collection, less its own oversampling, and never
- * more than the collection asked for. It generates its output in blocks of at
- * most the security strength of its XDRBG, 256 bits, and takes its
- * oversampling off each of them: a collection of 320 bits is two blocks. The
+ * more than the collection asked for. Its oversampling is taken once, by its
+ * input hash; its XDRBG then generates the output in chunks of at most its
+ * security strength of 256 bits: a collection of 320 bits is two chunks. The
  * entropy of every collection is recorded by the test mode in seed_entropy[].
  */
 
@@ -178,7 +192,7 @@ static inline int test_pr_mode_check(void)
 	       TEST_PR_SEED_BITS + test_pr_osr, test_pr_osr);
 
 	/* The pool takes its own oversampling off what it holds, or does not */
-	esdm_pool_set_entropy(TEST_PR_SEED_BITS);
+	test_pr_pool_set(TEST_PR_SEED_BITS);
 	aux = esdm_get_aux_ent();
 	test_pr_aux_osr = TEST_PR_SEED_BITS - aux;
 	if (aux > TEST_PR_SEED_BITS ||
@@ -192,26 +206,19 @@ static inline int test_pr_mode_check(void)
 }
 
 /*
- * Credit with which the auxiliary pool reports @avail bits, which is the
- * credit a collection of @avail bits takes from it: the bits and the
- * oversampling of the pool for each block of at most 256 bits, or for the
- * one that delivers nothing.
+ * Credit with which the auxiliary pool reports @avail bits: the bits and the
+ * oversampling of the pool, which its input hash takes once from what it is
+ * credited with. A collection of @avail bits takes @avail bits from the pool.
  */
 static inline uint32_t test_pr_credit(uint32_t avail)
 {
-	uint32_t blocks = (avail + TEST_PR_SEED_BITS - 1) / TEST_PR_SEED_BITS;
-
-	return avail + (blocks ? blocks : 1) * test_pr_aux_osr;
+	return avail + test_pr_aux_osr;
 }
 
 /* What the auxiliary pool reports with @credit bits: the reverse */
 static inline uint32_t test_pr_avail(uint32_t credit)
 {
-	uint32_t block = TEST_PR_SEED_BITS + test_pr_aux_osr;
-	uint32_t rest = credit % block;
-
-	return credit / block * TEST_PR_SEED_BITS + rest -
-	       min_uint32(rest, test_pr_aux_osr);
+	return credit - min_uint32(credit, test_pr_aux_osr);
 }
 
 /*
@@ -247,7 +254,7 @@ static inline int test_pr_request_run(const char *name, uint32_t credit,
 
 	memset(buf, TEST_PR_FILL, sizeof(buf));
 	memset(fill, TEST_PR_FILL, sizeof(fill));
-	esdm_pool_set_entropy(credit);
+	test_pr_pool_set(credit);
 	atomic_store(&seed_entropy_ptr, -1);
 
 	req->rc = nonblock ? esdm_get_random_bytes_pr_noblock(buf, len) :

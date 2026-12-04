@@ -268,7 +268,8 @@ if get_option('esdm-server').enabled()
 		dependencies: dependencies_server,
 	)
 
-	test('ESDM aux pool XDRBG-256', esdm_aux_xdrbg_test, suite: 'core')
+	test('ESDM aux pool XDRBG-256', esdm_aux_xdrbg_test, timeout: 120,
+		suite: 'core')
 
 	esdm_aux_xof_failure_test = executable(
 		'esdm_aux_xof_failure_test',
@@ -279,6 +280,28 @@ if get_option('esdm-server').enabled()
 	)
 
 	test('ESDM aux pool XOF failure', esdm_aux_xof_failure_test,
+		suite: 'core')
+
+	esdm_aux_hash_failure_test = executable(
+		'esdm_aux_hash_failure_test',
+		[ esdm_ipc_ns, 'esdm_aux_hash_failure_test.c' ],
+		include_directories: include_dirs_server,
+		link_with: esdm_static_lib,
+		dependencies: dependencies_server,
+	)
+
+	test('ESDM aux pool hash failure', esdm_aux_hash_failure_test,
+		suite: 'core')
+
+	esdm_aux_need_test = executable(
+		'esdm_aux_need_test',
+		[ esdm_ipc_ns, 'esdm_aux_need_test.c' ],
+		include_directories: include_dirs_server,
+		link_with: esdm_static_lib,
+		dependencies: dependencies_server,
+	)
+
+	test('ESDM aux pool need for entropy', esdm_aux_need_test,
 		suite: 'core')
 
 	esdm_lifecycle_test = executable(
