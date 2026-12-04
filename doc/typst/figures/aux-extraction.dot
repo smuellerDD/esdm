@@ -1,0 +1,43 @@
+// Section "Auxiliary Entropy Pool": the extraction of a request of 384 bits
+// from the auxiliary pool in two chunks (esdm_aux_get_pool in
+// esdm/esdm_es_aux.c), with one full block in the pool.
+digraph auxextract {
+  graph [rankdir=TB, nodesep=0.5, ranksep=0.4, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF", newrank=true];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=13, color="#334155", fillcolor="#DBEAFE",
+        fontcolor="#0F172A", margin="0.14,0.07"];
+  edge [color="#475569", arrowsize=0.6, fontname="Source Sans 3,",
+        fontsize=11, fontcolor="#475569"];
+
+  block [label="Oldest block: 64 bytes, 512 bits with full entropy"];
+
+  subgraph cluster_c1 {
+    label="Chunk 1: 256 bits"; fontname="Source Sans 3,"; fontsize=12;
+    fontcolor="#475569"; color="#CBD5E1"; style="rounded"; margin=12;
+    t1 [label="1. Take 32 bytes,\nwipe them in the block"];
+    i1 [label="2. Insert them\ninto the XDRBG-256"];
+    e1 [label="3. Reseed and\ngenerate 256 bits"];
+    t1 -> i1 -> e1;
+  }
+  subgraph cluster_c2 {
+    label="Chunk 2: 128 bits"; fontname="Source Sans 3,"; fontsize=12;
+    fontcolor="#475569"; color="#CBD5E1"; style="rounded"; margin=12;
+    t2 [label="1. Take 16 bytes,\nwipe them in the block"];
+    i2 [label="2. Insert them\ninto the XDRBG-256"];
+    e2 [label="3. Reseed and\ngenerate 128 bits"];
+    t2 -> i2 -> e2;
+  }
+
+  out [label="Slot of the seed buffer\n384 bits of data, credited with 384 bits",
+       shape=box3d, fillcolor="#FFFFFF", margin="0.18,0.12"];
+  rest [label="Left in the block:\n16 bytes, 128 bits", fillcolor="#F1F5F9"];
+
+  block -> t1 [label="  bytes 1 to 32  "];
+  block -> t2 [label="  bytes 33 to 48  "];
+  e1 -> out [label="  credit 256  "];
+  e2 -> out [label="  credit 128  "];
+  e1 -> t2 [label="  state of the XDRBG-256  \n  after chunk 1  ", style=dotted, constraint=false];
+  block -> rest [label="  bytes 49 to 64  ", style=dotted];
+  {rank=same; t1; t2; rest;}
+}

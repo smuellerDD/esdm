@@ -9,10 +9,519 @@
   url         = {http://www.ietf.org/rfc/rfc7539.txt},
 }
 
-@book{sp80090b,
-  author = {Meltem Sönmez Turan and Elaine Barker and John Kelsey and
-            Kerry A. McKay and Mary L. Baish and Mike Boyle},
-  title  = {{NIST Special Publication 800-90B Recommendation for the
-            Entropy Sources Uses for Random Bit Generation}},
-  year   = {2018},
+@techreport{sp80090a,
+  author      = {Elaine Barker and John Kelsey},
+  title       = {{Recommendation for Random Number Generation Using
+                 Deterministic Random Bit Generators}},
+  type        = {NIST Special Publication 800-90A Rev. 1},
+  institution = {National Institute of Standards and Technology},
+  year        = {2015},
+  month       = jun,
+  doi         = {10.6028/NIST.SP.800-90Ar1},
+}
+
+@techreport{sp80090b,
+  author      = {Meltem Sönmez Turan and Elaine Barker and John Kelsey and
+                 Kerry A. McKay and Mary L. Baish and Mike Boyle},
+  title       = {{Recommendation for the Entropy Sources Used for Random Bit
+                 Generation}},
+  type        = {NIST Special Publication 800-90B},
+  institution = {National Institute of Standards and Technology},
+  year        = {2018},
+  month       = jan,
+  doi         = {10.6028/NIST.SP.800-90B},
+}
+
+@techreport{sp80090c,
+  author      = {Elaine Barker and John Kelsey and Kerry McKay and
+                 Allen Roginsky and Meltem Sönmez Turan},
+  title       = {{Recommendation for Random Bit Generator (RBG)
+                 Constructions}},
+  type        = {NIST Special Publication 800-90C},
+  institution = {National Institute of Standards and Technology},
+  year        = {2025},
+  month       = sep,
+  doi         = {10.6028/NIST.SP.800-90C},
+}
+
+@techreport{ais2031-2011,
+  author      = {Wolfgang Killmann and Werner Schindler},
+  title       = {{A Proposal for: Functionality Classes for Random Number
+                 Generators}},
+  type        = {Version},
+  number      = {2.0},
+  institution = {Bundesamt für Sicherheit in der Informationstechnik (BSI)},
+  year        = {2011},
+  month       = sep,
+  url         = {https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Zertifizierung/Interpretationen/AIS_31_Functionality_classes_for_random_number_generators_e.pdf?__blob=publicationFile},
+}
+
+@techreport{ais2031,
+  author      = {Matthias Peter and Werner Schindler},
+  title       = {{A Proposal for Functionality Classes for Random Number
+                 Generators}},
+  type        = {Version},
+  number      = {3.0},
+  institution = {Bundesamt für Sicherheit in der Informationstechnik (BSI)},
+  year        = {2024},
+  month       = sep,
+  url         = {https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Certification/Interpretations/AIS_31_Functionality_classes_for_random_number_generators_e_2024.html},
+}
+
+@misc{fips1402ig,
+  author      = {{National Institute of Standards and Technology} and
+                 {Canadian Centre for Cyber Security}},
+  title       = {{Implementation Guidance for FIPS PUB 140-2 and the
+                 Cryptographic Module Validation Program}},
+  year        = {2023},
+  month       = oct,
+  url         = {https://csrc.nist.gov/csrc/media/projects/cryptographic-module-validation-program/documents/fips140-2/FIPS1402IG.pdf},
+}
+
+@misc{fips1403ig,
+  author      = {{National Institute of Standards and Technology} and
+                 {Canadian Centre for Cyber Security}},
+  title       = {{Implementation Guidance for FIPS 140-3 and the
+                 Cryptographic Module Validation Program}},
+  year        = {2026},
+  month       = nov,
+  url         = {https://csrc.nist.gov/projects/cryptographic-module-validation-program/fips-140-3-ig-announcements},
+}
+
+@article{xdrbg,
+  author  = {John Kelsey and Stefan Lucks and Stephan Müller},
+  title   = {{XDRBG: A Proposed Deterministic Random Bit Generator Based on
+             Any XOF}},
+  journal = {IACR Transactions on Symmetric Cryptology},
+  volume  = {2024},
+  number  = {1},
+  pages   = {5--34},
+  year    = {2024},
+  month   = mar,
+  doi     = {10.46586/tosc.v2024.i1.5-34},
+}
+
+@techreport{nistir8446,
+  author      = {Elaine Barker and John Kelsey and Kerry McKay and Johannes
+                 Mittmann and Matthias Peter and Werner Schindler and Meltem
+                 Sönmez Turan},
+  title       = {{Bridging the Gap Between Standards on Random Number
+                 Generation: Comparison of SP 800-90 Series and AIS 20/31}},
+  type        = {NIST Internal Report},
+  number      = {8446},
+  institution = {National Institute of Standards and Technology},
+  year        = {2026},
+  month       = jan,
+  doi         = {10.6028/NIST.IR.8446},
+  url         = {https://doi.org/10.6028/NIST.IR.8446},
+}
+
+@article{tla,
+  author  = {Leslie Lamport},
+  title   = {{The Temporal Logic of Actions}},
+  journal = {ACM Transactions on Programming Languages and Systems},
+  volume  = {16},
+  number  = {3},
+  pages   = {872--923},
+  year    = {1994},
+  month   = may,
+  doi     = {10.1145/177492.177726},
+}
+
+@book{specifying-systems,
+  author    = {Leslie Lamport},
+  title     = {{Specifying Systems: The TLA+ Language and Tools for Hardware
+               and Software Engineers}},
+  publisher = {Addison-Wesley},
+  year      = {2002},
+  isbn      = {0-321-14306-X},
+}
+
+@inproceedings{pluscal,
+  author    = {Leslie Lamport},
+  title     = {{The PlusCal Algorithm Language}},
+  booktitle = {Theoretical Aspects of Computing -- ICTAC 2009},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {5684},
+  pages     = {36--60},
+  publisher = {Springer},
+  year      = {2009},
+  doi       = {10.1007/978-3-642-03466-4_2},
+}
+
+@inproceedings{tlc,
+  author    = {Yuan Yu and Panagiotis Manolios and Leslie Lamport},
+  title     = {{Model Checking TLA+ Specifications}},
+  booktitle = {Correct Hardware Design and Verification Methods -- CHARME
+               1999},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {1703},
+  pages     = {54--66},
+  publisher = {Springer},
+  year      = {1999},
+  doi       = {10.1007/3-540-48153-2_6},
+}
+
+@misc{tlatools,
+  title = {{TLA+ Tools: the SANY Parser, the PlusCal Translator and the TLC
+           Model Checker}},
+  note  = {Version 1.8.0},
+  url   = {https://github.com/tlaplus/tlaplus},
+}
+
+@misc{jent,
+  author = {Stephan M{\"u}ller},
+  title  = {{CPU Time Jitter Based Non-Physical True Random Number
+            Generator}},
+  note   = {Documentation and entropy assessment of the Jitter RNG library},
+  url    = {https://www.chronox.de/jent/},
+}
+
+@misc{libkcapi,
+  author = {Stephan M{\"u}ller},
+  title  = {{libkcapi -- Linux Kernel Crypto API User Space Interface
+            Library}},
+  url    = {https://github.com/smuellerDD/libkcapi},
+}
+
+@misc{leancrypto,
+  author = {Stephan M{\"u}ller},
+  title  = {{leancrypto -- Lean Cryptographic Library}},
+  url    = {https://leancrypto.org},
+}
+
+@article{aws-formal-methods,
+  author  = {Chris Newcombe and Tim Rath and Fan Zhang and Bogdan Munteanu and
+             Marc Brooker and Michael Deardeuff},
+  title   = {{How Amazon Web Services Uses Formal Methods}},
+  journal = {Communications of the ACM},
+  volume  = {58},
+  number  = {4},
+  pages   = {66--73},
+  year    = {2015},
+  doi     = {10.1145/2699417},
+}
+
+@techreport{bsi-vm-rng,
+  author      = {Stephan M{\"u}ller and Gerald Krummeck and Helmut Kurth},
+  title       = {{Analysis of Random Number Generation in Virtual
+                 Environments}},
+  type        = {Study},
+  number      = {Version 1.0},
+  institution = {Bundesamt f{\"u}r Sicherheit in der Informationstechnik},
+  year        = {2016},
+  month       = oct,
+  url         = {https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/Studien/ZufallinVMS/Randomness-in-VMs.html},
+}
+
+@misc{qemu-rng-random,
+  title = {{QEMU}: Random Number Generator Backend {rng-random}},
+  note  = {Source file backends/rng-random.c, version 9.2.0},
+  url   = {https://github.com/qemu/qemu/blob/v9.2.0/backends/rng-random.c},
+}
+
+@misc{cloud-hypervisor-device-model,
+  title = {{Cloud Hypervisor}: Device Model},
+  note  = {docs/device_model.md, version 44.0, section virtio-rng},
+  url   = {https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v44.0/docs/device_model.md},
+}
+
+@manual{gcc-manual,
+  title        = {{Using the GNU Compiler Collection (GCC)}},
+  organization = {Free Software Foundation},
+  note         = {Version 14.2.0; sections Instrumentation Options,
+                  Optimize Options and Code Gen Options},
+  url          = {https://gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/},
+}
+
+@misc{gcc-option-history,
+  title = {{Using the GNU Compiler Collection (GCC)}, Option Summary},
+  note  = {Versions 4.8.5, 4.9.4, 10.5.0 and 11.1.0, compared for the first
+           release that documents an option},
+  url   = {https://gcc.gnu.org/onlinedocs/},
+}
+
+@misc{gcc8-changes,
+  title = {{GCC 8 Release Series: Changes, New Features, and Fixes}},
+  url   = {https://gcc.gnu.org/gcc-8/changes.html},
+}
+
+@misc{gcc12-changes,
+  title = {{GCC 12 Release Series: Changes, New Features, and Fixes}},
+  url   = {https://gcc.gnu.org/gcc-12/changes.html},
+}
+
+@misc{glibc-news-234,
+  title = {{The GNU C Library}: {NEWS} for Version 2.34},
+  url   = {https://sourceware.org/git/?p=glibc.git;a=blob_plain;f=NEWS;hb=glibc-2.34},
+}
+
+@misc{clang-cmdline,
+  title = {{Clang Command Line Argument Reference}},
+  url   = {https://clang.llvm.org/docs/ClangCommandLineReference.html},
+}
+
+@misc{linux-man-pages,
+  title = {{Linux man-pages}},
+  note  = {Pages mlockall(2), PR\_SET\_DUMPABLE(2const), core(5),
+           madvise(2), seccomp(2), unshare(2), landlock(7) and
+           explicit\_bzero(3)},
+  url   = {https://man7.org/linux/man-pages/},
+}
+
+@misc{systemd-exec,
+  title = {{systemd.exec(5)}: Execution Environment Configuration},
+  url   = {https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html},
+}
+
+@misc{systemd-coredump,
+  title = {{systemd-coredump(8)} and sysctl.d/50-coredump.conf},
+  note  = {The sysctl file as of systemd version 257},
+  url   = {https://www.freedesktop.org/software/systemd/man/latest/systemd-coredump.html},
+}
+
+@misc{linux-random,
+  title = {{Linux Kernel Source: The Random Number Generator,
+           drivers/char/random.c}},
+  note  = {Linux 5.17; compared with Linux 5.16},
+  url   = {https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/char/random.c?h=v5.17},
+}
+
+@misc{linux-hwrng,
+  title = {{Linux Kernel Source: The Hardware Random Number Generator
+           Framework, drivers/char/hw\_random/core.c and virtio-rng.c}},
+  note  = {Linux 6.12},
+  url   = {https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/char/hw_random?h=v6.12},
+}
+
+@misc{linux-tpm,
+  title = {{Linux Kernel Source: The TPM Subsystem, include/linux/tpm.h and
+           drivers/char/tpm/tpm-chip.c}},
+  note  = {Linux 6.12},
+  url   = {https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/tpm.h?h=v6.12},
+}
+
+@manual{intel-drng,
+  title        = {{Intel Digital Random Number Generator (DRNG) Software
+                  Implementation Guide}},
+  organization = {Intel Corporation},
+  edition      = {Revision 2.1},
+  year         = {2018},
+  month        = oct,
+  url          = {https://www.intel.com/content/www/us/en/developer/articles/guide/intel-digital-random-number-generator-drng-software-implementation-guide.html},
+}
+
+@misc{openssl-src,
+  author = {{The OpenSSL Project}},
+  title  = {{OpenSSL: Manual Pages and Source Code}},
+  note   = {Version 3.6.5. Files used: doc/man5/config.pod,
+            doc/man3/RAND\_add.pod, doc/man3/RAND\_egd.pod,
+            doc/man3/EVP\_RAND.pod, crypto/evp/evp\_rand.c,
+            crypto/rand/rand\_lib.c, Configure, INSTALL.md},
+  url    = {https://github.com/openssl/openssl/tree/openssl-3.6.5},
+}
+
+@misc{openssh-src,
+  author = {{The OpenSSH Project}},
+  title  = {{OpenSSH Portable: Source Code and Manual Pages}},
+  note   = {Version 10.6p2. Files used: sandbox-seccomp-filter.c,
+            sshd-auth.c, sshd-session.c, entropy.c, kexc25519.c,
+            libcrux-mlkem-mldsa.c, crypto\_api.h, sshd\_config.5,
+            openbsd-compat/arc4random.c, openbsd-compat/bsd-getentropy.c},
+  url    = {https://github.com/openssh/openssh-portable/tree/V_10_6_P2},
+}
+
+@misc{openssh-release-10-0,
+  author = {{The OpenSSH Project}},
+  title  = {{OpenSSH 10.0 Release Notes}},
+  year   = {2025},
+  month  = apr,
+  url    = {https://www.openssh.com/txt/release-10.0},
+}
+
+@misc{glibc-news,
+  author = {{Free Software Foundation}},
+  title  = {{The GNU C Library: NEWS, Version 2.36, and stdlib/arc4random.c}},
+  note   = {Read in the source of version 2.42, in the mirror of the
+            repository of sourceware.org},
+  url    = {https://github.com/bminor/glibc/blob/glibc-2.42/NEWS},
+}
+
+@misc{libgcrypt-src,
+  author = {{The GnuPG Project}},
+  title  = {{Libgcrypt: Source Code and Reference Manual}},
+  note   = {Version 1.12.4. Files used: configure.ac, random/rndegd.c,
+            random/random-csprng.c, random/random-drbg.c,
+            random/random-system.c, random/random.c, doc/gcrypt.texi},
+  url    = {https://github.com/gpg/libgcrypt/tree/libgcrypt-1.12.4},
+}
+
+@misc{botan-src,
+  author = {Jack Lloyd and {the Botan authors}},
+  title  = {{Botan: Source Code and Release Notes}},
+  note   = {Version 3.14.1. Files used: news.rst, configure.py,
+            src/lib/rng/esdm\_rng/esdm\_rng.h and esdm\_rng.cpp,
+            src/lib/ffi/ffi\_rng.cpp},
+  url    = {https://github.com/randombit/botan/tree/3.14.1},
+}
+
+@misc{strongswan-src,
+  author = {{The strongSwan Team}},
+  title  = {{strongSwan: Source Code and Documentation}},
+  note   = {Version 6.1.0. Files used:
+            src/libstrongswan/crypto/rngs/rng.h,
+            src/libstrongswan/crypto/crypto\_factory.c, configure.ac, NEWS,
+            the plugins random, openssl, botan and rdrand below
+            src/libstrongswan/plugins, conf/plugins/random.opt and
+            botan.opt; documentation pages plugins/pluginLoad and
+            swanctl/swanctlListAlgs of version 6.1},
+  url    = {https://github.com/strongswan/strongswan/tree/6.1.0},
+}
+
+@misc{pkcs11-base,
+  author = {{OASIS}},
+  title  = {{PKCS \#11 Cryptographic Token Interface Base Specification
+            Version 3.0}},
+  note   = {OASIS Standard},
+  year   = {2020},
+  month  = jun,
+  url    = {https://docs.oasis-open.org/pkcs11/pkcs11-base/v3.0/os/pkcs11-base-v3.0-os.html},
+}
+
+@misc{openpgp-card,
+  author = {Achim Pietig},
+  title  = {{Functional Specification of the OpenPGP Application on ISO
+            Smart Card Operating Systems}},
+  note   = {Version 3.4.1},
+  year   = {2020},
+  month  = mar,
+  url    = {https://gnupg.org/ftp/specs/OpenPGP-smart-card-application-3.4.1.pdf},
+}
+
+@misc{gnupg-scdaemon,
+  author = {{The GnuPG Project}},
+  title  = {{Using the GNU Privacy Guard: Scdaemon Options}},
+  note   = {Online manual, read on 2026-11-29},
+  url    = {https://www.gnupg.org/documentation/manuals/gnupg/Scdaemon-Options.html},
+}
+
+@misc{opensc-tools,
+  author = {{The OpenSC Project}},
+  title  = {{OpenSC: Manual Pages of pkcs11-tool and opensc-tool}},
+  note   = {Version 0.26.1, doc/tools},
+  url    = {https://github.com/OpenSC/OpenSC/tree/0.26.1/doc/tools},
+}
+
+@misc{yubico-ykcs11,
+  author = {{Yubico}},
+  title  = {{YKCS11: the PKCS \#11 Module of yubico-piv-tool}},
+  note   = {Read on 2026-11-29},
+  url    = {https://developers.yubico.com/yubico-piv-tool/YKCS11/},
+}
+
+@misc{kmip-spec,
+  author = {{OASIS}},
+  title  = {{Key Management Interoperability Protocol Specification Version
+            1.2}},
+  note   = {OASIS Standard},
+  year   = {2015},
+  month  = may,
+  url    = {https://docs.oasis-open.org/kmip/spec/v1.2/os/kmip-spec-v1.2-os.html},
+}
+
+@misc{systemd-man,
+  author = {{The systemd Project}},
+  title  = {{systemd Manual Pages: systemd.unit(5), systemd.service(5),
+            systemd.socket(5), systemd.exec(5), systemd-analyze(1)}},
+  note   = {systemd 262, read on 2026-11-29},
+  url    = {https://www.freedesktop.org/software/systemd/man/latest/},
+}
+
+@misc{qemu-options,
+  author = {{The QEMU Project Developers}},
+  title  = {{QEMU: Invocation, the Objects rng-random and rng-egd}},
+  note   = {Version 11.1.0, qemu-options.hx},
+  url    = {https://github.com/qemu/qemu/blob/v11.1.0/qemu-options.hx},
+}
+
+@misc{linux-random-uapi,
+  author = {{The Linux Kernel Developers}},
+  title  = {{Linux: drivers/char/random.c and include/uapi/linux/random.h}},
+  note   = {Version 6.12},
+  url    = {https://github.com/torvalds/linux/blob/v6.12/drivers/char/random.c},
+}
+
+@misc{man-random4,
+  author = {{The Linux man-pages Project}},
+  title  = {{random(4) and getrandom(2)}},
+  note   = {Linux man-pages 6.19},
+  url    = {https://man7.org/linux/man-pages/man4/random.4.html},
+}
+
+@misc{rand-esdm,
+  author = {Markus Theil},
+  title  = {{rand-esdm: Rust Interface to the ESDM}},
+  note   = {Version 0.4.0 on crates.io; tag v0.5.0-pre-20261120 of the
+            repository},
+  url    = {https://github.com/thillux/rand-esdm},
+}
+
+@misc{rust-getrandom,
+  author = {{The Rand Project Developers}},
+  title  = {{getrandom: a Rust Library for Retrieving Random Data from the
+            Operating System}},
+  note   = {Versions 0.2.15 (src/util\_libc.rs) and 0.3.3 (src/backends.rs,
+            src/backends/linux\_android\_with\_fallback.rs)},
+  url    = {https://github.com/rust-random/getrandom},
+}
+
+@misc{cpython-src,
+  author = {{Python Software Foundation}},
+  title  = {{CPython: Source Code and Library Reference}},
+  note   = {Version 3.13.0. Files used: Python/bootstrap\_hash.c,
+            Modules/posixmodule.c, Modules/\_ssl.c, Lib/secrets.py,
+            Lib/random.py; library reference of ctypes},
+  url    = {https://github.com/python/cpython/tree/v3.13.0},
+}
+
+@misc{man-pages-linux,
+  title = {{Linux man-pages}},
+  note  = {Version 6.20; the pages getrandom(2), getentropy(3), random(4),
+           unix(7), ftok(3), sem\_overview(7), sem\_open(3) and
+           capabilities(7)},
+  url   = {https://www.kernel.org/doc/man-pages/},
+}
+
+@misc{linux-uapi-random,
+  title = {{Linux kernel: include/uapi/linux/random.h}},
+  note  = {Linux 6.5; the ioctl numbers of the random devices and the flags
+           of getrandom()},
+  url   = {https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/random.h?h=v6.5},
+}
+
+@misc{linux-fs-ioctl,
+  title = {{Linux kernel: fs/ioctl.c}},
+  note  = {Linux 6.12; the function vfs\_ioctl()},
+  url   = {https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/ioctl.c?h=v6.12},
+}
+
+@misc{egd-protocol,
+  author = {Brian Warner},
+  title  = {{EGD: The Entropy Gathering Daemon}},
+  note   = {Version 0.9; the protocol is described at the end of egd.pl},
+  url    = {https://egd.sourceforge.net/},
+}
+
+@misc{protobuf-c-lib,
+  title = {{protobuf-c: Protocol Buffers implementation in C}},
+  note  = {Version 1.5.2; protobuf-c/protobuf-c.c},
+  url   = {https://github.com/protobuf-c/protobuf-c},
+}
+
+@misc{libfuse-cuse,
+  title = {{libfuse: the reference implementation of the Linux FUSE
+           interface}},
+  note  = {Version 3.11.0; include/cuse\_lowlevel.h, character devices in
+           user space (CUSE)},
+  url   = {https://github.com/libfuse/libfuse},
 }

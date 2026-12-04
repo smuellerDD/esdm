@@ -1,0 +1,44 @@
+// Section "Auxiliary Entropy Pool": the data flow of the auxiliary pool
+// (esdm/esdm_es_aux.c). Data inserted with entropy go through the input
+// hash and the blocks. Data without credit go to the XDRBG-256, which
+// generates the output, and to the input hash, where they wait without
+// credit. No output of the XDRBG-256 re-enters the pool. Retirement and the
+// loss of credit are the dashed red paths.
+digraph auxpool {
+  graph [rankdir=TB, nodesep=0.5, ranksep=0.5, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF"];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=13, color="#334155", fillcolor="#DBEAFE",
+        fontcolor="#0F172A", margin="0.14,0.07"];
+  edge [color="#475569", arrowsize=0.6, fontname="Source Sans 3,",
+        fontsize=11, fontcolor="#475569"];
+
+  wcred [label="Data with entropy\nRNDADDENTROPY, privileged RPC,\nEGD write of user ID 0",
+         fillcolor="#F1F5F9"];
+  wnone [label="Data without entropy\nwrites to /dev/random, RPC, EGD,\nstart-up data of the ESDM",
+         fillcolor="#F1F5F9"];
+
+  hash [label="Input hash\nhash of the ESDM, credit c\nfull at c = 512 + o bits"];
+  blocks [label="Blocks, oldest first\nat most num-aux-blocks blocks\nof 512 bits with full entropy"];
+  xdrbg [label="XDRBG-256\nper chunk of k ≤ 256 bits:\nreseed, generate k bits"];
+  out [label="Slot of the seed buffer\nchunks, credited with the\nentropy of their block bits",
+       shape=box3d, fillcolor="#FFFFFF", margin="0.18,0.12"];
+  gone [label="Wiped\ncredit withdrawn", fillcolor="#FFFFFF", style="rounded,filled,dashed",
+        color="#B91C1C", fontcolor="#B91C1C"];
+
+  {rank=same; wcred; wnone;}
+  {rank=same; hash; gone;}
+
+  wcred -> hash [label="  data, e bits  "];
+  hash -> blocks [label="  digest, when full;  \n  early on an extraction  \n  without blocks  "];
+  blocks -> xdrbg [label="  k bits  \n  as seed  "];
+  xdrbg -> out [label="  chunk  "];
+  wnone -> xdrbg [label="  data  "];
+  wnone -> hash [label="  data,  \n  no credit  "];
+  wcred -> xdrbg [label="  data without room:  \n  no credit  "];
+
+  hash -> gone [label="  maximum age  ", style=dashed, color="#B91C1C",
+                fontcolor="#B91C1C"];
+  blocks -> gone [label="  maximum age  \n  less the fuzz  ", style=dashed,
+                  color="#B91C1C", fontcolor="#B91C1C", constraint=false];
+}

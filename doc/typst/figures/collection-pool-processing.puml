@@ -3,16 +3,29 @@
 ' esdm_es_drbg_pool_extract() / esdm_es_drbg_pool_extract_block() of
 ' kernel/esdm_es/esdm_es_drbg.c, serving the ESDM_IRQ_ENT_BUF and
 ' ESDM_SCHED_ENT_BUF IOCTLs of /dev/esdm_es
+' Liberation Sans is measured by PlantUML; the Makefile sets Source Sans 3
 skinparam defaultFontName "Liberation Sans"
-skinparam defaultFontSize 12
+skinparam defaultTextAlignment center
+<style>
+activityDiagram {
+  activity {
+    Padding 5
+  }
+  note {
+    Padding 4
+  }
+}
+</style>
+skinparam defaultFontColor #0F172A
+skinparam defaultFontSize 16
 skinparam shadowing false
-skinparam ArrowColor #000000
-skinparam ActivityBorderColor #000000
-skinparam ActivityBackgroundColor #FFB66C
+skinparam ArrowColor #475569
+skinparam ActivityBorderColor #334155
+skinparam ActivityBackgroundColor #E9C08F
 skinparam ActivityDiamondBackgroundColor #FFFFFF
-skinparam ActivityDiamondBorderColor #000000
+skinparam ActivityDiamondBorderColor #334155
 skinparam NoteBackgroundColor #FFFFFF
-skinparam NoteBorderColor #000000
+skinparam NoteBorderColor #334155
 
 start
 :ESDM_IRQ_ENT_BUF / ESDM_SCHED_ENT_BUF
@@ -29,16 +42,16 @@ if (Recorded events suffice for\nall ceil(b / 256) blocks?) then (no)
 else (yes)
 endif
 repeat
-  :Collect ceil((256 + o) * r / 256) time stamps
+  :Collect ceil((256 + o) * r / 256) timestamps
   from the per-CPU rings;
   note right
-    |<#FFB66C>| |<#FFB66C>| |<#FFB66C>| |<#FFB66C>      ...      |<#FFB66C>| |<#FFB66C>| |<#FFB66C>| |
+    |<#E9C08F>| |<#E9C08F>| |<#E9C08F>| |<#E9C08F>      ...      |<#E9C08F>| |<#E9C08F>| |<#E9C08F>| |
     CPU 0 ... CPU N rings
-    r: time stamps per 256 bits of entropy
+    r: timestamps per 256 bits of entropy
     o: 65 bits oversampling in FIPS mode
     (129 bits before the DRBG is instantiated)
   end note
-  :DRBG.Seed(time stamps)
+  :DRBG.Seed(timestamps)
   (instantiate, then reseed);
   :Block = DRBG.Generate(up to 256 bits,
   additional input "ESDM_IRQ_DRBG"

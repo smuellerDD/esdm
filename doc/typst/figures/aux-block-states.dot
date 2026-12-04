@@ -1,0 +1,41 @@
+// Section "Auxiliary Entropy Pool": the life of a block of the auxiliary
+// pool (esdm/esdm_es_aux.c), from the message of the input hash to its
+// use or its retirement. The retirement and the loss of credit are the
+// dashed red paths.
+digraph auxblock {
+  graph [rankdir=TB, nodesep=0.55, ranksep=0.5, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF"];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=13, color="#334155", fillcolor="#FFFFFF",
+        fontcolor="#0F172A", margin="0.14,0.06"];
+  edge [color="#475569", arrowsize=0.6, fontname="Source Sans 3,",
+        fontsize=11, fontcolor="#475569"];
+
+  start [shape=point, width=0.12, color="#0F172A", fillcolor="#0F172A"];
+  filling [label="Input hash, filling\nmessage with the credit c\n0 < c < 512 + o"];
+  full [label="Full block\n64 bytes, 512 bits", fillcolor="#DBEAFE"];
+  short [label="Short block\nc − o bits, rounded up\nto full bytes", fillcolor="#DBEAFE"];
+  partly [label="Partly used\nbytes handed out are wiped", fillcolor="#DBEAFE"];
+  used [label="Used up\nblock removed", fillcolor="#F1F5F9"];
+  retired [label="Retired\nwiped, credit withdrawn", style="rounded,filled,dashed",
+           color="#B91C1C", fontcolor="#B91C1C"];
+
+  {rank=same; full; short;}
+  {rank=same; used; retired;}
+
+  start -> filling [label="  first data  \n  with entropy  "];
+  filling -> filling [label="  further data  "];
+  filling -> full [label="  c = 512 + o:  \n  regular closing  "];
+  filling -> short [label="  extraction  \n  without blocks:  \n  early closing  "];
+  full -> partly [label="  chunk takes  \n  a part  "];
+  short -> partly [label="  chunk takes  \n  a part  "];
+  short -> used [label="  chunk takes  \n  all  "];
+  partly -> used [label="  chunk takes  \n  the rest  "];
+  filling -> retired [label="  maximum age  ", style=dashed, color="#B91C1C",
+                      fontcolor="#B91C1C"];
+  full -> retired [label="  maximum age  \n  less the fuzz  ", style=dashed,
+                   color="#B91C1C", fontcolor="#B91C1C"];
+  short -> retired [style=dashed, color="#B91C1C"];
+  partly -> retired [label="  maximum age  \n  less the fuzz  ", style=dashed,
+                     color="#B91C1C", fontcolor="#B91C1C"];
+}
