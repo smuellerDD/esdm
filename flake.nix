@@ -2221,13 +2221,15 @@
                   # nixpkgs still knows the combined 'ais2031' option, which
                   # this tree split into 'ais2031_ntg1' and 'ais2031_drg4';
                   # drop the flag it passes and set the successors below. Nor
-                  # does this tree buffer the Jitter RNG any more.
+                  # does this tree buffer the Jitter RNG any more, and the
+                  # auxiliary pool is one pool of 'num-aux-blocks' blocks.
                   (builtins.filter (
                     x:
                     (!lib.hasInfix "max_threads" x)
                     && (!lib.hasInfix "term-on-signal" x)
                     && (!lib.hasInfix "ais2031" x)
                     && (!lib.hasInfix "es_jent_entropy_blocks" x)
+                    && (!lib.hasInfix "num-aux-pools" x)
                   ) prev.mesonFlags)
                   ++ lib.optionals debugEsdm [
                     "-Db_sanitize=address,undefined"
