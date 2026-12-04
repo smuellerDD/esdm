@@ -33,12 +33,18 @@ It is extensible as follows:
   DRNG, or the `hash_sha3_512` configuration option replacing the SHA2-512
   conditioning hash with SHA3-512.
 
-* The entropy pools - the auxiliary pool, which data written into the ESDM
-  goes to, and the conditioning pool of the eBPF entropy sources - are each
-  an XDRBG-256: the XDRBG over SHAKE256 (Kelsey, Lucks, Mueller, IACR ToSC
-  2024(1)) with a state of 512 bits, provided by the crypto backend. Each
-  insert is part of the seed of its next reseed, and an extraction reseeds
-  and generates, so that the output never reveals the state of the pool.
+* The conditioning pool of the eBPF entropy sources is an XDRBG-256: the
+  XDRBG over SHAKE256 (Kelsey, Lucks, Mueller, IACR ToSC 2024(1)) with a
+  state of 512 bits, provided by the crypto backend. Each insert is part of
+  the seed of its next reseed, and an extraction reseeds and generates, so
+  that the output never reveals the state of the pool.
+
+* The auxiliary pool, which data written into the ESDM goes to, collects the
+  data inserted with entropy in the hash of the ESDM and keeps the digests
+  as blocks of 512 bits with full entropy (build option `num-aux-blocks`),
+  which expire after `aux-block-max-age` seconds. One XDRBG-256 generates
+  its output, reseeded with bits of the blocks, and absorbs all data
+  inserted without entropy.
 
 * Different DRNG Seeding strategies can be defined, by modifying one location
   in the code that governs the initial and reseeding operation of the DRNGs.
@@ -100,7 +106,7 @@ is enabled during compile time:
   distribution or from the
   [libfuse Github website](https://github.com/libfuse/libfuse/).
 
-* Botan >= 3.0: If the Botan backend for cryptographic operations shall be used
+* Botan >= 3.2: If the Botan backend for cryptographic operations shall be used
   and is enabled as a compile time option get Botan either from your distribution
   or from the
   [botan Github website](https://github.com/randombit/botan).
@@ -200,10 +206,9 @@ The deltas are collected in per-CPU buffers and handed to a BPF ring
 buffer once a buffer is full - or, for a CPU that falls quiet with a
 partially filled one, after an idle deadline, so that nothing collected
 lingers unaccounted. The `esdm-server` reads them from there when it wants
-entropy and conditions them into a per-source entropy pool with the
-configured hash; it stops reading once that pool holds all the entropy one
-output block can carry, and an extraction fetches what its block still
-costs. Events collected while nobody reads fill the buffers up and are then
+entropy and conditions them with the XDRBG-256 of the source; it stops
+reading once the pool holds all the entropy one output block can carry, and
+an extraction fetches what its block still costs. Events collected while nobody reads fill the buffers up and are then
 dropped - nothing needs them, and what is already collected is no worse.
 
 Only events the health tests vouch for are collected, so no health state
@@ -356,10 +361,10 @@ The ESDM consists of the following components:
   property `provider=esdm`.
 
   `libesdm-egd-provider.so` is an alternative to `libesdm-rng-provider.so` that
-  obtains its random numbers over the EGD interface instead (see
-  README.usage.md). It needs nothing but that one socket - no RPC client, no
-  shared memory - which makes it usable where the RPC interface cannot be
-  reached. Its algorithms carry the property `provider=esdm-egd`, so it can be
+  obtains its random numbers over the EGD interface instead (see the chapter
+  "Using the ESDM" of the manual). It needs nothing but that one
+  socket - no RPC client, no shared memory - which makes it usable where the
+  RPC interface cannot be reached. Its algorithms carry the property `provider=esdm-egd`, so it can be
   loaded next to the RPC based ones, and the socket it uses is named with the
   `egd_socket` key of its `openssl.cnf` section. Note that the EGD protocol
   cannot express prediction resistance: a request explicitly asking for it is
@@ -403,7 +408,18 @@ to constitute a stable API that should be used to program against.
 
 ## Documentation
 
-See the documentation in the `doc/` directory.
+The documentation is three documents: the design document (design, attacker
+model, entropy assessments, compliant configurations, hardening, interface
+specification, testing), the formal verification report (model checking) and
+the manual (building, operation, tools, integrations, development).
+They, the slide deck and a poster are built from the Typst sources in
+`doc/typst` (`make -C doc/typst` or `nix build .#esdm-doc`): each document
+as PDF in A4 and US Letter, in color and in grayscale for black and white
+printing (`esdm-design-a4.pdf`, `esdm-formal-verification-a4.pdf`,
+`esdm-manual-a4.pdf`, ...). A
+change that alters a compliance claim - an option, the oversampling, a
+reseed limit, an interface - updates the chapter "Compliant Configurations"
+of the design document in the same commit.
 
 # THANKS
 
