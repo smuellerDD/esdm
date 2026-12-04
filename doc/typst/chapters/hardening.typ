@@ -185,7 +185,7 @@ no primary measure in this chapter:]
 
 #par(first-line-indent: 0pt)[Table @tab:validation-threats of section
 @sec:validation states for every threat the verification that is necessary,
-the one that exists and what remains to be tested in use; the
+the one that exists and the tests that remain for the use in practice; the
 verification entries of this chapter
 agree with it.]
 

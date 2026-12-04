@@ -346,10 +346,11 @@ This section states, for every goal, regulatory requirement group, threat
 and design decision of section @sec:traceability, which verification is
 necessary and why, and what exists in the source tree. Complete test
 coverage is not attainable within a reasonable time frame and is not the
-aim. The column "To test in use" names what remains to be tested by whoever
-uses the affected part or combination in practice, on the target system. A
-dash states that nothing remains. The kind of verification follows from the
-kind of property:
+aim. Table @tab:tests-in-use lists what remains to be tested by whoever
+uses the affected part or combination in practice, on the target system; the
+column "In use" of the tables that follow refers to its entries, and a dash
+states that nothing remains. The kind of verification follows from the kind
+of property:
 
 / Known-answer test: a deterministic primitive has one correct output for
   an input, so a comparison with a published answer verifies the
@@ -387,8 +388,43 @@ tests the continuous integration runs.]
 #figure(
 {
   show: small-table.with(hyphenate: true)
-  table(columns: (auto, 1.1fr, 1.7fr, 1.3fr),
-    table.header([Goal], [Necessary verification], [Existing], [To test in use]),
+  table(columns: (auto, 1.6fr, 1fr),
+    table.header([In use], [To test on the target system], [When]),
+    [IU-1], [The suite `cuse` as root (section @sec:test-gaps)], [The
+      devices of the kernel are replaced],
+    [IU-2], [The latency of the requests], [A latency bound is required],
+    [IU-3], [The entropy assessment of the entropy sources credited
+      (section @sec:measurement-limits)], [Always: the measurements of the
+      documentation cover one system],
+    [IU-4], [The restart test (`analyze_restart.sh`)], [As IU-3],
+    [IU-5], [The suite as root, and under a kernel booted with `fips=1`
+      (section @sec:test-gaps)], [A compliance claim of chapter
+      @sec:configurations is made; `fips=1` for a claim in the #ac("FIPS")
+      mode],
+    [IU-6], ["RPC privileged calls of a non-root peer" as root (section
+      @sec:test-gaps)], [Unprivileged users reach the #ac("RPC")
+      interface],
+    [IU-7], [Memory locking and core dump settings of the units as
+      deployed (section @sec:secrets)], [The units of the tree are changed
+      or replaced],
+    [IU-8], [The reaction to a clone or a restore], [Virtual machines are
+      cloned or restored],
+    [IU-9], [Fuzzing beyond the seed inputs (section @sec:fuzzing)], [An
+      interface faces untrusted peers],
+    [IU-10], [The hardening of the binaries and the sandbox of the units
+      as built and deployed (sections @sec:compiler-flags, @sec:isolation
+      and @sec:systemd-sandbox)], [The toolchain, the build flags or the
+      units differ from those of the tree],
+  )
+}
+, caption: [Tests that remain for the use in practice]) <tab:tests-in-use>
+
+#figure(
+{
+  show: small-table.with(hyphenate: true)
+  table(columns: (auto, 1.1fr, 1.9fr, auto),
+    table.header([Goal], [Necessary verification], [Existing],
+      [In use]),
     [G-1], [Functional tests of seeding and reseeding with fault injection;
       model checking of the concurrent reseed], [Suite `core`: "ESDM seed
       entropy - …", "ESDM DRNG manager max w/o reseed - …", "ESDM
@@ -397,28 +433,26 @@ tests the continuous integration runs.]
       models of sections @sec:fv-reseed and @sec:fv-aux], [–],
     [G-2], [Functional tests of every call of the replaced interfaces, also
       with the server absent], [Suites `cuse`, `getrandom` and `proc`;
-      `live_*`; model of section @sec:fv-cuse], [The suite `cuse` as root, when the devices of the kernel are
-      replaced (section @sec:test-gaps)],
+      `live_*`; model of section @sec:fv-cuse], [IU-1],
     [G-3], [Build checks of the reduced configurations], [The continuous
       integration builds every crypto backend and the server with one
       interface only], [–],
     [G-4], [Functional tests of the devices and of several #ac("DRNG")
       instances], [Suites `cuse` and `esdm_cdev`, `cdev_*`; "ESDM DRNG
       manager max w/o reseed - 2 DRNG", "ESDM reseed of node DRNGs without a
-      worker"], [As G-2],
+      worker"], [IU-1],
     [G-5], [Measurement with parallel requests; thread sanitizer and stress
       tests for the locks], [Latency benchmark of section
       @sec:usage-performance; package `esdm-tsan`; "Parallel device stress",
-      "RPC request path under concurrent load"], [The latency on the target system, when a latency bound is required],
+      "RPC request path under concurrent load"], [IU-2],
     [G-6], [Statistical assessment in the environments named; tests of the
       system events], [Measurements in one #ac("KVM") guest (section
       @sec:kvm-measurements); "ESDM system events of the kernel module",
-      `events_*`], [The entropy assessment on the target platform (section
-      @sec:measurement-limits)],
+      `events_*`], [IU-3],
     [G-7], [Use of the raw data interfaces by the assessment tools],
       [`ebpf_raw`; the raw collection of the #ac("eBPF") job of the
       continuous integration; chapters @sec:kernel-es-assessment and
-      @sec:ebpf-assessment], [The restart test (`analyze_restart.sh`) on the target platform],
+      @sec:ebpf-assessment], [IU-4],
     [G-8], [Known-answer tests of every primitive], [Suite `crypto`:
       "SHA256", "SHA512", "SHA3", "HMAC SHA256", "HMAC SHA512", "XDRBG-256",
       "Hash DRBG SHA512"; "ESDM aux pool XDRBG-256", "ES eBPF conditioning
@@ -433,18 +467,18 @@ tests the continuous integration runs.]
       builds with `fips140` in the continuous integration; the checks
       `config_*` of table @tab:config-checks and `config_rejected`; "ESDM
       NTG.1 seeding strategy"; package `esdm-coverage-ais2031`, built by
-      hand], [The suite as root, and under a kernel booted with `fips=1` for a
-      claim in the #ac("FIPS") mode (section @sec:test-gaps)],
+      hand], [IU-5],
   )
 }
-, caption: [Verification of the goals: necessary, existing, to test in use])
+, caption: [Verification of the goals: necessary, existing, in use])
 <tab:validation-goals>
 
 #figure(
 {
   show: small-table.with(hyphenate: true)
-  table(columns: (auto, 1.1fr, 1.7fr, 1.3fr),
-    table.header([Group], [Necessary verification], [Existing], [To test in use]),
+  table(columns: (auto, 1.1fr, 1.9fr, auto),
+    table.header([Group], [Necessary verification], [Existing],
+      [In use]),
     [R-90A], [Known-answer test of the #ac("DRBG")\; functional tests of its
       limits], ["Hash DRBG SHA512"; the self test of the #ac("DRBG") of each
       backend; "ESDM DRNG manager max w/o reseed - …", "ESDM security -
@@ -462,13 +496,13 @@ tests the continuous integration runs.]
       health state the #ac("ESDM") server reads from the kernel module;
       "ES eBPF health test
       sequences", "ES eBPF health cutoffs"; model of section
-      @sec:fv-kernel-es; `live_*` with `fips=1`; `ebpf_raw`], [As G-6 and G-7],
+      @sec:fv-kernel-es; `live_*` with `fips=1`; `ebpf_raw`], [IU-3, IU-4],
     [R-RBG2], [Functional tests of the seed amounts and of the output
       limit in a build with the oversampling; model checking], ["ESDM seed
       entropy - …, FIPS", "ESDM get seed - all ES, FIPS", "ESDM DRNG manager
       max w/o reseed bits - …", "ESDM reseed with a single source below a
       full seed"; model of section @sec:fv-reseed; check `config_sp80090c`
-      for the build with `sp80090c` and without `fips140`], [As G-11],
+      for the build with `sp80090c` and without `fips140`], [IU-5],
     [R-RBG3], [Negative tests of the limits of the prediction resistance
       path: output bounded by the entropy of the reseed, one request at a
       time], ["ESDM PR request bounded by its reseed", "ESDM PR request with
@@ -486,32 +520,33 @@ tests the continuous integration runs.]
       negative tests of the integrity test], ["ESDM security - self tests",
       "common FIPS integrity check", "ESDM FIPS mode detection"; model of
       section @sec:fv-selftest; `live_*` with `fips=1` on the latest
-      kernel; check `config_fips140`], [As G-11],
+      kernel; check `config_fips140`], [IU-5],
     [R-NTG1], [Functional test of the seeding strategy; the verification of
       R-90B for the health tests], ["ESDM NTG.1 seeding strategy", "ESDM
       NTG.1 seeding with one entropy source that delivers"; properties
       `Ntg1Seed` and `SeedingBounded` of the model of section
       @sec:fv-reseed; checks `config_ntg1`, `config_ntg1-jent`,
       `config_drg3-ntg1` and `config_drg3-ntg1-jent`; package
-      `esdm-coverage-ais2031`], [As G-11],
+      `esdm-coverage-ais2031`], [IU-5],
     [R-DRG3], [As R-90A; argument for the backtracking resistance], [As
       R-90A; the conformity proofs section @sec:ais2031 refers to; checks
-      `config_drg3`, `config_drg3-ntg1` and `config_drg3-ntg1-jent`], [As G-11],
+      `config_drg3`, `config_drg3-ntg1` and `config_drg3-ntg1-jent`], [IU-5],
     [R-DRG4], [As R-DRG3; functional tests of the limit in bits], ["ESDM
       DRNG manager max w/o reseed bits - …"; check `config_drg4`; package
-      `esdm-coverage-ais2031`], [As G-11],
+      `esdm-coverage-ais2031`], [IU-5],
     [R-DRT1], [Verification of the tree by the integrator], [As R-RBGC for
       the seed the #ac("ESDM") delivers], [–],
   )
 }
 , caption: [Verification of the regulatory requirement groups: necessary,
-  existing, to test in use]) <tab:validation-reqs>
+  existing, in use]) <tab:validation-reqs>
 
 #figure(
 {
   show: small-table.with(hyphenate: true)
-  table(columns: (auto, 1.1fr, 1.7fr, 1.3fr),
-    table.header([Threat], [Necessary verification], [Existing], [To test in use]),
+  table(columns: (auto, 1.1fr, 1.9fr, auto),
+    table.header([Threat], [Necessary verification], [Existing],
+      [In use]),
     [T-1], [Argument: no call of an interface returns state], [The
       interface specification lists every call (chapter
       @sec:interface-spec)], [–],
@@ -519,8 +554,7 @@ tests the continuous integration runs.]
       caller is refused], ["RPC privileged calls of a non-root peer", "EGD
       server raw protocol", "CUSE device handlers", "esdm_cdev unprivileged
       ioctls", `cdev_*`; properties `PrivAuthorized` (section
-      @sec:fv-rpc-server) and `PrivOnlyRoot` (section @sec:fv-egd)], ["RPC privileged calls of a non-root peer" as root (section
-      @sec:test-gaps)],
+      @sec:fv-rpc-server) and `PrivOnlyRoot` (section @sec:fv-egd)], [IU-6],
     [T-3, T-9], [Argument from the construction of the #ac("DRNG")\;
       known-answer tests], [As R-90A and G-8], [–],
     [T-4], [Stress tests; model checking of the liveness], ["RPC request
@@ -539,24 +573,21 @@ tests the continuous integration runs.]
     [T-8], [Inspection of the object code of the wiping; tests of the
       forked child, of the memory locking and of the core dump settings],
       [The object code recorded in `common/memset_secure.h`; "ESDM in a
-      forked process"; `ebpf_*` for the wiped buffers], [Memory locking and core dump settings of the units as deployed
-      (section @sec:secrets)],
+      forked process"; `ebpf_*` for the wiped buffers], [IU-7],
     [T-10], [Functional tests of the reseed triggers with lowered
       thresholds], ["ESDM security - reseed on interval and request
       threshold", "ESDM DRNG manager max w/o reseed - …", "ESDM asynchronous
       reseed worker"; model of section @sec:fv-reseed], [–],
     [T-11], [Test of the reaction to a change of the #ac("VM")
       generation], ["ESDM system events of the kernel module"; `events_*`
-      for suspend and resume], [The reaction to a clone or a restore, when virtual machines are
-      cloned or restored],
+      for suspend and resume], [IU-8],
     [T-12], [As R-90B; fault injection of a failing entropy source], [As
-      R-90B; "ESDM security - Jitter RNG as the only credited source"], [As R-90B],
+      R-90B; "ESDM security - Jitter RNG as the only credited source"], [IU-3, IU-4],
     [T-13], [Fuzzing of every parser at a trust boundary; negative tests;
       sanitizers], [The harnesses of section @sec:fuzzing; "RPC wire
       protocol", "EGD server raw protocol", "External ES protocol", "CUSE
       device handlers"; the sanitizer job of the continuous integration],
-      [Fuzzing beyond the seed inputs, when an interface faces untrusted
-      peers (section @sec:fuzzing)],
+      [IU-9],
     [T-14], [Negative tests of every bound], ["RPC server robustness",
       "EGD server raw protocol", "esdm_cdev stalled writers"], [–],
     [T-15], [Negative test: a provider of another user is refused],
@@ -568,9 +599,7 @@ tests the continuous integration runs.]
       user, the namespaces and the sandbox from inside], [The build
       configuration; the units started in the virtual machine tests;
       "esdm-server without its supervisor" and the model of section
-      @sec:fv-supervisor], [The hardening of the binaries and the sandbox of the units as
-      built and deployed (sections @sec:compiler-flags,
-      @sec:isolation and @sec:systemd-sandbox)],
+      @sec:fv-supervisor], [IU-10],
     [T-18], [Fault injection of a failed self test], ["ESDM security - self
       tests", "ESDM aux pool XOF failure", "ESDM aux pool hash failure";
       model of section
@@ -584,38 +613,39 @@ tests the continuous integration runs.]
   )
 }
 , caption: [Verification of the threat treatments: necessary, existing,
-  to test in use]) <tab:validation-threats>
+  in use]) <tab:validation-threats>
 
 #figure(
 {
   show: small-table.with(hyphenate: true)
-  table(columns: (auto, 1.1fr, 1.7fr, 1.3fr),
-    table.header([Decision], [Necessary verification], [Existing], [To test in use]),
+  table(columns: (auto, 1.1fr, 1.9fr, auto),
+    table.header([Decision], [Necessary verification], [Existing],
+      [In use]),
     [DD-1], [Functional tests of the server and its interfaces; model
       checking of the servers], [Suites `server`, `rpc_client`,
-      `rpc_service` and `egd`; table @tab:if-verification], [As T-2 and T-13],
+      `rpc_service` and `egd`; table @tab:if-verification], [IU-6, IU-9],
     [DD-2], [Virtual machine tests of the kernel hooks; verification of
-      the privilege drop], [`live_*`, `ebpf_*`], [As T-17],
+      the privilege drop], [`live_*`, `ebpf_*`], [IU-10],
     [DD-3], [As R-90A], [As R-90A], [–],
-    [DD-4], [As G-4 and G-5], [As G-4 and G-5], [As G-5],
+    [DD-4], [As G-4 and G-5], [As G-4 and G-5], [IU-2],
     [DD-5], [Functional tests of the seed and of the additional input],
       ["ESDM seed entropy - …", "ESDM get seed - …", "DRNG additional
       input"], [–],
-    [DD-6], [As G-8 and R-90B], [As G-8 and R-90B], [As R-90B],
+    [DD-6], [As G-8 and R-90B], [As G-8 and R-90B], [IU-3, IU-4],
     [DD-7], [As R-RBG2, T-5 and T-10], [As R-RBG2, T-5 and T-10], [–],
     [DD-8], [As R-RBG3], [As R-RBG3], [–],
     [DD-9], [As R-90B; functional tests of every entropy source and of the
-      rule of the timing sources], [As R-90B; suite `es`], [As R-90B],
+      rule of the timing sources], [As R-90B; suite `es`], [IU-3, IU-4],
     [DD-10], [As R-FIPS and T-18], [As R-FIPS and T-18], [–],
     [DD-11], [As G-9 and G-10], [As G-9 and G-10], [–],
-    [DD-12], [As G-2 and T-7], [As G-2 and T-7], [As G-2],
-    [DD-13], [As G-3 and G-11], [As G-3 and G-11], [As G-11],
+    [DD-12], [As G-2 and T-7], [As G-2 and T-7], [IU-1],
+    [DD-13], [As G-3 and G-11], [As G-3 and G-11], [IU-5],
     [DD-14], [As G-7; functional tests of the status], [As G-7; "ESDM
       status text", "ESDM API call esdm_status", "RPC call status_test",
       "ESDM aux pool need for entropy"; model of section
-      @sec:fv-shm-status], [As G-7],
-    [DD-15], [As T-11 and T-8], [As T-11 and T-8], [As T-8 and T-11],
+      @sec:fv-shm-status], [IU-4],
+    [DD-15], [As T-11 and T-8], [As T-11 and T-8], [IU-7, IU-8],
   )
 }
-, caption: [Verification of the design decisions: necessary, existing, to test in use])
+, caption: [Verification of the design decisions: necessary, existing, in use])
 <tab:validation-decisions>
