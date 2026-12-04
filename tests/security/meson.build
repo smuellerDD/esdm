@@ -93,6 +93,11 @@ if get_option('esdm-server').enabled()
 					  '/frontends/openssl-provider' ],
 				'depends': esdm_openssl_rng_provider_lib,
 				'timeout': 180,
+				# Serves the RPC socket of the machine as the
+				# calling user: a test that expects no server,
+				# like the one of the esdm-tool command line,
+				# would find this one.
+				'is_parallel': false,
 				'headline':
 					'OpenSSL with the Jitter RNG as the only ' +
 					'credited entropy source',
@@ -121,6 +126,7 @@ if get_option('esdm-server').enabled()
 			args: t.get('args', []),
 			depends: t.get('depends', []),
 			timeout: t['timeout'],
+			is_parallel: t.get('is_parallel', true),
 			suite: 'security',
 			env: {
 				'ESDM_TEST_HEADLINE': t['headline'],
