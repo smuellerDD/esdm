@@ -59,6 +59,7 @@ the process with exit status 1 at once.
 .PP
 .BR esdm_es_ext_server_alloc (),
 .BR esdm_es_ext_server_allow_uid (),
+.BR esdm_es_ext_server_set_group (),
 .BR esdm_es_ext_server_set_name (),
 .BR esdm_es_ext_server_set_entropy_rate (),
 .BR esdm_es_ext_server_run (),
@@ -67,6 +68,11 @@ and
 .BR esdm_es_ext_server_free ()
 serve a source from a program of its own making, see
 .IR esdm_es_ext.h .
+The socket file has the mode given to
+.BR esdm_es_ext_server_alloc ()
+and the user and the group of the caller;
+.BR esdm_es_ext_server_set_group ()
+gives it to another group.
 The server serves up to 8 clients, a new one taking the slot of the one
 connected last \- of root only for another one of root, as which a process
 counts that connected as root before.
@@ -87,8 +93,23 @@ which return nothing.
 The socket to serve on, replacing a socket there, but no other file.
 .TP
 .BR \-m ", " \-\-mode " \fIMODE\fR"
-Its access mode, octal, 0666 by default. Every user who can connect can fill
-the backlog the ESDM connects through: a group of the ESDM user is safer.
+Its access mode, octal, 0660 by default: root, the user of the provider and
+the group of the socket connect. With 0666
+every user can connect and fill the backlog the ESDM connects through; the
+provider then still serves only root and the users of
+.BR \-\-client_uid .
+.TP
+.BR \-g ", " \-\-group " \fIGROUP\fR"
+The group of the socket, a gid or a group name, by default the group of the
+provider, which has to be a member of
+.I GROUP
+or run as root. The ESDM connects again once it dropped its privileges and has
+to be in the group of the socket then: start
+.BR esdm\-server (8)
+with
+.B \-\-groupname
+and that group, or give the socket to the primary group of the user it drops
+to.
 .TP
 .BR \-u ", " \-\-client_uid " \fIUSER\fR"
 Serve clients running as

@@ -56,11 +56,46 @@ for all DRNGs to be initialized. The optional
 .I priv_init_completion
 callback is invoked once the part of the initialization that requires
 privileges has completed, which is the point at which a daemon may drop them.
+The call also starts the worker that reseeds the DRNGs ahead of the requests.
+In every round the monitor publishes the need for entropy of the auxiliary
+pool, so that writers learn of entropy that reached its maximum age without
+an operation on the pool; without the monitor, the next operation on the pool
+publishes it.
+A process that does not call it has no thread that seeds: its DRNGs are
+seeded by
+.BR esdm_init ()
+and reseeded by the requests that find a reseed due, and a blocking call that
+waits for the ESDM to be seeded collects from the entropy sources itself,
+about twice a second, until they deliver.
 .TP
 .BI "void esdm_fini(void);"
 Terminate the entropy sources and the DRNG manager and release all resources.
 This also stops a monitor started with
 .BR esdm_init_monitor ().
+The call is final: after it, every call that returns random data or a seed
+fails with
+.BR \-EOPNOTSUPP ,
+a call that waited for the ESDM to be seeded at that time included, and
+.BR esdm_init ()
+and
+.BR esdm_reinit ()
+fail with
+.BR \-ESHUTDOWN .
+.PP
+The ESDM does not survive a
+.BR fork (2):
+the child holds a copy of every DRNG state and none of the threads that seed
+them. In a process forked after
+.BR esdm_init (),
+every call that returns random data or a seed fails with
+.BR \-EOPNOTSUPP ,
+the copied states of the builtin DRNGs are cleared, and
+.BR esdm_fini ()
+returns at once, also after another
+.BR esdm_init ()
+there. A process that needs random data in its children initializes the ESDM
+in each child after the fork, not before it, or reaches a server over the RPC
+client library.
 .SH OBTAINING RANDOM DATA
 .TP
 .BI "ssize_t esdm_get_random_bytes(uint8_t *" buf ", size_t " nbytes ");"
@@ -74,7 +109,9 @@ The same, but returning an error instead of blocking.
 .TP
 .BI "ssize_t esdm_get_random_bytes_pr(uint8_t *" buf ", size_t " nbytes ");"
 Random data with prediction resistance: the DRNG is reseeded from the entropy
-sources for this request.
+sources for this request, before every 32 bytes at most. A reseed that brings
+less than 256 bits of entropy ends the request with the bytes produced so far,
+which may be fewer than requested or none.
 .TP
 .BI "ssize_t esdm_get_random_bytes_pr_noblock(uint8_t *" buf ", size_t " nbytes ");"
 The same, but returning an error instead of blocking.
@@ -98,16 +135,25 @@ is a combination of
 instead of blocking) and
 .B ESDM_GET_SEED_FULLY_SEEDED
 (the caller's DRNG is already seeded, so the smaller runtime entropy rate
-suffices instead of the initial seeding rate).
+suffices instead of the initial seeding rate). The call waits until all DRNGs
+of the ESDM are fully seeded. Only one call is served at a time: another one
+returns
+.B \-EAGAIN
+meanwhile. When a DRNG of the ESDM loses its seed level, that DRNG has
+precedence: a blocking call waits again, a non\-blocking one returns
+.BR \-EAGAIN .
 .PP
 All of these return the number of bytes written, or a negative errno value.
 .SH STATUS
 .TP
-.BI "void esdm_status(char *" buf ", size_t " buflen ");"
-Status of the ESDM and its entropy sources as human readable text.
+.BI "int esdm_status(char *" buf ", size_t " buflen ");"
+Status of the ESDM and its entropy sources as human readable text. Returns 0,
+.B \-EMSGSIZE
+when the report does not fit into the buffer, which then holds what was
+assembled, or another negative errno value.
 .TP
-.BI "void esdm_status_json(char *" buf ", size_t " buflen ");"
-The same information as a JSON document.
+.BI "int esdm_status_json(char *" buf ", size_t " buflen ");"
+The same information as a JSON document, with the same return values.
 .TP
 .BI "void esdm_status_machine(struct esdm_status_st *" status ");"
 The same information in a structure meant for programmatic use.
@@ -119,7 +165,9 @@ Version information.
 Whether the ESDM is operational.
 .TP
 .BI "int esdm_state_fully_seeded(void);"
-Whether the ESDM is fully seeded.
+Whether the ESDM is fully seeded: its initial DRNG is fully seeded. Every
+request falls back on the initial DRNG; the DRNGs of the nodes may still be
+seeding.
 .TP
 .BI "int esdm_sp80090c_compliant(void);"
 Whether the current configuration meets SP800\-90C.
@@ -134,7 +182,20 @@ Whether it meets NTG.1 as of the 2024 revision.
 .BI "int esdm_pool_insert_aux(const uint8_t *" inbuf ", size_t " inbuflen ", uint32_t " entropy_bits ");"
 Insert data into the auxiliary pool and credit it with
 .I entropy_bits
-bits of entropy.
+bits of entropy, at most 8 bits per byte. Data with entropy goes into the
+input hash of the pool, whose digest becomes a block of 512 bits with full
+entropy once it is credited with 512 bits, or with 576 bits while the
+SP800\-90C oversampling is in effect. Data without entropy, and data with
+entropy for which the input hash and the blocks have no room, is credited
+with nothing: it is absorbed by the XDRBG\-256 that generates the output of
+the pool, and by the input hash, where it waits for a later credit
+.RB ( esdm_pool_add_entropy ()).
+Inserting data together with its entropy is the preferred way to credit
+entropy: the entropy is stated for the data it belongs to and is credited
+in one step. Entropy that no seeding used expires: a block is wiped at the
+maximum age after its first credit (build option
+.BR aux\-block\-max\-age ,
+1200 seconds by default), less a random offset of at most one eighth.
 .TP
 .BI "uint32_t esdm_avail_entropy(void);"
 Entropy currently held by the ESDM, in bits.
@@ -143,17 +204,46 @@ Entropy currently held by the ESDM, in bits.
 Entropy currently held by the auxiliary pool, in bits.
 .TP
 .BI "uint32_t esdm_avail_poolsize_aux(void);"
-Size of the auxiliary pool, in bits.
+Size of the auxiliary pool, in bits: the most entropy it reports, 512 bits
+for each of its blocks (build option
+.BR num\-aux\-blocks ).
 .TP
 .BI "uint32_t esdm_get_aux_ent(void);"
-Entropy accounted for in the auxiliary pool, in bits.
+Entropy the auxiliary pool delivers, in bits: that of its blocks and of the
+block its input hash would be closed into, which is what the input hash is
+credited with less the oversampling.
 .TP
 .BI "uint32_t esdm_get_digestsize(void);"
-Size of the state of the XDRBG-256 operating an auxiliary pool, in bits:
-the most entropy a pool holds.
+Size of a block of the auxiliary pool in bits, which is also the size of the
+state of its XDRBG\-256: 512.
 .TP
 .BI "void esdm_pool_set_entropy(uint32_t " entropy_bits ");"
-Set the entropy accounted for in the auxiliary pool.
+Withdraw the credit of all data in the auxiliary pool: the blocks are
+wiped, and the input hash keeps its data without credit. A value above zero
+is then credited to that data as
+.BR esdm_pool_add_entropy ()
+does; none is credited if the input hash holds no data.
+.TP
+.BI "void esdm_pool_add_entropy(uint32_t " entropy_bits ");"
+Credit
+.I entropy_bits
+bits to data that was inserted without entropy before, as the
+.B RNDADDTOENTCNT
+ioctl of the kernel does; the function exists for compatibility with that
+ioctl, and
+.BR esdm_pool_insert_aux ()
+with the entropy of the data is the preferred way. Such data waits in the
+input hash of the pool. The credit of the input hash is raised, and the data
+takes the way of data inserted with entropy: while the SP800\-90C
+oversampling is in effect,
+.BR esdm_get_aux_ent ()
+reports 64 bits less. The credits given since the last insertion of data
+without entropy add up to at most 512 bits and to no more than the input
+hash has room for. Nothing is credited while the input hash holds no such
+data: none was inserted, or the input hash was closed into a block, retired
+or emptied by
+.BR esdm_reinit ()
+since.
 .TP
 .BI "void esdm_drng_force_reseed(void);"
 Force a reseed of the DRNGs from the entropy sources.

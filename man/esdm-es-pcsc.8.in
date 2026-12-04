@@ -67,9 +67,15 @@ and the others of
 .BR libesdm_es_ext (3).
 .SH EXAMPLE
 .nf
-esdm\-es\-pcsc \-\-socket /run/esdm\-es\-pcsc.socket \-\-entropy_rate 128
+esdm\-es\-pcsc \-\-socket /run/esdm\-es\-pcsc.socket \-\-entropy_rate 128 \\
+	\-\-group "$(id \-gn nobody)"
 esdm\-server \-\-es_ext /run/esdm\-es\-pcsc.socket
 .fi
+.PP
+Both as root: the socket has the mode 0660, and
+.B \-\-group
+gives it to the group of nobody, as which the ESDM connects again once it
+dropped its privileges.
 .SH SEE ALSO
 .BR esdm\-server (8),
 .BR esdm\-es\-pkcs11 (8),

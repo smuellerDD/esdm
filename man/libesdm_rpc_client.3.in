@@ -76,7 +76,14 @@ Random data, blocking until the ESDM is fully seeded.
 The same, bounded by a timeout.
 .TP
 .BI "ssize_t esdm_rpcc_get_random_bytes_pr(uint8_t *" buf ", size_t " buflen ");"
-Random data with prediction resistance.
+Random data with prediction resistance. The server serves at most
+.B ESDM_RPC_MAX_PR_REQUEST_SIZE
+(32) bytes per request and answers a larger request with
+.BR \-EINVAL ;
+the function splits
+.I buflen
+into requests of at most that size and repeats them until all bytes are
+delivered.
 .TP
 .BI "ssize_t esdm_rpcc_get_random_bytes_full_noblock(uint8_t *" buf ", size_t " buflen ");"
 .TQ
@@ -96,7 +103,13 @@ and
 .BR ESDM_GET_SEED_FULLY_SEEDED ;
 see
 .BR libesdm (3)
-for the layout of the returned buffer.
+for the layout of the returned buffer. The server answers
+.B \-EAGAIN
+while not all DRNGs of the ESDM are fully seeded, while another seed request
+is in progress and when a DRNG loses its seed level; the function repeats the
+request then, unless
+.B ESDM_GET_SEED_NONBLOCK
+is set.
 .SS Status
 .TP
 .BI "int esdm_rpcc_status(char *" buf ", size_t " buflen ");"
@@ -107,9 +120,17 @@ The same information as a JSON document.
 .TP
 .BI "int esdm_rpcc_jent_status(char *" buf ", size_t " buflen ");"
 Internal status of the Jitter RNG entropy source.
+.PP
+The server renders a status of at most
+.B ESDM_RPC_MAX_STATUS
+(65,504) bytes, the terminating NUL included. The three functions above
+return
+.B \-EMSGSIZE
+for a status that does not fit into
+.IR buf .
 .TP
 .BI "int esdm_rpcc_is_fully_seeded(bool *" fully_seeded ");"
-Whether the ESDM is fully seeded.
+Whether the ESDM is fully seeded: its initial DRNG is fully seeded.
 .TP
 .BI "int esdm_rpcc_get_ent_lvl(unsigned int *" entlvl ");"
 Entropy level of the ESDM, in bits.
@@ -121,18 +142,20 @@ Size of the entropy pool, in bits.
 Entropy level below which polling writers are woken.
 .TP
 .BI "int esdm_rpcc_get_min_reseed_secs(unsigned int *" seconds ");"
-Minimum number of seconds between two reseed operations.
-.SS Administration
-These require the privileged endpoint.
+Maximum number of seconds between two reseeds of a DRNG (the name follows the
+kernel file urandom_min_reseed_secs).
 .TP
 .BI "int esdm_rpcc_write_data(const uint8_t *" data_buf ", size_t " data_buf_len ");"
-Write data into the auxiliary pool without crediting entropy.
+Write data into the auxiliary pool without crediting entropy. Served by the
+unprivileged endpoint.
+.SS Administration
+These require the privileged endpoint.
 .TP
 .BI "int esdm_rpcc_set_write_wakeup_thresh(unsigned int " thresh ");"
 Set the write wakeup threshold.
 .TP
 .BI "int esdm_rpcc_set_min_reseed_secs(unsigned int " seconds ");"
-Set the minimum reseed interval.
+Set that maximum; 0 reseeds before every request.
 .TP
 .BI "int esdm_rpcc_set_es_rate(const char *" es ", uint32_t " rate ");"
 Set the entropy rate of the entropy source named as in the status, or of
@@ -148,10 +171,20 @@ commands of the Linux random device and back the implementation in
 .B RNDGETENTCNT
 .TP
 .BI "int esdm_rpcc_rnd_add_to_ent_cnt(unsigned int " entcnt ");"
-.B RNDADDTOENTCNT
+.BR RNDADDTOENTCNT :
+credits data inserted without entropy before, for compatibility with that
+ioctl.
 .TP
 .BI "int esdm_rpcc_rnd_add_entropy(const uint8_t *" entropy_buf ", size_t " entropy_buf_len ", uint32_t " entropy_cnt ");"
-.B RNDADDENTROPY
+.BR RNDADDENTROPY ,
+the preferred way to credit entropy: the entropy is stated for the data it
+belongs to.
+More than
+.B ESDM_RPC_MAX_DATA
+(65,512) bytes of data, or an
+.I entropy_cnt
+above 8 bits per byte of data, is refused with
+.BR \-EINVAL .
 .TP
 .BI "int esdm_rpcc_rnd_clear_pool(void);"
 .BR RNDCLEARPOOL / RNDZAPENTCNT

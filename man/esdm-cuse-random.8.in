@@ -60,6 +60,27 @@ mounted with
 must allow; with
 .B \-\-pid_namespace
 the caller is not visible and uid 0 is required instead.
+.B RNDADDTOENTCNT
+fails with
+.B EINVAL
+for a negative count,
+.B RNDADDENTROPY
+for a negative size, a negative count and a count above 8 bits per byte of
+data. When the request of one of these two commands to the ESDM fails and
+cannot have been executed by the ESDM \- no server to connect to, or a refusal
+by the server \-, the daemon issues the command on the device of the kernel it
+opened at its start; without such a device, the command fails with the error
+of the request to the ESDM. When the request was sent and no usable response
+arrived, the ESDM may have credited the entropy: the command fails with the
+error of the request, one of
+.BR ETIMEDOUT ,
+.BR ECONNRESET ,
+.BR EPROTO ,
+.B EOVERFLOW
+and
+.BR EFAULT ,
+and the device of the kernel is not used, so that the entropy is not credited
+twice.
 .PP
 Both daemons must be started as root and drop to an unprivileged user after
 the device has been created. On systemd installations they are normally
@@ -73,28 +94,48 @@ accepted in addition to the ones listed below.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
-Print a usage summary and exit.
+Print a usage summary and exit with status 1; libfuse adds a complaint about
+the option
+.BR \-ho .
 .TP
-.BR \-M ", " \-\-maj= \fIMAJ\fR
-Major number of the device to create.
+.BR \-M " \fIMAJ\fR, " \-\-maj= \fIMAJ\fR
+.TQ
+.BR \-m " \fIMIN\fR, " \-\-min= \fIMIN\fR
+Accepted, but without effect: the kernel assigns the device numbers.
 .TP
-.BR \-m ", " \-\-min= \fIMIN\fR
-Minor number of the device to create.
-.TP
-.BR \-n ", " \-\-name= \fINAME\fR
+.BR \-n " \fINAME\fR, " \-\-name= \fINAME\fR
 Name of the device to create below
 .IR /dev .
-Mandatory.
+Defaults to
+.B esdm
+for
+.B esdm\-cuse\-random
+and to
+.B uesdm
+for
+.BR esdm\-cuse\-urandom .
 .TP
-.BR \-v ", " \-\-verbosity= \fINUM\fR
-Logging verbosity level.
+.BR \-v " \fINUM\fR, " \-\-verbosity= \fINUM\fR
+Logging verbosity level. Defaults to 1.
 .TP
 .BR \-u ", " \-\-username " \fIUSER\fR"
 Unprivileged user to switch to once the device exists. Defaults to
 .BR nobody .
+The long form takes the user as the next word only, not after
+.BR = .
+.TP
+.BI \-\-disable_fallback= N
+Test mode builds only: with 1, never serve from the kernel device (see
+.BR NOTES ).
 .TP
 .B \-\-pid_namespace
-Fork the daemon into an isolating PID namespace.
+Fork the daemon into an isolating PID namespace; the starting process remains
+as its supervisor and forwards the signals. A daemon whose supervisor ends
+before it, as by
+.BR SIGKILL ,
+ends as on
+.B SIGTERM
+and removes its bind mount.
 .TP
 .BR \-d ", " "\-o debug"
 Enable debug output. Implies
@@ -107,7 +148,7 @@ Run in the foreground.
 Disable multi\-threaded operation.
 .TP
 .BR \-S ", " \-\-syslog
-Log via syslog.
+Log to syslog instead of standard error.
 .SH FILES
 .TP
 .I /dev/esdm
@@ -129,6 +170,14 @@ or
 .BR write (2),
 so that a stopped or crashed ESDM does not take the system's random device
 down with it.
+.PP
+.BR esdm\-server (8)
+notifies each daemon of a change of its state with a named semaphore, which the
+one of the two that starts first creates. A daemon ends at its start when it
+finds its semaphore existing with another owner than root, or with a mode wider
+than 0644: such a semaphore is not one of the ESDM, and
+.BR esdm\-server (8)
+removes it when it starts.
 .SH SEE ALSO
 .BR esdm\-server (8),
 .BR esdm\-proc (8),
