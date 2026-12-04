@@ -122,18 +122,15 @@ static uint32_t esdm_get_cpu_data(uint8_t *outbuf, uint32_t requested_bits)
 	/* operate on full blocks */
 	BUILD_BUG_ON(ESDM_DRNG_SECURITY_STRENGTH_BYTES % sizeof(unsigned long));
 	BUILD_BUG_ON(ESDM_SEED_BUFFER_INIT_ADD_BITS % sizeof(unsigned long));
-	/* ensure we have aligned buffers */
-	BUILD_BUG_ON(ESDM_KCAPI_ALIGN % sizeof(unsigned long));
 
 	for (i = 0; i < (requested_bits >> 3); i += sizeof(unsigned long)) {
+		unsigned long val;
+
 		/*
-		 * The cast is appropriate as the thread local heap is aligned
-		 * to ESDM_KCAPI_ALIGN bits
+		 * Via a local variable: the buffer of the caller is not
+		 * aligned for an unsigned long in every case.
 		 */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wcast-align"
-		if (!esdm_cpu_read((unsigned long *)(outbuf + i))) {
-#pragma GCC diagnostic pop
+		if (!esdm_cpu_read(&val)) {
 			atomic_store(&esdm_cpu_read_failed, true);
 			/*
 			 * Wipe any partial CPU-ES output already written so it
@@ -145,6 +142,8 @@ static uint32_t esdm_get_cpu_data(uint8_t *outbuf, uint32_t requested_bits)
 			memset_secure(outbuf, 0, requested_bits >> 3);
 			return 0;
 		}
+		memcpy(outbuf + i, &val, sizeof(val));
+		memset_secure(&val, 0, sizeof(val));
 	}
 
 	atomic_store(&esdm_cpu_read_failed, false);
