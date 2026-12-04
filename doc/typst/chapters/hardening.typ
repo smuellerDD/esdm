@@ -185,7 +185,8 @@ no primary measure in this chapter:]
 
 #par(first-line-indent: 0pt)[Table @tab:validation-threats of section
 @sec:validation states for every threat the verification that is necessary,
-the one that exists and the gap; the verification entries of this chapter
+the one that exists and what remains to be tested in use; the
+verification entries of this chapter
 agree with it.]
 
 == Compiler and Linker Hardening <sec:compiler-flags>
