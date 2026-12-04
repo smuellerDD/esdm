@@ -53,7 +53,9 @@ keeps itself out of core dumps and of
 .SH NAME, RATE AND STATUS
 The source declares the name
 .B PKCS#11
-followed by the token label, if that makes a valid name, and the entropy rate
+followed by the label configured with
+.BR \-\-token_label ,
+if that makes a valid name, and the entropy rate
 of the meson option
 .B es_pkcs11_entropy_rate
 \- see
@@ -117,15 +119,21 @@ Its head shows the drop-ins configuring the module and the token, and the ESDM:
 .PP
 .nf
 esdm\-server \-\-es_ext /run/esdm\-es\-pkcs11/esdm\-es\-pkcs11.socket \\
-	\-\-es_ext_uid esdm\-es\-pkcs11
+	\-\-es_ext_uid esdm\-es\-pkcs11 \-\-groupname esdm\-es\-pkcs11
 .fi
+.PP
+The socket has the mode 0660 and the group
+.BR esdm\-es\-pkcs11 ,
+in which
+.B \-\-groupname
+keeps the ESDM once it dropped its privileges.
 .SH EXAMPLE
 .nf
 softhsm2\-util \-\-init\-token \-\-free \-\-label my\-token \-\-so\-pin 1234 \-\-pin 5678
 (umask 077; echo 5678 > /etc/esdm/pkcs11\-pin)
 esdm\-es\-pkcs11 \-\-module /usr/lib/softhsm/libsofthsm2.so \\
 	\-\-token_label my\-token \-\-pin_file /etc/esdm/pkcs11\-pin \\
-	\-\-socket /run/esdm\-es\-pkcs11.socket
+	\-\-socket /run/esdm\-es\-pkcs11.socket \-\-group "$(id \-gn nobody)"
 esdm\-server \-\-es_ext /run/esdm\-es\-pkcs11.socket
 .fi
 .SH SEE ALSO

@@ -34,6 +34,22 @@ the EGD protocol, if a socket is configured with
 .BR OPTIONS ).
 .RE
 .PP
+The RPC interface and the EGD interface are each a build option,
+.B esdm\-server\-rpc
+and
+.BR esdm\-server\-egd ;
+a daemon is built with at least one of them. A daemon built without the RPC
+interface opens no RPC socket and always serves the EGD protocol: on the sockets
+it is given, and on
+.I @EGD_SOCKET_PATH@
+when neither
+.B \-\-egd_socket
+nor systemd gives it the regular socket. A daemon built without the EGD
+interface rejects
+.B \-\-egd_socket
+and
+.BR \-\-egd_socket_pr .
+.PP
 The daemon must be started as root. It creates its listening sockets and its
 status shared memory segment while privileged and then permanently drops to an
 unprivileged user; see
@@ -95,7 +111,7 @@ The seedings scale with the CPUs there are for the collectors, at the memory
 of one collector each.
 .TP
 .BR \-S ", " \-\-syslog
-Log to syslog instead of standard output and standard error.
+Log to syslog instead of standard error.
 .TP
 .BR \-P ", " \-\-raise_sched_priority
 Raise the scheduling priority (lower the nice level) of the daemon.
@@ -106,28 +122,41 @@ core dumps. Keeping seed material out of swap and out of crash dumps is the
 point of this option.
 .TP
 .BR \-M ", " \-\-small_memory
-Reduce the memory footprint: 1 MiB thread stacks and a single DRNG node
-instead of one per CPU node.
+Reduce the memory footprint: 2 MiB thread stacks, a single DRNG node instead
+of one per CPU node and, with glibc, a single malloc arena that returns freed
+memory early.
 .TP
 .B \-\-keep_ipc
 Do not remove the RPC sockets, the status shared memory segment and the
 semaphores on shutdown. This lets running CUSE clients survive a restart of
-the daemon.
+the daemon. It only matters with
+.BR \-\-pid_namespace ,
+whose supervisor removes them: without it the daemon, having dropped its
+privileges, leaves them in place anyway.
 .TP
 .B \-\-pid_namespace
 Fork the daemon into an isolating PID namespace. The starting process remains
-as its supervisor.
+as its privileged supervisor and removes the IPC objects once the daemon ended,
+unless
+.B \-\-keep_ipc
+is given. A daemon whose supervisor ends before it, as by
+.BR SIGKILL ,
+shuts down as on
+.BR SIGTERM ;
+the IPC objects and the PID file then stay in place.
 .TP
 .BR \-e ", " \-\-egd_socket " \fIPATH\fR"
 Additionally serve the EGD protocol on the UNIX domain socket
 .IR PATH .
-Disabled by default.
+Disabled by default; a daemon built without the RPC interface serves
+.I @EGD_SOCKET_PATH@
+without this option. Rejected by a daemon built without the EGD interface.
 .TP
 .BR \-E ", " \-\-egd_socket_pr " \fIPATH\fR"
 Serve the EGD protocol backed by the prediction\-resistance generator on
 .IR PATH .
 The EGD protocol cannot select the generator per request, hence the separate
-socket.
+socket. Rejected by a daemon built without the EGD interface.
 .TP
 .BR \-\-es_ext " \fIPATH\fR"
 Read the external entropy source served on the UNIX domain socket
@@ -192,7 +221,14 @@ user is accepted: whoever can create the socket file could otherwise feed the
 daemon data credited as entropy. Once its privileges are dropped the daemon
 connects as the
 .B \-\-username
-user, which has to be able to connect to the socket. A provider not answering
+user, which has to be able to connect to the socket: the provider programs
+create it with the mode 0660, and the daemon has to be in its group, by
+.B \-\-groupname
+or by the
+.B \-\-group
+of the provider
+.RB ( libesdm_es_ext (3)).
+A provider not answering
 within 2 seconds, or breaking the protocol, is disconnected.
 .PP
 A block is credited with the claim of the provider, at most at the rate shown
@@ -223,9 +259,9 @@ source for up to half a second; a provider answering later is disconnected.
 Shut the daemon down cleanly.
 .TP
 .B SIGUSR1
-Mark the ESDM as suspended in the status shared memory segment, so that
-consumers waiting on it notice that the daemon is about to be suspended. This
-is what
+Count up the suspend generation in the status shared memory segment and wake
+the consumers waiting on it, so that none of them blocks on a daemon that is
+about to be suspended. This is what
 .BR esdm\-server\-signal\-helper (8)
 sends before the system goes to sleep.
 .SH FILES
@@ -242,11 +278,21 @@ build option.
 .TP
 .I /run/esdm\-egd.socket
 Default socket of the EGD interface, when the shipped systemd socket unit is
-used.
+used, and the socket a daemon built without the RPC interface serves when it is
+given none.
+.TP
+.I /dev/shm/sem.esdm\-*
+Named semaphores with which the daemon notifies the CUSE daemons and the
+providers that use
+.BR libesdm_aux_client (3).
+The daemon uses a semaphore that exists only if root or the user it starts as
+owns it and its mode is not wider than 0644; any other one it removes and
+creates anew, with a warning in the log.
 .SH EXIT STATUS
 .B esdm\-server
 exits with a non\-zero status when it cannot initialize the ESDM or the
-requested interfaces.
+requested interfaces, or when an RPC worker thread fails \- in a daemon built
+without the RPC interface, when the EGD worker thread fails.
 .SH SEE ALSO
 .BR esdm\-tool (1),
 .BR esdm\-cuse\-random (8),

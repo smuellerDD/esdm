@@ -21,7 +21,7 @@ The following files are served:
 The boot ID, stable for the lifetime of the daemon.
 .TP
 .I uuid
-A freshly generated random UUID on every read.
+A freshly generated random UUID for every open of the file.
 .TP
 .I entropy_avail
 Entropy currently held by the ESDM, in bits.
@@ -34,8 +34,8 @@ Entropy level below which writers polling the random device are woken.
 Writable.
 .TP
 .I urandom_min_reseed_secs
-Minimum number of seconds between two reseed operations. Zero reseeds before
-every request. Writable.
+Maximum number of seconds between two reseeds of a DRNG, despite the name
+inherited from the kernel. Zero reseeds before every request. Writable.
 .TP
 .I esdm_type
 Identifies the provider as the ESDM. This file has no counterpart in the
@@ -65,7 +65,7 @@ Perform automatic SELinux relabeling of the served files, so that they carry
 the same context as the kernel files they replace.
 .TP
 .B \-\-syslog
-Log via syslog.
+Log to syslog instead of standard error.
 .SH EXAMPLES
 Mount over the kernel directory the way the shipped service unit does:
 .PP
