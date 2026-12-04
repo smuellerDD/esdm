@@ -151,6 +151,7 @@ static int esdm_pr_reseed_test(void)
 		ret |= test_mode(true);
 	}
 
+	ret = test_pr_result(ret);
 	esdm_fini();
 	return ret;
 }

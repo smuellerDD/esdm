@@ -178,6 +178,7 @@ static int esdm_pr_forced_test(bool nonblock)
 	}
 
 	esdm_test_drng_fail_seeds(0);
+	ret = test_pr_result(ret);
 	esdm_fini();
 	return ret;
 }
