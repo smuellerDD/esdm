@@ -1,0 +1,70 @@
+// Design document, chapter 7: the processes of the ESDM, the kernel modules
+// and the IPC between them. Fills by role, as in all figures: ESDM
+// processing accent-soft, entropy sources source, external parts surface.
+// An arrow points from the client to what it uses, or along the data from
+// an entropy source to libesdm.
+digraph processes {
+  graph [rankdir=TB, nodesep=0.2, ranksep=0.42, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF", newrank=true];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=10, color="#334155", fillcolor="#FFFFFF",
+        fontcolor="#0F172A", margin="0.1,0.05"];
+  edge [color="#475569", arrowsize=0.6, fontname="Source Sans 3,",
+        fontsize=10, fontcolor="#475569"];
+
+  subgraph cluster_consumers {
+    label="Consumer processes"; labeljust=l; fontsize=10;
+    fontcolor="#0F172A"; style="rounded,filled"; color="#334155";
+    fillcolor="#F1F5F9";
+    consumer [label="libesdm-getrandom.so\nOpenSSL providers\nlibesdm_rpc_client"];
+  }
+
+  subgraph cluster_frontends {
+    label="Frontends: unprivileged after start"; labeljust=l; fontsize=10;
+    fontcolor="#0F172A"; style="rounded,filled"; color="#334155";
+    fillcolor="#F1F5F9";
+    seeder [label="esdm-kernel-seeder"];
+    proc [label="esdm-proc\n(FUSE)"];
+    cuse [label="esdm-cuse-random\nesdm-cuse-urandom\n(CUSE)"];
+  }
+
+  subgraph cluster_server {
+    label="esdm-server:\rdrops its privileges\rafter start\r"; labeljust=r; labelloc=b;
+    fontsize=10; fontcolor="#0F172A"; style="rounded,filled";
+    color="#334155"; fillcolor="#DBEAFE"; margin=12;
+    egd [label="EGD server\n(EGD sockets)"];
+    rpc [label="RPC workers\n(unprivileged and\nprivileged socket)"];
+    lib [label="libesdm\nES manager · DRNG manager\nreseed worker",
+         fillcolor="#DBEAFE"];
+    {rank=same; egd; rpc;}
+  }
+
+  esext [label="es-ext providers\n(PKCS#11, PC/SC, own)", fillcolor="#F1F5F9"];
+
+  subgraph cluster_kernel {
+    label="Linux kernel"; labeljust=l; labelloc=b; fontsize=10;
+    fontcolor="#0F172A"; style="rounded,filled"; color="#334155";
+    fillcolor="#F1F5F9";
+    cdev [label="esdm_cdev\n/dev/esdm_random, _urandom, _pr"];
+    esmod [label="esdm_es\ninterrupts, scheduler", fillcolor="#E9C08F"];
+    krng [label="kernel RNG"];
+  }
+
+  {rank=same; consumer; seeder; proc; cuse;}
+  {rank=same; cdev; esmod; krng;}
+  {rank=same; lib; esext;}
+
+  consumer -> egd [label="  EGD  "];
+  consumer -> rpc [label="  RPC  "];
+  seeder -> rpc [label="  RPC  "];
+  proc -> rpc [label="  RPC  "];
+  cuse -> rpc [label="  RPC  "];
+  egd -> lib;
+  rpc -> lib;
+  egd -> cdev [dir=back, label="  EGD  "];
+  lib -> esmod [dir=back, label="  /dev/esdm_es  ", weight=8];
+  esext -> lib [label="  socket      "];
+  seeder -> krng [label="  RNDADDENTROPY  "];
+  cuse -> lib [dir=back, style=dashed,
+               label="  status in      \n  shared memory      "];
+}

@@ -1,0 +1,23 @@
+// Chapter 7: the states of a DRNG instance and of the ESDM.
+digraph states {
+  graph [rankdir=TB, nodesep=0.6, ranksep=0.45, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF"];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=13, color="#334155", fillcolor="#FFFFFF",
+        fontcolor="#0F172A", margin="0.14,0.06"];
+  edge [color="#475569", arrowsize=0.6, fontname="Source Sans 3,",
+        fontsize=12, fontcolor="#475569"];
+
+  start [shape=point, width=0.12, color="#0F172A", fillcolor="#0F172A"];
+  unseeded [label="Not fully seeded\nno output"];
+  seeded [label="Fully seeded\nserves requests", fillcolor="#DBEAFE"];
+  operational [label="ESDM operational\n(initial DRNG fully seeded)",
+               fillcolor="#DBEAFE"];
+
+  start -> unseeded;
+  unseeded -> seeded [label="  seed ≥ 256 bits  \n  384 with oversampling,  \n  2 × 240 with NTG.1  "];
+  seeded -> seeded [label="  reseed: 2²⁰ generates,  \n  600 s, reseed threshold,  \n  on demand  "];
+  seeded -> unseeded [label="  2³⁰ generates or  \n  drng_max_reseed_bits  \n  without a full reseed  ", style=dashed,
+                      color="#B91C1C", fontcolor="#B91C1C"];
+  seeded -> operational [label="  initial DRNG  ", style=dashed];
+}

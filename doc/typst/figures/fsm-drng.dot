@@ -1,0 +1,31 @@
+// Chapter 2: the states of one DRNG instance other than the prediction
+// resistance instance (struct esdm_drng).
+digraph drng {
+  graph [rankdir=TB, nodesep=0.55, ranksep=0.5, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF"];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=13, color="#334155", fillcolor="#FFFFFF",
+        fontcolor="#0F172A", margin="0.14,0.06"];
+  edge [color="#475569", arrowsize=0.6, fontname="Source Sans 3,",
+        fontsize=12, fontcolor="#475569"];
+  start [shape=point, width=0.12, color="#0F172A", fillcolor="#0F172A"];
+  unalloc [label="Not allocated", fillcolor="#F1F5F9"];
+  unseeded [label="Not fully seeded\nserves nothing"];
+  fresh [label="Fully seeded\nserves requests", fillcolor="#DBEAFE"];
+  due [label="Fully seeded, reseed due\nreseed threshold reached\nstill serves", fillcolor="#DBEAFE"];
+  spent [label="Fully seeded, budget spent\nmaximum reached, reseed not yet done\nserves nothing", fillcolor="#DBEAFE"];
+
+  { rank=same; start; unalloc; unseeded; }
+  start -> unalloc;
+  unalloc -> unseeded [label="  allocation  "];
+  unseeded -> unseeded [label="  seed below  \n  the full level  "];
+  unseeded -> fresh [label="  seed reaches  \n  the full level  "];
+  fresh -> due [label="  2²⁰ generates, 600 s,  \n  threshold of bits, forced  "];
+  due -> fresh [label="  reseed with  \n  full entropy  "];
+  due -> due [label="  reseed with  \n  the time only  "];
+  due -> spent [label="  maximum of bits,  \n  node DRNG with worker  "];
+  spent -> fresh [label="  worker reseeds  "];
+  due -> unseeded [label="  2³⁰ generates, or the  \n  maximum of bits with  \n  no worker to reseed  ", style=dashed, color="#B91C1C", fontcolor="#B91C1C"];
+  fresh -> unseeded [label="  esdm_reset,  \n  fork (child)  ", style=dashed, color="#B91C1C", fontcolor="#B91C1C"];
+  unseeded:n -> unalloc:n [label="  esdm_fini  "];
+}

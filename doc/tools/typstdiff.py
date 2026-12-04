@@ -14,7 +14,7 @@ OUT/.old, so that deleted content can still use its figures and data files.
 The merged files import the helper library typstdiff.typ (copied to OUT).
 Compile the result with OUT as the root:
 
-    typst compile --root OUT OUT/esdm.typ diff.pdf
+    typst compile --root OUT OUT/esdm-design.typ diff.pdf
 
 How the files are merged:
 
