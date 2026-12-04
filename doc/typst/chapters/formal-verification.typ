@@ -1442,7 +1442,7 @@ different #ac("DRNG", pl: true) collect through `esdm_aux_get_backtrack`, as
 `esdm_get_seed_buffers` does for each of them. The state under the pool lock
 is that of the code: the credit of the input hash, the blocks in their order
 with the credit of each, the flag that the input hash holds data
-(`hash_has_data`), the limit of the later credit (`creditable_bits`), the
+(`pool->hash_has_data`), the limit of the later credit (`creditable_bits`), the
 oversampling the content was collected with (`osr_bits`) and the flag of the
 #ac("XDRBG") that it is initialized for a seed. The operations follow the
 functions of the code:]
