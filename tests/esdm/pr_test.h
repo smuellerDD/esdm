@@ -33,6 +33,7 @@
 #include "esdm_config.h"
 #include "esdm_drng_mgr.h"
 #include "esdm_es_aux.h"
+#include "esdm_es_mgr.h"
 #include "esdm_logger.h"
 #include "es_rates.h"
 #include "helper.h"
@@ -93,6 +94,37 @@ static inline struct esdm_drng_stats test_pr_stats(void)
 }
 
 /* 0, 77 where the machine does not seed the ESDM, 1 on a failure */
+/*
+ * A source whose read failed waits for a working read, and every seeding
+ * collects for its sake, whatever the entropy available
+ * (esdm_get_seed_buffers()). The tests rely on a seeding that collects nothing
+ * below the security strength: they cannot run on a machine with such a
+ * source - an Arm CPU whose RNDRRS does not deliver at times, for example.
+ */
+static inline bool test_pr_source_fails(void)
+{
+	uint32_t es;
+
+	for_each_esdm_es (es) {
+		if (esdm_es[es]->read_failed && esdm_es[es]->read_failed()) {
+			printf("the entropy source %s fails its reads, every seeding collects: skipping\n",
+			       esdm_es[es]->name);
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * The result of a test, to be called before esdm_fini(): a source that began
+ * to fail its reads during the test explains a failure, see above. Not for a
+ * test that makes a source fail on purpose.
+ */
+static inline int test_pr_result(int ret)
+{
+	return (ret && ret != 77 && test_pr_source_fails()) ? 77 : ret;
+}
+
 static inline int test_pr_setup(void)
 {
 	static const uint8_t data[64] = { 1 };
@@ -126,6 +158,9 @@ static inline int test_pr_setup(void)
 	}
 
 	esdm_test_es_rates_zero();
+
+	if (test_pr_source_fails())
+		return 77;
 
 	/* A pool that never received data is credited with nothing */
 	if (esdm_pool_insert_aux(data, sizeof(data), 0)) {
