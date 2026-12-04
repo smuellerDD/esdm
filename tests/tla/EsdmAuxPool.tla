@@ -1,51 +1,95 @@
 ----------------------------- MODULE EsdmAuxPool -----------------------------
 (***************************************************************************)
 (* The auxiliary entropy pool, esdm/esdm_es_aux.c, at the granularity of   *)
-(* its locks and atomics: the pools with their lock and entropy count, the *)
-(* writers esdm_pool_insert_aux(), esdm_pool_add_entropy(),                *)
-(* esdm_pool_set_entropy(0), esdm_aux_init() and                           *)
+(* its lock and atomics: the one pool with its lock, the input hash, the   *)
+(* blocks, the XDRBG and the available entropy it publishes, the writers   *)
+(* esdm_pool_insert_aux(), esdm_pool_add_entropy(),                        *)
+(* esdm_pool_set_entropy(), esdm_aux_init() and                            *)
 (* esdm_set_write_wakeup_bits(), the seedings of the DRNGs that collect    *)
 (* from it at once through esdm_aux_get_backtrack(), and the readers of    *)
 (* the need for entropy, esdm_need_entropy(), on their own and as          *)
-(* esdm_shm_status_set_need_entropy() publishes it after an operation.     *)
-(* One step is one atomic variable access or one critical section; the     *)
-(* labels name the C functions they come from.                             *)
+(* esdm_shm_status_set_need_entropy() publishes it after an operation and  *)
+(* in every round of the ES monitor, esdm_aux_monitor().                   *)
+(* One step is one atomic variable access or one critical section, of an   *)
+(* extraction one chunk of output; the labels name the C functions they    *)
+(* come from.                                                              *)
+(*                                                                         *)
+(* The pool. Data inserted with entropy go into the input hash, which      *)
+(* counts their credit (hashEnt) up to a block and the oversampling. Its   *)
+(* digest then becomes a block, credited with what the input hash held     *)
+(* less the oversampling; the blocks are a FIFO of at most NB. An insert   *)
+(* closes the input hash only when it is full, an extraction also before.  *)
+(* An extraction generates its output in chunks of at most the security    *)
+(* strength: per chunk it takes as much from the oldest blocks, closing    *)
+(* the input hash early when the blocks are empty, and the chunk is        *)
+(* credited with what was taken. The XDRBG that generates the chunks also  *)
+(* absorbs what gets no credit. Data without credit go into the input hash *)
+(* as well, where a later credit of at most one block (creditable) raises  *)
+(* the credit of the input hash. The entropy the pool delivers is          *)
+(* published in the atomic avail under the lock; a reader that gets the    *)
+(* lock without waiting brings it up to date first.                        *)
 (*                                                                         *)
 (* Abstractions:                                                           *)
-(* - Entropy is counted in units: the digest size of a pool is Cap, the    *)
-(*   security strength of its XDRBG Str, the SP800-90C oversampling OsrU,  *)
-(*   and a build with ESDM_AUX_INPUT_HAS_FULL_ENTROPY has OsrU = 0.        *)
-(* - The XDRBG of a pool is its seed_initialized flag. An insert or        *)
-(*   extraction of the XOF may fail where XofFail says so, which discards  *)
-(*   the state. The data itself is left out: an insert carries at least    *)
-(*   as many bits as it is credited with.                                  *)
-(* - The pools start initialized for the seed: esdm_es_mgr_initialize()    *)
+(* - Entropy is counted in units: a block has Cap, the security strength   *)
+(*   of the XDRBG Str, the SP800-90C oversampling OsrU, and a build with   *)
+(*   ESDM_AUX_INPUT_HAS_FULL_ENTROPY has OsrU = 0. Data is as long as its  *)
+(*   credit where it has full entropy ("insf") and longer otherwise; the   *)
+(*   up to seven bits a block is longer than its credit are left out.      *)
+(* - The XDRBG is its seed_initialized flag (seeded): it has a state. An   *)
+(*   operation of the XOF may fail where XofFail says so, which discards   *)
+(*   the state and leaves the input hash and the blocks alone. Where       *)
+(*   HashFail says so, the input hash may fail: then every operation of    *)
+(*   the hash within one operation on the pool fails, which empties the    *)
+(*   input hash.                                                           *)
+(* - The pool starts initialized for the seed: esdm_es_mgr_initialize()    *)
 (*   inserts the seed and the personalization string before anything       *)
-(*   else. esdm_es_mgr_reinitialize() does not: after "reinit" a pool has  *)
-(*   no state until the next insert.                                       *)
+(*   else: the input hash holds data without credit. After "reinit",       *)
+(*   esdm_es_mgr_reinitialize(), the XDRBG has no state and the input hash *)
+(*   no data until the next data arrive.                                   *)
+(* - Time is the flags old of the blocks and hashOld of the input hash: a  *)
+(*   block or the input hash has reached its retirement time. The process  *)
+(*   "clk" sets them, Ages times: for any one block, which is the fuzz of  *)
+(*   esdm_aux_block_retire_time(), or for the input hash and with it every *)
+(*   block, as the input hash is younger than every block and is retired   *)
+(*   at the maximum age. An operation reads the clock once, with the lock  *)
+(*   held: time that passes during a critical section is time that passes  *)
+(*   after it, so "clk" steps while the lock is free only. A clock that    *)
+(*   fails and esdm_aux_block_max_age_set() are left out.                  *)
+(* - force_fips may flip at any time where Flips > 0                       *)
+(*   (esdm_config_force_fips_set()), switching the oversampling. An        *)
+(*   operation reads it once, in esdm_aux_drop_undersampled_entropy().     *)
 (* - The callers that trigger a seeding after an insert                    *)
 (*   (esdm_es_add_entropy()) are left out: they run after the pool lock is *)
 (*   dropped. The seedings are processes of their own, each one            *)
 (*   esdm_get_seed_buffers() of a DRNG, which holds the DRNG lock or none; *)
-(*   nothing takes a lock under a pool lock.                               *)
+(*   nothing takes a lock under the pool lock.                             *)
 (* - Of the shared memory status, the need flag alone is modelled, where   *)
 (*   Publish says so: esdm_shm_status_set_need_entropy() evaluates         *)
 (*   esdm_need_entropy() under its lock and stores the result. It is       *)
 (*   called by the operations as the code calls it, a seeding through      *)
-(*   esdm_writer_wakeup(), the setter of the threshold since its fix       *)
-(*   (WakePublishes). The semaphores and the waiters are the subject       *)
-(*   of EsdmShmStatus; the second, unlocked evaluation of                  *)
-(*   esdm_writer_wakeup() is a reader as the processes Readers are.        *)
-(* - esdm_pool_set_entropy() is called with 0 only (RNDCLEARPOOL,          *)
-(*   esdm_aux_reset()), as every caller in the tree does; esdm_aux_fini()  *)
-(*   and allocation failures are left out.                                 *)
-(* - force_fips may flip at any time where Flips > 0                       *)
-(*   (esdm_config_force_fips_set()), switching the oversampling. The flip  *)
-(*   publishes nothing, as in the code.                                    *)
+(*   esdm_writer_wakeup(); the switches WakePublishes, FailPublishes,      *)
+(*   AddPublishes and StirPublishes each remove one of these calls. The    *)
+(*   semaphores and the waiters are the subject of EsdmShmStatus; the      *)
+(*   second, unlocked evaluation of esdm_writer_wakeup() is a reader as    *)
+(*   the processes Readers are.                                            *)
+(* - The ES monitor (esdm_es_mgr_monitor_initialize()) is the process      *)
+(*   "mon", where Monitor says so: a round calls esdm_aux_monitor(), which *)
+(*   publishes the need. The monitor runs for as long as the ESDM does and *)
+(*   the other processes are bounded: it makes MonRounds rounds at any     *)
+(*   time and one more round once every other process has ended, which is  *)
+(*   the first round of the code after the last operation. Its interval    *)
+(*   is no time of the model, and its lock, which esdm_reinit() holds, is  *)
+(*   left out: the model has the rounds the lock excludes as well. Without *)
+(*   Monitor the model is a libesdm without esdm_init_monitor().           *)
+(* - esdm_aux_fini(), allocation failures and a pool without input hash    *)
+(*   are left out.                                                         *)
 (* - esdm_need_entropy() reads its operands in the order of the source:    *)
-(*   per pool the count and the oversampling, then the threshold, then the *)
-(*   pool size. C leaves the order of the operands of the comparison       *)
-(*   open.                                                                 *)
+(*   the available entropy, then the threshold. C leaves the order of the  *)
+(*   operands of the comparison open. The pool size the threshold is       *)
+(*   capped at is a constant. Reading the available entropy                *)
+(*   (esdm_aux_avail_entropy()) first tries the pool lock without waiting  *)
+(*   and, with it, drops the outdated entropy and publishes; this is one   *)
+(*   step, as it is one critical section.                                  *)
 (* - Writers, seeders and readers run a bounded number of operations and   *)
 (*   end in "Done"; every process is weakly fair, which suffices as a lock *)
 (*   is taken a bounded number of times.                                   *)
@@ -58,16 +102,20 @@
 EXTENDS Integers, FiniteSets, Sequences, TLC
 
 CONSTANTS
-    NP,         \* ESDM_NUM_AUX_POOLS
-    Cap,        \* esdm_get_digestsize(), entropy units
+    NB,         \* ESDM_AUX_BLOCKS, ESDM_NUM_AUX_BLOCKS
+    Cap,        \* ESDM_AUX_BLOCK_BITS, entropy units
     Str,        \* ESDM_XDRBG_SECURITY_STRENGTH_BITS, entropy units
     OsrU,       \* ESDM_OVERSAMPLE_ES_BITS, entropy units
     OsrInit,    \* esdm_es_oversampling() at start
     Flips,      \* how often force_fips flips
+    Ages,       \* how often a block or the input hash reaches its retirement
+                \* time
     Writers,    \* processes inserting and crediting
-    WOps,       \* what they do: "ins", "stir", "add", "clear", "reinit",
-                \* "wake" (esdm_set_write_wakeup_bits())
-    Credits,    \* entropy_bits of "ins" and "add", entropy units
+    WOps,       \* what they do: "ins" (data with less entropy than bits),
+                \* "insf" (data with full entropy), "stir" (data without
+                \* entropy), "add", "set", "clear" (esdm_pool_set_entropy(0)),
+                \* "reinit", "wake" (esdm_set_write_wakeup_bits())
+    Credits,    \* entropy_bits of "ins", "insf", "add", "set", entropy units
     WakeVals,   \* the thresholds "wake" asks for, entropy units
     MaxOps,     \* operations per writer
     Seeders,    \* seedings collecting from the aux source at once
@@ -76,100 +124,271 @@ CONSTANTS
     Readers,    \* threads evaluating esdm_need_entropy() on their own
     MaxReads,   \* evaluations per reader
     Publish,    \* the operations publish the need as the code does
-    XofFail,    \* the XOF may fail on an insert or an extraction
-    ThreshPerIter, \* esdm_aux_get_backtrack() evaluates its threshold per
-                   \* pool, as the code did before its fix
-    \* the fixes, FALSE for the code before them:
+    Monitor,    \* the ES monitor runs: esdm_init_monitor()
+    MonRounds,  \* its rounds next to the other processes
+    XofFail,    \* an operation of the XOF may fail
+    HashFail,   \* the input hash may fail
+    \* the calls that publish, FALSE for the code without them:
     WakePublishes, \* esdm_set_write_wakeup_bits() publishes the need
-    RawRoom,    \* esdm_pool_insert_aux() measures the room of a pool by the
-                \* raw count
-    OsrOnce,    \* esdm_aux_get_pool() reads the oversampling once
-    WakeCapRead, \* esdm_need_entropy() caps the threshold when it reads it
-    AddNeedsState, \* esdm_pool_add_entropy() credits a pool only while its
-                   \* XDRBG holds a state
     FailPublishes, \* esdm_pool_insert_aux() publishes the need when the
-                   \* insert failed and discarded the credit of the pool
-    OutCap      \* esdm_aux_get_pool() generates its output in blocks of at
-                \* most the security strength of the XDRBG, each credited
-                \* on its own, and the available entropy is what such blocks
-                \* deliver (esdm_aux_extractable())
+                   \* insert failed and lost the credit of the input hash
+    AddPublishes,  \* esdm_pool_add_entropy() publishes the need when it
+                   \* credits nothing
+    StirPublishes, \* esdm_pool_insert_aux() without entropy stores the
+                   \* available entropy and publishes the need when it
+                   \* failed
+    \* the rules of the pool, FALSE for the code without them:
+    FullBlocks, \* esdm_aux_insert_whole() does not close the input hash early
+                \* to make room: a block made on an insert is a full one
+    CreditLimit, \* the credits of esdm_pool_add_entropy() since the last
+                 \* insert of data without credit add up to one block at
+                 \* most, and an input hash without data gets none
+                 \* (creditable_bits)
+    OutCap      \* esdm_aux_get_pool() generates its output in chunks of at
+                \* most the security strength of the XDRBG, each credited on
+                \* its own
 
-Pools == 0..NP-1
 NoProc == "none"
 EnvProcs == IF Flips > 0 THEN {"env"} ELSE {}
-AllProcs == Writers \cup Seeders \cup Readers \cup EnvProcs
+ClkProcs == IF Ages > 0 THEN {"clk"} ELSE {}
+MonProcs == IF Monitor THEN {"mon"} ELSE {}
+AllProcs == Writers \cup Seeders \cup Readers \cup EnvProcs \cup ClkProcs
+            \cup MonProcs
 
-ASSUME WakeVals \subseteq 1..NP * Cap
+ASSUME NB >= 1
 ASSUME Str \in 1..Cap
+ASSUME OsrU \in 0..Cap
 
 Min(a, b) == IF a < b THEN a ELSE b
-RECURSIVE SumF(_, _)
-SumF(f, S) == IF S = {} THEN 0
-              ELSE LET x == CHOOSE x \in S : TRUE IN f[x] + SumF(f, S \ {x})
-\* esdm_reduce_by_osr() with the oversampling o
-Red(c, o) == IF c >= o THEN c - o ELSE 0
-\* esdm_aux_extractable() with the oversampling o: what the blocks of an
-\* extraction deliver for the count c, each at most Str and less the
-\* oversampling; before the fix one block took whatever was requested
-Ext(c, o) == IF OutCap
-             THEN (c \div (Str + o)) * Str + Red(c % (Str + o), o)
-             ELSE Red(c, o)
-\* esdm_pool_add_entropy_pool()
-AddCap(c, e) == IF e > Cap - Min(c, Cap) THEN Cap ELSE Min(c + e, Cap)
+\* esdm_aux_max_entropy(), esdm_avail_poolsize_aux()
+MaxEnt == NB * Cap
 XofOK == IF XofFail THEN BOOLEAN ELSE {TRUE}
+HashOK == IF HashFail THEN BOOLEAN ELSE {TRUE}
+InsertCloses == ~FullBlocks
+
+\* The one element of a set. The operators below bind what they use more
+\* than once as the element of a set of one, which TLC evaluates once, where
+\* it would evaluate a definition or an argument again at every use.
+Only(S) == CHOOSE x \in S : TRUE
+
+\* A block: its credit, and the ghosts o, the oversampling it was closed
+\* with, and old, its retirement time has come
+NewBlock(e, o) == [ent |-> e, o |-> o, old |-> FALSE]
+RECURSIVE BlkSum(_)
+BlkSum(bz) == Only({IF bs = << >> THEN 0
+                    ELSE Head(bs).ent + BlkSum(Tail(bs)) : bs \in {bz}})
+
+\* esdm_aux_hash_yield() and esdm_aux_hash_room() of an input hash that
+\* holds h with the oversampling o
+Yield(h, o) == Min(IF h > o THEN h - o ELSE 0, Cap)
+Room(h, o) == Cap + o - Min(h, Cap + o)
+\* esdm_aux_update_avail()
+AvailOf(bs, h, o) == Min(BlkSum(bs) + Yield(h, o), MaxEnt)
+
+\* The functions that change the input hash and the blocks work on a record
+\* P: the blocks b, the credit h of the input hash, d, the input hash holds
+\* data, and cr, the limit of the later credit; what they add to the ghosts
+\* osrLoss (ol), osrDue (od), capLoss (cl) and failLoss (fl); st, data go on
+\* to esdm_aux_stir(); hf, esdm_aux_hash_update() failed; c, what a later
+\* credit credited, and nd, it credited an input hash without data.
+PoolRec(bs, h, d, cr) ==
+    [b |-> bs, h |-> h, d |-> d, cr |-> cr, ol |-> 0, od |-> 0, cl |-> 0,
+     fl |-> 0, st |-> FALSE, hf |-> FALSE, c |-> 0, nd |-> FALSE]
+
+\* esdm_aux_hash_close(): the digest becomes the newest block, unless there
+\* is nothing to close - y, what the input hash yields, is 0 - or no block is
+\* free; a failing hash empties the input hash. An emptied input hash holds
+\* no data and nothing to credit later (esdm_aux_hash_reset()).
+CloseV(P, o, hok, y) ==
+    IF y = 0 \/ Len(P.b) >= NB THEN P
+    ELSE IF ~hok THEN [P EXCEPT !.h = 0, !.d = FALSE, !.cr = 0,
+                                !.fl = @ + P.h]
+    ELSE [P EXCEPT !.b = Append(@, NewBlock(y, o)), !.h = 0, !.d = FALSE,
+                   !.cr = 0, !.ol = @ + P.h - y, !.od = @ + o]
+Close(Pz, o, hok) ==
+    Only({CloseV(P, o, hok, Yield(P.h, o)) : P \in {Pz}})
+
+\* esdm_aux_hash_add() with a working hash: credit c, what there is room
+\* for, and close when full
+HashAddV(P, o, e, c) ==
+    Only({IF Room(Q.h, o) = 0 THEN Close(Q, o, TRUE) ELSE Q :
+          Q \in {[P EXCEPT !.h = @ + c, !.d = TRUE, !.cl = @ + e - c]}})
+HashAdd(Pz, o, e) ==
+    Only({HashAddV(P, o, e, Min(e, Room(P.h, o))) : P \in {Pz}})
+
+\* The input hash after esdm_aux_hash_update() failed
+HashFailed(P, e) ==
+    [P EXCEPT !.h = 0, !.d = FALSE, !.cr = 0, !.fl = @ + P.h + e,
+              !.hf = TRUE]
+
+\* esdm_aux_insert_whole(): the data go into the input hash as a whole and
+\* are credited with what it has room for; an input hash left full is closed
+\* first, and nothing is absorbed by a full input hash with no block free.
+\* Before the fix the input hash was closed first whenever it lacked the
+\* room for the entropy, which makes a short block.
+InsWholeV(P1, o, e, hok) ==
+    IF Room(P1.h, o) = 0 THEN [P1 EXCEPT !.cl = @ + e, !.st = TRUE]
+    ELSE IF ~hok THEN [HashFailed(P1, e) EXCEPT !.st = TRUE]
+    ELSE HashAdd(P1, o, e)
+InsWhole(Pz, o, e, hok) ==
+    Only({InsWholeV(P1, o, e, hok) :
+          P1 \in {IF Room(P.h, o) = 0 \/ (InsertCloses /\ e > Room(P.h, o))
+                  THEN Close(P, o, hok) ELSE P : P \in {Pz}}})
+
+\* esdm_aux_insert_full_entropy(): the input hash takes what it has room
+\* for, is closed, takes the next part; the rest is not absorbed. One round
+\* of its loop, on the pool S.p with S.n still to insert, P1 being the pool
+\* after an input hash left full was closed:
+InsRoundV(S, P1, o, hok, c) ==
+    IF S.n = 0 THEN S
+    ELSE IF Room(P1.h, o) = 0
+         THEN [p |-> [P1 EXCEPT !.cl = @ + S.n, !.st = TRUE], n |-> 0]
+    ELSE IF ~hok
+         THEN [p |-> [HashFailed(P1, S.n) EXCEPT !.st = TRUE], n |-> 0]
+    ELSE [p |-> HashAdd(P1, o, c), n |-> S.n - c]
+InsRoundP(S, P1, o, hok) ==
+    InsRoundV(S, P1, o, hok, Min(Room(P1.h, o), S.n))
+InsRound(Sz, o, hok) ==
+    Only({Only({InsRoundP(S, P1, o, hok) :
+                P1 \in {IF Room(S.p.h, o) = 0 THEN Close(S.p, o, hok)
+                        ELSE S.p}}) : S \in {Sz}})
+\* ... and the loop: every round but the last inserts at least one unit
+RECURSIVE InsLoop(_, _, _, _)
+InsLoop(Sz, o, hok, k) ==
+    IF k = 0 THEN Sz
+    ELSE Only({InsLoop(S, o, hok, k - 1) : S \in {InsRound(Sz, o, hok)}})
+InsFull(P, o, n, hok) == InsLoop([p |-> P, n |-> n], o, hok, n).p
+
+\* esdm_aux_stir(), the part of the input hash: the data without credit
+\* wait in it, and one block may be credited to them later
+StirHash(P, hok) ==
+    IF hok THEN [P EXCEPT !.d = TRUE, !.cr = Cap] ELSE HashFailed(P, 0)
+
+\* esdm_aux_credit(): raise the credit of the input hash by what is asked
+\* for, at most by what is left of the limit and by the room; an input hash
+\* left full is closed first, and one that is full then is closed. Before
+\* the fix there was no limit.
+CreditV(P1, o, hok, c) ==
+    IF c = 0 THEN P1
+    ELSE Only({IF Room(Q.h, o) = 0 THEN Close(Q, o, hok) ELSE Q :
+               Q \in {[P1 EXCEPT !.h = @ + c,
+                                 !.cr = IF CreditLimit THEN @ - c ELSE @,
+                                 !.c = c, !.nd = ~P1.d]}})
+Credit(Pz, o, e, hok) ==
+    Only({CreditV(P1, o, hok,
+                  Min(Min(e, IF CreditLimit THEN P1.cr ELSE Cap),
+                      Room(P1.h, o))) :
+          P1 \in {IF Room(P.h, o) = 0 THEN Close(P, o, hok) ELSE P :
+                  P \in {Pz}}})
+
+\* esdm_aux_blocks_take() on the blocks there are: n units from the oldest
+\* blocks; a block used up is removed
+RECURSIVE TakeBlocks(_, _)
+TakeV(bs, n, t) ==
+    Only({[b |-> T.b, got |-> t + T.got] :
+          T \in {TakeBlocks(IF t = Head(bs).ent THEN Tail(bs)
+                            ELSE << [Head(bs) EXCEPT !.ent = @ - t] >>
+                                 \o Tail(bs), n - t)}})
+TakeBlocks(bz, n) ==
+    Only({IF n = 0 \/ bs = << >> THEN [b |-> bs, got |-> 0]
+          ELSE TakeV(bs, n, Min(n, Head(bs).ent)) : bs \in {bz}})
+\* ... and the blocks it takes from
+RECURSIVE Touched(_, _)
+Touched(bz, n) ==
+    UNION {IF n = 0 \/ bs = << >> THEN {}
+           ELSE {Head(bs)}
+                \cup Touched(Tail(bs), n - Min(n, Head(bs).ent)) :
+           bs \in {bz}}
 
 (* --algorithm EsdmAuxPool {
 variables
-    count = [p \in Pools |-> 0],        \* aux_entropy_bits
-    seeded = [p \in Pools |-> TRUE],    \* xdrbg.seed_initialized
-    lock = [p \in Pools |-> NoProc],    \* pool->lock
-    osrOn = OsrInit,                    \* force_fips
+    blocks = << >>,             \* blocks[0 ... blocks_used - 1]
+    hashEnt = 0,                \* hash_ent_bits
+    hashOld = FALSE,            \* hash_time_s + the maximum age has come
+    poolOsr = IF OsrInit THEN OsrU ELSE 0,      \* osr_bits
+    hashData = TRUE,            \* hash_has_data
+    creditable = Cap,           \* creditable_bits
+    seeded = TRUE,              \* xdrbg.seed_initialized
+    lock = NoProc,              \* pool->lock
+    avail = 0,                  \* avail_bits
+    osrOn = OsrInit,            \* force_fips
     \* esdm_write_wakeup_bits, as esdm_set_wakeup_bits() starts it
-    wakeup = NP * Ext(Cap, IF OsrInit THEN OsrU ELSE 0),
-    needLock = NoProc,                  \* esdm_shm_need_lock
+    wakeup = MaxEnt,
+    needLock = NoProc,          \* esdm_shm_need_lock
     \* status->need_entropy, as esdm_aux_init() publishes it at start
-    needPub = NP * Ext(Cap, IF OsrInit THEN OsrU ELSE 0) > 0,
+    needPub = TRUE,
     \* the value an evaluation of esdm_need_entropy() returned, until its
     \* caller used it
     nres = [p \in AllProcs |-> FALSE],
-    \* ghosts: credit accepted, handed out, and lost to the cap, to a
-    \* failing XOF, to clearing and to the oversampling; properties violated
+    \* ghosts: credit accepted, handed out, and lost for want of room, to a
+    \* failing XOF or hash, to clearing, to the oversampling, to retirement
+    \* and to the oversampling switched on; the oversampling due for the
+    \* blocks closed; properties violated
     inTot = 0,
     outTot = 0,
     capLoss = 0,
     failLoss = 0,
     clearLoss = 0,
     osrLoss = 0,
-    \* ghost: the pool was emptied as a whole - cleared, re-initialized or
-    \* its state discarded - and not credited since
-    emptied = [p \in Pools |-> TRUE],
+    ageLoss = 0,
+    flipLoss = 0,
+    osrDue = 0,
+    \* ghost: what esdm_pool_add_entropy() credited since the last insert of
+    \* data without credit
+    since = 0,
     viol = {};
 
 define {
     Osr == IF osrOn THEN OsrU ELSE 0
-    \* esdm_aux_avail_entropy_pool()
-    Avail(c) == Ext(Min(Cap, c), Osr)
-    \* The room of a pool as esdm_pool_insert_aux() measures it
-    Room(c) == Cap - (IF RawRoom THEN Min(Cap, c) ELSE Avail(c))
-    \* esdm_aux_max_entropy(), esdm_avail_poolsize_aux()
-    MaxEnt == NP * Ext(Cap, Osr)
+    \* the credit the pool holds
+    Held == hashEnt + BlkSum(blocks)
+    Fresh(b) == ~b.old
+    \* esdm_aux_drop_outdated_entropy() with the oversampling o read: all
+    \* credit goes if the oversampling was switched on, else the blocks and
+    \* the input hash whose time has come
+    DropB(o) == IF o > poolOsr THEN << >> ELSE SelectSeq(blocks, Fresh)
+    \* ... which empties the input hash (esdm_aux_hash_reset())
+    HashDropped(o) == o > poolOsr \/ hashOld
+    DropH(o) == IF HashDropped(o) THEN 0 ELSE hashEnt
+    P0(o) == PoolRec(DropB(o), DropH(o), hashData /\ ~HashDropped(o),
+                     IF HashDropped(o) THEN 0 ELSE creditable)
+    FlipL(o) == IF o > poolOsr THEN Held ELSE 0
+    AgeL(o) == IF o > poolOsr THEN 0 ELSE Held - BlkSum(DropB(o)) - DropH(o)
 }
 
-\* esdm_need_entropy(): esdm_get_aux_ent() sums up the pools, reading per
-\* pool the count and then the oversampling; then the threshold is read and
-\* capped at the pool size, which reads the oversampling once more. Nothing
-\* is locked. The result is left in nres for the caller.
+\* Store the input hash and the blocks an operation leaves, which read the
+\* oversampling o and dropped the outdated entropy first
+macro Commit(P, o) {
+    osrLoss := osrLoss + P.ol;
+    osrDue := osrDue + P.od;
+    capLoss := capLoss + P.cl;
+    failLoss := failLoss + P.fl;
+    flipLoss := flipLoss + FlipL(o);
+    ageLoss := ageLoss + AgeL(o);
+    blocks := P.b;
+    hashEnt := P.h;
+    hashData := P.d;
+    creditable := P.cr;
+    hashOld := FALSE;
+    poolOsr := o;
+}
+
+\* esdm_need_entropy(): esdm_get_aux_ent() tries the pool lock without
+\* waiting (esdm_aux_avail_entropy()) and, if it gets it, drops the outdated
+\* entropy and publishes the available entropy, one critical section; then
+\* it reads the available entropy. Then the threshold is read and capped at
+\* the pool size. The result is left in nres for the caller.
 procedure need()
-    variables ni = 0, ncnt = 0, nsum = 0, nwk = 0;
+    variables ncnt = 0;
 {
-nd1: while (ni < NP) {
-         ncnt := Min(Cap, count[ni]);
-nd2:     nsum := nsum + Ext(ncnt, Osr);
-         ncnt := 0;
-         ni := ni + 1;
+nd0: if (lock = NoProc) {
+         with (o = Osr) {
+             Commit(P0(o), o);
+             avail := AvailOf(DropB(o), DropH(o), o);
+         };
      };
-nd3: nwk := wakeup;
-nd4: nres[self] := nsum < (IF WakeCapRead THEN Min(nwk, MaxEnt) ELSE nwk);
+nd1: ncnt := avail;
+nd2: nres[self] := ncnt < Min(wakeup, MaxEnt);
      return;
 }
 
@@ -186,41 +405,26 @@ pb2: needPub := nres[self];
      return;
 }
 
-\* esdm_pool_insert_aux() with entropy: select the pool with the most room,
-\* or the first one that takes all, reading the counts unlocked; insert
-\* under its lock (esdm_aux_pool_insert_locked()); publish the need
-procedure insert(ie)
-    variables ii = 0, maxRoom = 0, sel = 0;
+\* esdm_pool_insert_aux() with entropy, under the lock: drop the outdated
+\* entropy, insert into the input hash - split, if the data has full
+\* entropy -, pass what the input hash did not absorb on as data without
+\* credit (esdm_aux_stir()), publish the available entropy; then publish
+\* the need
+procedure insert(ie, ifull)
 {
-is1: while (ii < NP) {
-         with (room = Room(count[ii])) {
-             if (maxRoom < room) {
-                 maxRoom := room;
-                 sel := ii;
-             };
-             if (ie < room) ii := NP else ii := ii + 1;
-         };
-     };
-is2: await lock[sel] = NoProc;
-     with (ok \in XofOK, nc = AddCap(count[sel], ie)) {
+is1: await lock = NoProc;
+     with (o = Osr, hok \in HashOK, xok \in XofOK,
+           P1 = IF ifull THEN InsFull(P0(o), o, ie, hok)
+                ELSE InsWhole(P0(o), o, ie, hok),
+           P = IF P1.st /\ xok THEN StirHash(P1, hok) ELSE P1) {
          inTot := inTot + ie;
-         if (ok) {
-             \* lost to the cap while another pool had room for it all
-             if (nc - count[sel] < ie /\
-                 \E q \in Pools \ {sel} :
-                     lock[q] = NoProc /\ Cap - count[q] >= ie)
-                 viol := viol \cup {"LossWithRoom"};
-             capLoss := capLoss + ie - (nc - count[sel]);
-             count[sel] := nc;
-             seeded[sel] := TRUE;
-             emptied[sel] := FALSE;
-         } else {
-             failLoss := failLoss + count[sel] + ie;
-             count[sel] := 0;
-             seeded[sel] := FALSE;
-             emptied[sel] := TRUE;
+         Commit(P, o);
+         avail := AvailOf(P.b, P.h, o);
+         if (P1.st) {
+             seeded := xok;
+             if (xok /\ hok) since := 0;
          };
-         if (Publish /\ (ok \/ FailPublishes)) {
+         if (Publish /\ (~(P.hf \/ (P1.st /\ ~xok)) \/ FailPublishes)) {
              call publish();
              return;
          } else {
@@ -229,86 +433,91 @@ is2: await lock[sel] = NoProc;
      };
 }
 
-\* esdm_pool_insert_aux() without entropy: stir every pool, stopping at the
-\* first failure. Nothing is published unless a pool lost its credit.
+\* esdm_pool_insert_aux() without entropy (esdm_aux_stir()): the data stir
+\* the XDRBG and wait in the input hash, where one block may be credited to
+\* them later. Nothing is dropped, and neither the available entropy nor
+\* the need is published, as no credit changes - unless the XOF or the hash
+\* failed: a failing hash empties the input hash, so the available entropy
+\* is published under the lock and the need after it.
 procedure stir()
-    variables si = 0, sfail = FALSE;
 {
-st1: while (si < NP) {
-         await lock[si] = NoProc;
-         with (ok \in XofOK) {
-             if (ok) {
-                 seeded[si] := TRUE;
-                 si := si + 1;
-             } else {
-                 failLoss := failLoss + count[si];
-                 count[si] := 0;
-                 seeded[si] := FALSE;
-                 emptied[si] := TRUE;
-                 si := NP;
-                 sfail := TRUE;
-             };
+st1: await lock = NoProc;
+     with (xok \in XofOK, hok \in HashOK,
+           P = IF xok THEN StirHash(PoolRec(blocks, hashEnt, hashData,
+                                            creditable), hok)
+               ELSE PoolRec(blocks, hashEnt, hashData, creditable)) {
+         seeded := xok;
+         failLoss := failLoss + P.fl;
+         hashEnt := P.h;
+         hashData := P.d;
+         creditable := P.cr;
+         if (P.hf) hashOld := FALSE;
+         if (xok /\ hok) since := 0;
+         if (StirPublishes /\ ~(xok /\ hok))
+             avail := AvailOf(blocks, P.h, poolOsr);
+         if (Publish /\ StirPublishes /\ ~(xok /\ hok)) {
+             call publish();
+             return;
+         } else {
+             return;
          };
-     };
-     if (Publish /\ sfail /\ FailPublishes) {
-         call publish();
-         return;
-     } else {
-         return;
      };
 }
 
-\* esdm_pool_add_entropy(): RNDADDTOENTCNT credits the data of the first
-\* pool - where it holds any: a pool whose state was discarded or replaced
-\* has no data to credit. Without a credit nothing is published.
+\* esdm_pool_add_entropy(): RNDADDTOENTCNT credits the data that wait in
+\* the input hash without credit (esdm_aux_credit()). The need is published
+\* also without a credit: the call may have dropped outdated entropy.
 procedure add(ae)
 {
-ad1: await lock[0] = NoProc;
-     if (seeded[0] \/ ~AddNeedsState) {
-         with (nc = AddCap(count[0], ae)) {
-             inTot := inTot + ae;
-             capLoss := capLoss + ae - (nc - count[0]);
-             count[0] := nc;
-             emptied[0] := FALSE;
+ad1: await lock = NoProc;
+     with (o = Osr, hok \in HashOK, P = Credit(P0(o), o, ae, hok)) {
+         Commit(P, o);
+         avail := AvailOf(P.b, P.h, o);
+         if (P.c > 0) {
+             inTot := inTot + P.c;
+             since := since + P.c;
+             if (P.nd) viol := viol \cup {"CreditNoData"};
          };
+         if (Publish /\ (P.c > 0 \/ AddPublishes)) {
+             call publish();
+             return;
+         } else {
+             return;
+         };
+     };
+}
+
+\* esdm_pool_set_entropy(): the blocks are wiped and the credit of the
+\* input hash is withdrawn (RNDCLEARPOOL, esdm_aux_reset() with 0); the
+\* input hash keeps its data, to which one block may be credited again; a
+\* value above 0 is then credited as esdm_pool_add_entropy() does
+procedure set(se)
+{
+se1: await lock = NoProc;
+     with (o = Osr, hok \in HashOK,
+           E = [P0(o) EXCEPT !.b = << >>, !.h = 0,
+                             !.cr = IF P0(o).d THEN Cap ELSE 0],
+           P = IF se > 0 THEN Credit(E, o, se, hok) ELSE E) {
+         clearLoss := clearLoss + BlkSum(DropB(o)) + DropH(o);
+         Commit(P, o);
+         avail := AvailOf(P.b, P.h, o);
+         inTot := inTot + P.c;
+         since := P.c;
+         if (P.nd) viol := viol \cup {"CreditNoData"};
          if (Publish) {
              call publish();
              return;
          } else {
              return;
          };
-     } else {
-         return;
      };
 }
 
-\* esdm_pool_set_entropy(0): RNDCLEARPOOL, every pool under its lock
-procedure clear()
-    variables ci = 0;
-{
-cl1: while (ci < NP) {
-         await lock[ci] = NoProc;
-         clearLoss := clearLoss + count[ci];
-         count[ci] := 0;
-         emptied[ci] := TRUE;
-         ci := ci + 1;
-     };
-     if (Publish) {
-         call publish();
-         return;
-     } else {
-         return;
-     };
-}
-
-\* esdm_set_write_wakeup_bits(): the pool size is read, then the threshold
-\* stored, capped at it, and the need published, which the threshold is one
-\* side of
+\* esdm_set_write_wakeup_bits(): the threshold is stored, capped at the
+\* pool size, and the need published, which the threshold is one side of
 procedure wake(wv)
-    variables wm = 0;
 {
-wk1: wm := MaxEnt;
-wk2: wakeup := Min(wv, wm);
+wk1: wakeup := Min(wv, MaxEnt);
      if (Publish /\ WakePublishes) {
          call publish();
          return;
@@ -317,22 +526,23 @@ wk2: wakeup := Min(wv, wm);
      };
 }
 
-\* esdm_aux_init() as the reinit callback: a new XOF context and a zero
-\* count, under the pool lock; then esdm_set_wakeup_bits(), which reads the
-\* oversampling and stores the threshold, and the need is published
+\* esdm_aux_init() as the reinit callback: a new XOF context, an empty
+\* input hash, no blocks and the oversampling read, under the pool lock;
+\* then esdm_set_wakeup_bits() stores the threshold, and the need is
+\* published
 procedure reinit()
-    variables ri = 0, rm = 0;
 {
-ri1: while (ri < NP) {
-         await lock[ri] = NoProc;
-         clearLoss := clearLoss + count[ri];
-         count[ri] := 0;
-         seeded[ri] := FALSE;
-         emptied[ri] := TRUE;
-         ri := ri + 1;
-     };
-ri2: rm := Ext(Cap, Osr);
-ri3: wakeup := NP * rm;
+ri1: await lock = NoProc;
+     clearLoss := clearLoss + Held;
+     blocks := << >>;
+     hashEnt := 0;
+     hashOld := FALSE;
+     poolOsr := Osr;
+     hashData := FALSE;
+     creditable := 0;
+     seeded := FALSE;
+     avail := 0;
+ri2: wakeup := MaxEnt;
      if (Publish) {
          call publish();
          return;
@@ -341,91 +551,91 @@ ri3: wakeup := NP * rm;
      };
 }
 
-\* esdm_aux_get_backtrack(): look the pools over, each under its lock,
-\* keeping the lock of the first one that satisfies the request, else lock
-\* the one with the most entropy again; extract from it
-\* (esdm_aux_get_pool()), block by block. The caller, esdm_fill_seed_buffer(), publishes the
+\* esdm_aux_get_backtrack(): under the lock, drop the outdated entropy,
+\* generate the output chunk by chunk (esdm_aux_get_pool()) and publish the
+\* available entropy. The caller, esdm_get_seed_buffers(), publishes the
 \* need afterwards (esdm_writer_wakeup()).
 procedure extract(rq)
-    variables ei = 0, maxEnt = 0, pwm = 0, held = FALSE, thr = 0,
-              r = 0, o = 0, b = 0, coll = 0;
+    variables r = 0, eo = 0, out = 0, cred = 0, failed = FALSE;
 {
-ex0: thr := rq + Osr;
-ex1: while (ei < NP) {
-         await lock[ei] = NoProc;
-         with (av = Avail(count[ei]),
-               m = IF maxEnt < av THEN av ELSE maxEnt,
-               t = IF ThreshPerIter THEN rq + Osr ELSE thr) {
-             if (maxEnt < av) pwm := ei;
-             maxEnt := m;
-             if (t <= m) {
-                 lock[ei] := self;
-                 held := TRUE;
-                 ei := NP;
-             } else {
-                 ei := ei + 1;
+ex1: await lock = NoProc;
+     lock := self;
+     with (o = Osr) {
+         Commit(P0(o), o);
+         eo := o;
+     };
+     \* the request still to generate
+     r := Min(rq, Cap);
+     out := 0;
+     cred := 0;
+     failed := FALSE;
+     \* One chunk of at most the security strength; before the fix one
+     \* chunk took the request. esdm_aux_blocks_take(): from the oldest
+     \* blocks, and with these empty the input hash is closed early.
+     \* esdm_xdrbg_insert() and esdm_xdrbg_extract(): the chunk is generated
+     \* whatever was taken.
+exc: while (r > 0) {
+         with (b = IF OutCap THEN Min(r, Str) ELSE r,
+               hok \in HashOK, ok \in XofOK,
+               T = TakeBlocks(blocks, b),
+               y = IF T.b = << >> /\ T.got < b
+                   THEN Yield(hashEnt, poolOsr) ELSE 0,
+               closes = y > 0 /\ hok,
+               hfail = y > 0 /\ ~hok,
+               t2 = IF closes THEN Min(b - T.got, y) ELSE 0,
+               nb = IF closes /\ t2 < y
+                    THEN << NewBlock(y - t2, poolOsr) >> ELSE T.b,
+               got = T.got + t2,
+               tb = Touched(blocks, b),
+               h0 = hashEnt) {
+             blocks := nb;
+             if (closes \/ hfail) {
+                 hashEnt := 0;
+                 hashData := FALSE;
+                 creditable := 0;
              };
-         };
-     };
-ex2: if (~held) {
-         await lock[pwm] = NoProc;
-         lock[pwm] := self;
-     };
-ex3: viol := viol
-         \cup (IF lock[pwm] # self THEN {"ExtractUnlocked"} ELSE {})
-         \* the pool looked up is the one extracted from
-         \cup (IF \E q \in Pools : lock[q] \in {NoProc, self} /\
-                                   Avail(count[q]) > Avail(count[pwm]) /\
-                                   Avail(count[pwm]) < thr
-               THEN {"MaxAtExtract"} ELSE {});
-     if (~seeded[pwm]) {
-         goto ex6;
-     } else {
-         \* the request still to generate, and the oversampling read once
-         r := Min(rq, Cap);
-         o := Osr;
-     };
-     \* One reseed and one generate of the XDRBG per block of at most its
-     \* security strength; before the fix one block took the request.
-     \* Drain the count for the block: atomic_exchange()
-exb: while (r > 0) {
-         b := IF OutCap THEN Min(r, Str) ELSE r;
-         coll := Min(Cap, count[pwm]);
-         count[pwm] := 0;
-         \* put the overflow back: atomic_fetch_add()
-ex4:     if (coll > b + o) {
-             count[pwm] := count[pwm] + coll - (b + o);
-             coll := b + o;
-         };
-         \* discount the oversampling, read once more unless OsrOnce
-ex5:     with (red = Red(coll, IF OsrOnce THEN o ELSE Osr), ok \in XofOK) {
+             osrLoss := osrLoss + (IF closes THEN h0 - y ELSE 0);
+             osrDue := osrDue + (IF closes THEN poolOsr ELSE 0);
              if (ok) {
-                 outTot := outTot + red;
-                 osrLoss := osrLoss + coll - red;
-                 \* never more credit than bits of output of the block,
-                 \* nor than the security strength of the XDRBG
+                 seeded := TRUE;
+                 cred := cred + got;
+                 failLoss := failLoss + (IF hfail THEN h0 ELSE 0);
+                 \* never more credit than bits of output of the chunk, nor
+                 \* than the security strength of the XDRBG; none from a
+                 \* block or an input hash that is outdated
                  viol := viol
-                     \cup (IF red > b THEN {"OverOutput"} ELSE {})
-                     \cup (IF red > Str THEN {"OverStrength"} ELSE {});
+                     \cup (IF got > b THEN {"OverOutput"} ELSE {})
+                     \cup (IF got > Str THEN {"OverStrength"} ELSE {})
+                     \cup (IF (\E k \in tb : k.old) \/
+                              (closes /\ hashOld)
+                           THEN {"Retired"} ELSE {})
+                     \cup (IF (\E k \in tb : k.o < eo) \/
+                              (closes /\ poolOsr < eo)
+                           THEN {"Undersampled"} ELSE {});
                  r := r - b;
+                 out := out + b;
              } else {
-                 \* esdm_xdrbg_extract() failed: the state and its credit
-                 \* go, and the request ends
-                 failLoss := failLoss + count[pwm] + coll;
-                 count[pwm] := 0;
-                 seeded[pwm] := FALSE;
-                 emptied[pwm] := TRUE;
+                 \* the XOF failed: the XDRBG discards its state, the
+                 \* output is wiped with the credit of its earlier chunks,
+                 \* what was taken for this chunk is lost, and the request
+                 \* ends; the blocks that remain and the input hash keep
+                 \* their credit
+                 failLoss := failLoss + cred + got
+                             + (IF hfail THEN h0 ELSE 0);
+                 seeded := FALSE;
                  r := 0;
+                 out := 0;
+                 cred := 0;
+                 failed := TRUE;
              };
-             coll := 0;
-             b := 0;
          };
      };
-ex6: if (lock[pwm] = self) {
-         lock[pwm] := NoProc;
-     } else {
-         viol := viol \cup {"UnlockOwned"};
-     };
+ex9: avail := AvailOf(blocks, hashEnt, poolOsr);
+     lock := NoProc;
+     outTot := outTot + cred;
+     \* output of the length requested unless the XOF failed
+     if (~failed /\ out # Min(rq, Cap))
+         viol := viol \cup {"NoOutput"};
      if (Publish) {
          call publish();
          return;
@@ -441,13 +651,17 @@ wr0: while (nw < MaxOps) {
          nw := nw + 1;
          with (op \in WOps) {
              if (op = "ins") {
-                 with (cr \in Credits) call insert(cr);
+                 with (cr \in Credits) call insert(cr, FALSE);
+             } else if (op = "insf") {
+                 with (cr \in Credits) call insert(cr, TRUE);
              } else if (op = "stir") {
                  call stir();
              } else if (op = "add") {
                  with (cr \in Credits) call add(cr);
+             } else if (op = "set") {
+                 with (cr \in Credits) call set(cr);
              } else if (op = "clear") {
-                 call clear();
+                 call set(0);
              } else if (op = "wake") {
                  with (v \in WakeVals) call wake(v);
              } else {
@@ -487,42 +701,92 @@ en0: while (nf < Flips) {
      };
 }
 
+\* The clock: the retirement time of a block comes, or the one of the input
+\* hash and hence of every block; or nothing is due
+fair process (ck \in ClkProcs)
+    variables na = 0;
+{
+ag0: while (na < Ages) {
+         await lock = NoProc;
+         na := na + 1;
+         either {
+             skip;
+         } or {
+             with (i \in {j \in 1..Len(blocks) : ~blocks[j].old})
+                 blocks[i].old := TRUE;
+         } or {
+             await hashEnt > 0 /\ ~hashOld;
+             hashOld := TRUE;
+             blocks := [j \in 1..Len(blocks) |->
+                           [blocks[j] EXCEPT !.old = TRUE]];
+         };
+     };
+}
+
+\* The ES monitor: every round calls esdm_aux_monitor(), which publishes the
+\* need. MonRounds rounds run next to the other processes, and one round
+\* follows their last step.
+fair process (mo \in MonProcs)
+    variables nm = 0;
+{
+mo0: while (nm < MonRounds) {
+         nm := nm + 1;
+         call publish();
+     };
+mo1: await \A p \in AllProcs \ MonProcs : pc[p] = "Done";
+     call publish();
+}
+
 } *)
 \* BEGIN TRANSLATION
 CONSTANT defaultInitValue
-VARIABLES count, seeded, lock, osrOn, wakeup, needLock, needPub, nres, inTot, 
-          outTot, capLoss, failLoss, clearLoss, osrLoss, emptied, viol, pc, 
-          stack
+VARIABLES blocks, hashEnt, hashOld, poolOsr, hashData, creditable, seeded, 
+          lock, avail, osrOn, wakeup, needLock, needPub, nres, inTot, outTot, 
+          capLoss, failLoss, clearLoss, osrLoss, ageLoss, flipLoss, osrDue, 
+          since, viol, pc, stack
 
 (* define statement *)
 Osr == IF osrOn THEN OsrU ELSE 0
 
-Avail(c) == Ext(Min(Cap, c), Osr)
+Held == hashEnt + BlkSum(blocks)
+Fresh(b) == ~b.old
 
-Room(c) == Cap - (IF RawRoom THEN Min(Cap, c) ELSE Avail(c))
 
-MaxEnt == NP * Ext(Cap, Osr)
 
-VARIABLES ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-          wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, ns, 
-          nr, nf
+DropB(o) == IF o > poolOsr THEN << >> ELSE SelectSeq(blocks, Fresh)
 
-vars == << count, seeded, lock, osrOn, wakeup, needLock, needPub, nres, inTot, 
-           outTot, capLoss, failLoss, clearLoss, osrLoss, emptied, viol, pc, 
-           stack, ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, ae, 
-           ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, 
-           nw, ns, nr, nf >>
+HashDropped(o) == o > poolOsr \/ hashOld
+DropH(o) == IF HashDropped(o) THEN 0 ELSE hashEnt
+P0(o) == PoolRec(DropB(o), DropH(o), hashData /\ ~HashDropped(o),
+                 IF HashDropped(o) THEN 0 ELSE creditable)
+FlipL(o) == IF o > poolOsr THEN Held ELSE 0
+AgeL(o) == IF o > poolOsr THEN 0 ELSE Held - BlkSum(DropB(o)) - DropH(o)
 
-ProcSet == (Writers) \cup (Seeders) \cup (Readers) \cup (EnvProcs)
+VARIABLES ncnt, ie, ifull, ae, se, wv, rq, r, eo, out, cred, failed, nw, ns, 
+          nr, nf, na, nm
+
+vars == << blocks, hashEnt, hashOld, poolOsr, hashData, creditable, seeded, 
+           lock, avail, osrOn, wakeup, needLock, needPub, nres, inTot, outTot, 
+           capLoss, failLoss, clearLoss, osrLoss, ageLoss, flipLoss, osrDue, 
+           since, viol, pc, stack, ncnt, ie, ifull, ae, se, wv, rq, r, eo, 
+           out, cred, failed, nw, ns, nr, nf, na, nm >>
+
+ProcSet == (Writers) \cup (Seeders) \cup (Readers) \cup (EnvProcs) \cup (ClkProcs) \cup (MonProcs)
 
 Init == (* Global variables *)
-        /\ count = [p \in Pools |-> 0]
-        /\ seeded = [p \in Pools |-> TRUE]
-        /\ lock = [p \in Pools |-> NoProc]
+        /\ blocks = << >>
+        /\ hashEnt = 0
+        /\ hashOld = FALSE
+        /\ poolOsr = IF OsrInit THEN OsrU ELSE 0
+        /\ hashData = TRUE
+        /\ creditable = Cap
+        /\ seeded = TRUE
+        /\ lock = NoProc
+        /\ avail = 0
         /\ osrOn = OsrInit
-        /\ wakeup = NP * Ext(Cap, IF OsrInit THEN OsrU ELSE 0)
+        /\ wakeup = MaxEnt
         /\ needLock = NoProc
-        /\ needPub = (NP * Ext(Cap, IF OsrInit THEN OsrU ELSE 0) > 0)
+        /\ needPub = TRUE
         /\ nres = [p \in AllProcs |-> FALSE]
         /\ inTot = 0
         /\ outTot = 0
@@ -530,42 +794,29 @@ Init == (* Global variables *)
         /\ failLoss = 0
         /\ clearLoss = 0
         /\ osrLoss = 0
-        /\ emptied = [p \in Pools |-> TRUE]
+        /\ ageLoss = 0
+        /\ flipLoss = 0
+        /\ osrDue = 0
+        /\ since = 0
         /\ viol = {}
         (* Procedure need *)
-        /\ ni = [ self \in ProcSet |-> 0]
         /\ ncnt = [ self \in ProcSet |-> 0]
-        /\ nsum = [ self \in ProcSet |-> 0]
-        /\ nwk = [ self \in ProcSet |-> 0]
         (* Procedure insert *)
         /\ ie = [ self \in ProcSet |-> defaultInitValue]
-        /\ ii = [ self \in ProcSet |-> 0]
-        /\ maxRoom = [ self \in ProcSet |-> 0]
-        /\ sel = [ self \in ProcSet |-> 0]
-        (* Procedure stir *)
-        /\ si = [ self \in ProcSet |-> 0]
-        /\ sfail = [ self \in ProcSet |-> FALSE]
+        /\ ifull = [ self \in ProcSet |-> defaultInitValue]
         (* Procedure add *)
         /\ ae = [ self \in ProcSet |-> defaultInitValue]
-        (* Procedure clear *)
-        /\ ci = [ self \in ProcSet |-> 0]
+        (* Procedure set *)
+        /\ se = [ self \in ProcSet |-> defaultInitValue]
         (* Procedure wake *)
         /\ wv = [ self \in ProcSet |-> defaultInitValue]
-        /\ wm = [ self \in ProcSet |-> 0]
-        (* Procedure reinit *)
-        /\ ri = [ self \in ProcSet |-> 0]
-        /\ rm = [ self \in ProcSet |-> 0]
         (* Procedure extract *)
         /\ rq = [ self \in ProcSet |-> defaultInitValue]
-        /\ ei = [ self \in ProcSet |-> 0]
-        /\ maxEnt = [ self \in ProcSet |-> 0]
-        /\ pwm = [ self \in ProcSet |-> 0]
-        /\ held = [ self \in ProcSet |-> FALSE]
-        /\ thr = [ self \in ProcSet |-> 0]
         /\ r = [ self \in ProcSet |-> 0]
-        /\ o = [ self \in ProcSet |-> 0]
-        /\ b = [ self \in ProcSet |-> 0]
-        /\ coll = [ self \in ProcSet |-> 0]
+        /\ eo = [ self \in ProcSet |-> 0]
+        /\ out = [ self \in ProcSet |-> 0]
+        /\ cred = [ self \in ProcSet |-> 0]
+        /\ failed = [ self \in ProcSet |-> FALSE]
         (* Process w *)
         /\ nw = [self \in Writers |-> 0]
         (* Process s *)
@@ -574,84 +825,85 @@ Init == (* Global variables *)
         /\ nr = [self \in Readers |-> 0]
         (* Process en *)
         /\ nf = [self \in EnvProcs |-> 0]
+        (* Process ck *)
+        /\ na = [self \in ClkProcs |-> 0]
+        (* Process mo *)
+        /\ nm = [self \in MonProcs |-> 0]
         /\ stack = [self \in ProcSet |-> << >>]
         /\ pc = [self \in ProcSet |-> CASE self \in Writers -> "wr0"
                                         [] self \in Seeders -> "sd0"
                                         [] self \in Readers -> "rd0"
-                                        [] self \in EnvProcs -> "en0"]
+                                        [] self \in EnvProcs -> "en0"
+                                        [] self \in ClkProcs -> "ag0"
+                                        [] self \in MonProcs -> "mo0"]
+
+nd0(self) == /\ pc[self] = "nd0"
+             /\ IF lock = NoProc
+                   THEN /\ LET o == Osr IN
+                             /\ osrLoss' = osrLoss + (P0(o)).ol
+                             /\ osrDue' = osrDue + (P0(o)).od
+                             /\ capLoss' = capLoss + (P0(o)).cl
+                             /\ failLoss' = failLoss + (P0(o)).fl
+                             /\ flipLoss' = flipLoss + FlipL(o)
+                             /\ ageLoss' = ageLoss + AgeL(o)
+                             /\ blocks' = (P0(o)).b
+                             /\ hashEnt' = (P0(o)).h
+                             /\ hashData' = (P0(o)).d
+                             /\ creditable' = (P0(o)).cr
+                             /\ hashOld' = FALSE
+                             /\ poolOsr' = o
+                             /\ avail' = AvailOf(DropB(o), DropH(o), o)
+                   ELSE /\ TRUE
+                        /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, 
+                                        hashData, creditable, avail, capLoss, 
+                                        failLoss, osrLoss, ageLoss, flipLoss, 
+                                        osrDue >>
+             /\ pc' = [pc EXCEPT ![self] = "nd1"]
+             /\ UNCHANGED << seeded, lock, osrOn, wakeup, needLock, needPub, 
+                             nres, inTot, outTot, clearLoss, since, viol, 
+                             stack, ncnt, ie, ifull, ae, se, wv, rq, r, eo, 
+                             out, cred, failed, nw, ns, nr, nf, na, nm >>
 
 nd1(self) == /\ pc[self] = "nd1"
-             /\ IF ni[self] < NP
-                   THEN /\ ncnt' = [ncnt EXCEPT ![self] = Min(Cap, count[ni[self]])]
-                        /\ pc' = [pc EXCEPT ![self] = "nd2"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "nd3"]
-                        /\ ncnt' = ncnt
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, stack, ni, 
-                             nsum, nwk, ie, ii, maxRoom, sel, si, sfail, ae, 
-                             ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, b, coll, nw, ns, nr, nf >>
+             /\ ncnt' = [ncnt EXCEPT ![self] = avail]
+             /\ pc' = [pc EXCEPT ![self] = "nd2"]
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, nres, inTot, outTot, capLoss, 
+                             failLoss, clearLoss, osrLoss, ageLoss, flipLoss, 
+                             osrDue, since, viol, stack, ie, ifull, ae, se, wv, 
+                             rq, r, eo, out, cred, failed, nw, ns, nr, nf, na, 
+                             nm >>
 
 nd2(self) == /\ pc[self] = "nd2"
-             /\ nsum' = [nsum EXCEPT ![self] = nsum[self] + Ext(ncnt[self], Osr)]
-             /\ ncnt' = [ncnt EXCEPT ![self] = 0]
-             /\ ni' = [ni EXCEPT ![self] = ni[self] + 1]
-             /\ pc' = [pc EXCEPT ![self] = "nd1"]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, stack, nwk, ie, 
-                             ii, maxRoom, sel, si, sfail, ae, ci, wv, wm, ri, 
-                             rm, rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, 
-                             nw, ns, nr, nf >>
-
-nd3(self) == /\ pc[self] = "nd3"
-             /\ nwk' = [nwk EXCEPT ![self] = wakeup]
-             /\ pc' = [pc EXCEPT ![self] = "nd4"]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, stack, ni, 
-                             ncnt, nsum, ie, ii, maxRoom, sel, si, sfail, ae, 
-                             ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, b, coll, nw, ns, nr, nf >>
-
-nd4(self) == /\ pc[self] = "nd4"
-             /\ nres' = [nres EXCEPT ![self] = nsum[self] < (IF WakeCapRead THEN Min(nwk[self], MaxEnt) ELSE nwk[self])]
+             /\ nres' = [nres EXCEPT ![self] = ncnt[self] < Min(wakeup, MaxEnt)]
              /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ ni' = [ni EXCEPT ![self] = Head(stack[self]).ni]
              /\ ncnt' = [ncnt EXCEPT ![self] = Head(stack[self]).ncnt]
-             /\ nsum' = [nsum EXCEPT ![self] = Head(stack[self]).nsum]
-             /\ nwk' = [nwk EXCEPT ![self] = Head(stack[self]).nwk]
              /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, ie, ii, 
-                             maxRoom, sel, si, sfail, ae, ci, wv, wm, ri, rm, 
-                             rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, 
-                             ns, nr, nf >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, inTot, outTot, capLoss, 
+                             failLoss, clearLoss, osrLoss, ageLoss, flipLoss, 
+                             osrDue, since, viol, ie, ifull, ae, se, wv, rq, r, 
+                             eo, out, cred, failed, nw, ns, nr, nf, na, nm >>
 
-need(self) == nd1(self) \/ nd2(self) \/ nd3(self) \/ nd4(self)
+need(self) == nd0(self) \/ nd1(self) \/ nd2(self)
 
 pb1(self) == /\ pc[self] = "pb1"
              /\ needLock = NoProc
              /\ needLock' = self
              /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "need",
                                                       pc        |->  "pb2",
-                                                      ni        |->  ni[self],
-                                                      ncnt      |->  ncnt[self],
-                                                      nsum      |->  nsum[self],
-                                                      nwk       |->  nwk[self] ] >>
+                                                      ncnt      |->  ncnt[self] ] >>
                                                   \o stack[self]]
-             /\ ni' = [ni EXCEPT ![self] = 0]
              /\ ncnt' = [ncnt EXCEPT ![self] = 0]
-             /\ nsum' = [nsum EXCEPT ![self] = 0]
-             /\ nwk' = [nwk EXCEPT ![self] = 0]
-             /\ pc' = [pc EXCEPT ![self] = "nd1"]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needPub, nres, 
-                             inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, viol, ie, ii, maxRoom, sel, si, 
-                             sfail, ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
+             /\ pc' = [pc EXCEPT ![self] = "nd0"]
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needPub, nres, inTot, outTot, capLoss, failLoss, 
+                             clearLoss, osrLoss, ageLoss, flipLoss, osrDue, 
+                             since, viol, ie, ifull, ae, se, wv, rq, r, eo, 
+                             out, cred, failed, nw, ns, nr, nf, na, nm >>
 
 pb2(self) == /\ pc[self] = "pb2"
              /\ needPub' = nres[self]
@@ -659,422 +911,365 @@ pb2(self) == /\ pc[self] = "pb2"
              /\ needLock' = NoProc
              /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
              /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, inTot, outTot, 
-                             capLoss, failLoss, clearLoss, osrLoss, emptied, 
-                             viol, ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, 
-                             si, sfail, ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             inTot, outTot, capLoss, failLoss, clearLoss, 
+                             osrLoss, ageLoss, flipLoss, osrDue, since, viol, 
+                             ncnt, ie, ifull, ae, se, wv, rq, r, eo, out, cred, 
+                             failed, nw, ns, nr, nf, na, nm >>
 
 publish(self) == pb1(self) \/ pb2(self)
 
 is1(self) == /\ pc[self] = "is1"
-             /\ IF ii[self] < NP
-                   THEN /\ LET room == Room(count[ii[self]]) IN
-                             /\ IF maxRoom[self] < room
-                                   THEN /\ maxRoom' = [maxRoom EXCEPT ![self] = room]
-                                        /\ sel' = [sel EXCEPT ![self] = ii[self]]
-                                   ELSE /\ TRUE
-                                        /\ UNCHANGED << maxRoom, sel >>
-                             /\ IF ie[self] < room
-                                   THEN /\ ii' = [ii EXCEPT ![self] = NP]
-                                   ELSE /\ ii' = [ii EXCEPT ![self] = ii[self] + 1]
-                        /\ pc' = [pc EXCEPT ![self] = "is1"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "is2"]
-                        /\ UNCHANGED << ii, maxRoom, sel >>
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, stack, ni, 
-                             ncnt, nsum, nwk, ie, si, sfail, ae, ci, wv, wm, 
-                             ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, b, 
-                             coll, nw, ns, nr, nf >>
-
-is2(self) == /\ pc[self] = "is2"
-             /\ lock[sel[self]] = NoProc
-             /\ \E ok \in XofOK:
-                  LET nc == AddCap(count[sel[self]], ie[self]) IN
-                    /\ inTot' = inTot + ie[self]
-                    /\ IF ok
-                          THEN /\ IF nc - count[sel[self]] < ie[self] /\
-                                     \E q \in Pools \ {sel[self]} :
-                                         lock[q] = NoProc /\ Cap - count[q] >= ie[self]
-                                     THEN /\ viol' = (viol \cup {"LossWithRoom"})
-                                     ELSE /\ TRUE
-                                          /\ viol' = viol
-                               /\ capLoss' = capLoss + ie[self] - (nc - count[sel[self]])
-                               /\ count' = [count EXCEPT ![sel[self]] = nc]
-                               /\ seeded' = [seeded EXCEPT ![sel[self]] = TRUE]
-                               /\ emptied' = [emptied EXCEPT ![sel[self]] = FALSE]
-                               /\ UNCHANGED failLoss
-                          ELSE /\ failLoss' = failLoss + count[sel[self]] + ie[self]
-                               /\ count' = [count EXCEPT ![sel[self]] = 0]
-                               /\ seeded' = [seeded EXCEPT ![sel[self]] = FALSE]
-                               /\ emptied' = [emptied EXCEPT ![sel[self]] = TRUE]
-                               /\ UNCHANGED << capLoss, viol >>
-                    /\ IF Publish /\ (ok \/ FailPublishes)
-                          THEN /\ /\ ii' = [ii EXCEPT ![self] = Head(stack[self]).ii]
-                                  /\ maxRoom' = [maxRoom EXCEPT ![self] = Head(stack[self]).maxRoom]
-                                  /\ sel' = [sel EXCEPT ![self] = Head(stack[self]).sel]
-                                  /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
-                                                                           pc        |->  Head(stack[self]).pc ] >>
-                                                                       \o Tail(stack[self])]
-                               /\ pc' = [pc EXCEPT ![self] = "pb1"]
-                               /\ ie' = ie
-                          ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                               /\ ii' = [ii EXCEPT ![self] = Head(stack[self]).ii]
-                               /\ maxRoom' = [maxRoom EXCEPT ![self] = Head(stack[self]).maxRoom]
-                               /\ sel' = [sel EXCEPT ![self] = Head(stack[self]).sel]
-                               /\ ie' = [ie EXCEPT ![self] = Head(stack[self]).ie]
-                               /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
+             /\ lock = NoProc
+             /\ LET o == Osr IN
+                  \E hok \in HashOK:
+                    \E xok \in XofOK:
+                      LET P1 == IF ifull[self] THEN InsFull(P0(o), o, ie[self], hok)
+                                ELSE InsWhole(P0(o), o, ie[self], hok) IN
+                        LET P == IF P1.st /\ xok THEN StirHash(P1, hok) ELSE P1 IN
+                          /\ inTot' = inTot + ie[self]
+                          /\ osrLoss' = osrLoss + P.ol
+                          /\ osrDue' = osrDue + P.od
+                          /\ capLoss' = capLoss + P.cl
+                          /\ failLoss' = failLoss + P.fl
+                          /\ flipLoss' = flipLoss + FlipL(o)
+                          /\ ageLoss' = ageLoss + AgeL(o)
+                          /\ blocks' = P.b
+                          /\ hashEnt' = P.h
+                          /\ hashData' = P.d
+                          /\ creditable' = P.cr
+                          /\ hashOld' = FALSE
+                          /\ poolOsr' = o
+                          /\ avail' = AvailOf(P.b, P.h, o)
+                          /\ IF P1.st
+                                THEN /\ seeded' = xok
+                                     /\ IF xok /\ hok
+                                           THEN /\ since' = 0
+                                           ELSE /\ TRUE
+                                                /\ since' = since
+                                ELSE /\ TRUE
+                                     /\ UNCHANGED << seeded, since >>
+                          /\ IF Publish /\ (~(P.hf \/ (P1.st /\ ~xok)) \/ FailPublishes)
+                                THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
+                                                                              pc        |->  Head(stack[self]).pc ] >>
+                                                                          \o Tail(stack[self])]
+                                     /\ pc' = [pc EXCEPT ![self] = "pb1"]
+                                     /\ UNCHANGED << ie, ifull >>
+                                ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
+                                     /\ ie' = [ie EXCEPT ![self] = Head(stack[self]).ie]
+                                     /\ ifull' = [ifull EXCEPT ![self] = Head(stack[self]).ifull]
+                                     /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
              /\ UNCHANGED << lock, osrOn, wakeup, needLock, needPub, nres, 
-                             outTot, clearLoss, osrLoss, ni, ncnt, nsum, nwk, 
-                             si, sfail, ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
+                             outTot, clearLoss, viol, ncnt, ae, se, wv, rq, r, 
+                             eo, out, cred, failed, nw, ns, nr, nf, na, nm >>
 
-insert(self) == is1(self) \/ is2(self)
+insert(self) == is1(self)
 
 st1(self) == /\ pc[self] = "st1"
-             /\ IF si[self] < NP
-                   THEN /\ lock[si[self]] = NoProc
-                        /\ \E ok \in XofOK:
-                             IF ok
-                                THEN /\ seeded' = [seeded EXCEPT ![si[self]] = TRUE]
-                                     /\ si' = [si EXCEPT ![self] = si[self] + 1]
-                                     /\ UNCHANGED << count, failLoss, emptied, 
-                                                     sfail >>
-                                ELSE /\ failLoss' = failLoss + count[si[self]]
-                                     /\ count' = [count EXCEPT ![si[self]] = 0]
-                                     /\ seeded' = [seeded EXCEPT ![si[self]] = FALSE]
-                                     /\ emptied' = [emptied EXCEPT ![si[self]] = TRUE]
-                                     /\ si' = [si EXCEPT ![self] = NP]
-                                     /\ sfail' = [sfail EXCEPT ![self] = TRUE]
-                        /\ pc' = [pc EXCEPT ![self] = "st1"]
-                        /\ stack' = stack
-                   ELSE /\ IF Publish /\ sfail[self] /\ FailPublishes
-                              THEN /\ /\ sfail' = [sfail EXCEPT ![self] = Head(stack[self]).sfail]
-                                      /\ si' = [si EXCEPT ![self] = Head(stack[self]).si]
-                                      /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
-                                                                               pc        |->  Head(stack[self]).pc ] >>
-                                                                           \o Tail(stack[self])]
-                                   /\ pc' = [pc EXCEPT ![self] = "pb1"]
-                              ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                   /\ si' = [si EXCEPT ![self] = Head(stack[self]).si]
-                                   /\ sfail' = [sfail EXCEPT ![self] = Head(stack[self]).sfail]
-                                   /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                        /\ UNCHANGED << count, seeded, failLoss, emptied >>
-             /\ UNCHANGED << lock, osrOn, wakeup, needLock, needPub, nres, 
-                             inTot, outTot, capLoss, clearLoss, osrLoss, viol, 
-                             ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, ae, ci, 
-                             wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, 
-                             o, b, coll, nw, ns, nr, nf >>
+             /\ lock = NoProc
+             /\ \E xok \in XofOK:
+                  \E hok \in HashOK:
+                    LET P == IF xok THEN StirHash(PoolRec(blocks, hashEnt, hashData,
+                                                          creditable), hok)
+                             ELSE PoolRec(blocks, hashEnt, hashData, creditable) IN
+                      /\ seeded' = xok
+                      /\ failLoss' = failLoss + P.fl
+                      /\ hashEnt' = P.h
+                      /\ hashData' = P.d
+                      /\ creditable' = P.cr
+                      /\ IF P.hf
+                            THEN /\ hashOld' = FALSE
+                            ELSE /\ TRUE
+                                 /\ UNCHANGED hashOld
+                      /\ IF xok /\ hok
+                            THEN /\ since' = 0
+                            ELSE /\ TRUE
+                                 /\ since' = since
+                      /\ IF StirPublishes /\ ~(xok /\ hok)
+                            THEN /\ avail' = AvailOf(blocks, P.h, poolOsr)
+                            ELSE /\ TRUE
+                                 /\ avail' = avail
+                      /\ IF Publish /\ StirPublishes /\ ~(xok /\ hok)
+                            THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
+                                                                          pc        |->  Head(stack[self]).pc ] >>
+                                                                      \o Tail(stack[self])]
+                                 /\ pc' = [pc EXCEPT ![self] = "pb1"]
+                            ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
+                                 /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
+             /\ UNCHANGED << blocks, poolOsr, lock, osrOn, wakeup, needLock, 
+                             needPub, nres, inTot, outTot, capLoss, clearLoss, 
+                             osrLoss, ageLoss, flipLoss, osrDue, viol, ncnt, 
+                             ie, ifull, ae, se, wv, rq, r, eo, out, cred, 
+                             failed, nw, ns, nr, nf, na, nm >>
 
 stir(self) == st1(self)
 
 ad1(self) == /\ pc[self] = "ad1"
-             /\ lock[0] = NoProc
-             /\ IF seeded[0] \/ ~AddNeedsState
-                   THEN /\ LET nc == AddCap(count[0], ae[self]) IN
-                             /\ inTot' = inTot + ae[self]
-                             /\ capLoss' = capLoss + ae[self] - (nc - count[0])
-                             /\ count' = [count EXCEPT ![0] = nc]
-                             /\ emptied' = [emptied EXCEPT ![0] = FALSE]
+             /\ lock = NoProc
+             /\ LET o == Osr IN
+                  \E hok \in HashOK:
+                    LET P == Credit(P0(o), o, ae[self], hok) IN
+                      /\ osrLoss' = osrLoss + P.ol
+                      /\ osrDue' = osrDue + P.od
+                      /\ capLoss' = capLoss + P.cl
+                      /\ failLoss' = failLoss + P.fl
+                      /\ flipLoss' = flipLoss + FlipL(o)
+                      /\ ageLoss' = ageLoss + AgeL(o)
+                      /\ blocks' = P.b
+                      /\ hashEnt' = P.h
+                      /\ hashData' = P.d
+                      /\ creditable' = P.cr
+                      /\ hashOld' = FALSE
+                      /\ poolOsr' = o
+                      /\ avail' = AvailOf(P.b, P.h, o)
+                      /\ IF P.c > 0
+                            THEN /\ inTot' = inTot + P.c
+                                 /\ since' = since + P.c
+                                 /\ IF P.nd
+                                       THEN /\ viol' = (viol \cup {"CreditNoData"})
+                                       ELSE /\ TRUE
+                                            /\ viol' = viol
+                            ELSE /\ TRUE
+                                 /\ UNCHANGED << inTot, since, viol >>
+                      /\ IF Publish /\ (P.c > 0 \/ AddPublishes)
+                            THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
+                                                                          pc        |->  Head(stack[self]).pc ] >>
+                                                                      \o Tail(stack[self])]
+                                 /\ pc' = [pc EXCEPT ![self] = "pb1"]
+                                 /\ ae' = ae
+                            ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
+                                 /\ ae' = [ae EXCEPT ![self] = Head(stack[self]).ae]
+                                 /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
+             /\ UNCHANGED << seeded, lock, osrOn, wakeup, needLock, needPub, 
+                             nres, outTot, clearLoss, ncnt, ie, ifull, se, wv, 
+                             rq, r, eo, out, cred, failed, nw, ns, nr, nf, na, 
+                             nm >>
+
+add(self) == ad1(self)
+
+se1(self) == /\ pc[self] = "se1"
+             /\ lock = NoProc
+             /\ LET o == Osr IN
+                  \E hok \in HashOK:
+                    LET E == [P0(o) EXCEPT !.b = << >>, !.h = 0,
+                                           !.cr = IF P0(o).d THEN Cap ELSE 0] IN
+                      LET P == IF se[self] > 0 THEN Credit(E, o, se[self], hok) ELSE E IN
+                        /\ clearLoss' = clearLoss + BlkSum(DropB(o)) + DropH(o)
+                        /\ osrLoss' = osrLoss + P.ol
+                        /\ osrDue' = osrDue + P.od
+                        /\ capLoss' = capLoss + P.cl
+                        /\ failLoss' = failLoss + P.fl
+                        /\ flipLoss' = flipLoss + FlipL(o)
+                        /\ ageLoss' = ageLoss + AgeL(o)
+                        /\ blocks' = P.b
+                        /\ hashEnt' = P.h
+                        /\ hashData' = P.d
+                        /\ creditable' = P.cr
+                        /\ hashOld' = FALSE
+                        /\ poolOsr' = o
+                        /\ avail' = AvailOf(P.b, P.h, o)
+                        /\ inTot' = inTot + P.c
+                        /\ since' = P.c
+                        /\ IF P.nd
+                              THEN /\ viol' = (viol \cup {"CreditNoData"})
+                              ELSE /\ TRUE
+                                   /\ viol' = viol
                         /\ IF Publish
                               THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
                                                                             pc        |->  Head(stack[self]).pc ] >>
                                                                         \o Tail(stack[self])]
                                    /\ pc' = [pc EXCEPT ![self] = "pb1"]
-                                   /\ ae' = ae
+                                   /\ se' = se
                               ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                   /\ ae' = [ae EXCEPT ![self] = Head(stack[self]).ae]
+                                   /\ se' = [se EXCEPT ![self] = Head(stack[self]).se]
                                    /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ ae' = [ae EXCEPT ![self] = Head(stack[self]).ae]
-                        /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                        /\ UNCHANGED << count, inTot, capLoss, emptied >>
              /\ UNCHANGED << seeded, lock, osrOn, wakeup, needLock, needPub, 
-                             nres, outTot, failLoss, clearLoss, osrLoss, viol, 
-                             ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, 
-                             sfail, ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, 
-                             held, thr, r, o, b, coll, nw, ns, nr, nf >>
+                             nres, outTot, ncnt, ie, ifull, ae, wv, rq, r, eo, 
+                             out, cred, failed, nw, ns, nr, nf, na, nm >>
 
-add(self) == ad1(self)
-
-cl1(self) == /\ pc[self] = "cl1"
-             /\ IF ci[self] < NP
-                   THEN /\ lock[ci[self]] = NoProc
-                        /\ clearLoss' = clearLoss + count[ci[self]]
-                        /\ count' = [count EXCEPT ![ci[self]] = 0]
-                        /\ emptied' = [emptied EXCEPT ![ci[self]] = TRUE]
-                        /\ ci' = [ci EXCEPT ![self] = ci[self] + 1]
-                        /\ pc' = [pc EXCEPT ![self] = "cl1"]
-                        /\ stack' = stack
-                   ELSE /\ IF Publish
-                              THEN /\ /\ ci' = [ci EXCEPT ![self] = Head(stack[self]).ci]
-                                      /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
-                                                                               pc        |->  Head(stack[self]).pc ] >>
-                                                                           \o Tail(stack[self])]
-                                   /\ pc' = [pc EXCEPT ![self] = "pb1"]
-                              ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                   /\ ci' = [ci EXCEPT ![self] = Head(stack[self]).ci]
-                                   /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                        /\ UNCHANGED << count, clearLoss, emptied >>
-             /\ UNCHANGED << seeded, lock, osrOn, wakeup, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, osrLoss, 
-                             viol, ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, 
-                             si, sfail, ae, wv, wm, ri, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
-
-clear(self) == cl1(self)
+set(self) == se1(self)
 
 wk1(self) == /\ pc[self] = "wk1"
-             /\ wm' = [wm EXCEPT ![self] = MaxEnt]
-             /\ pc' = [pc EXCEPT ![self] = "wk2"]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, stack, ni, 
-                             ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, 
-                             ae, ci, wv, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, b, coll, nw, ns, nr, nf >>
-
-wk2(self) == /\ pc[self] = "wk2"
-             /\ wakeup' = Min(wv[self], wm[self])
+             /\ wakeup' = Min(wv[self], MaxEnt)
              /\ IF Publish /\ WakePublishes
-                   THEN /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
-                                                                    pc        |->  Head(stack[self]).pc ] >>
-                                                                \o Tail(stack[self])]
-                           /\ wm' = [wm EXCEPT ![self] = Head(stack[self]).wm]
+                   THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
+                                                                 pc        |->  Head(stack[self]).pc ] >>
+                                                             \o Tail(stack[self])]
                         /\ pc' = [pc EXCEPT ![self] = "pb1"]
                         /\ wv' = wv
                    ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ wm' = [wm EXCEPT ![self] = Head(stack[self]).wm]
                         /\ wv' = [wv EXCEPT ![self] = Head(stack[self]).wv]
                         /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << count, seeded, lock, osrOn, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, viol, ni, ncnt, nsum, nwk, ie, 
-                             ii, maxRoom, sel, si, sfail, ae, ci, ri, rm, rq, 
-                             ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, ns, 
-                             nr, nf >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, needLock, 
+                             needPub, nres, inTot, outTot, capLoss, failLoss, 
+                             clearLoss, osrLoss, ageLoss, flipLoss, osrDue, 
+                             since, viol, ncnt, ie, ifull, ae, se, rq, r, eo, 
+                             out, cred, failed, nw, ns, nr, nf, na, nm >>
 
-wake(self) == wk1(self) \/ wk2(self)
+wake(self) == wk1(self)
 
 ri1(self) == /\ pc[self] = "ri1"
-             /\ IF ri[self] < NP
-                   THEN /\ lock[ri[self]] = NoProc
-                        /\ clearLoss' = clearLoss + count[ri[self]]
-                        /\ count' = [count EXCEPT ![ri[self]] = 0]
-                        /\ seeded' = [seeded EXCEPT ![ri[self]] = FALSE]
-                        /\ emptied' = [emptied EXCEPT ![ri[self]] = TRUE]
-                        /\ ri' = [ri EXCEPT ![self] = ri[self] + 1]
-                        /\ pc' = [pc EXCEPT ![self] = "ri1"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "ri2"]
-                        /\ UNCHANGED << count, seeded, clearLoss, emptied, ri >>
+             /\ lock = NoProc
+             /\ clearLoss' = clearLoss + Held
+             /\ blocks' = << >>
+             /\ hashEnt' = 0
+             /\ hashOld' = FALSE
+             /\ poolOsr' = Osr
+             /\ hashData' = FALSE
+             /\ creditable' = 0
+             /\ seeded' = FALSE
+             /\ avail' = 0
+             /\ pc' = [pc EXCEPT ![self] = "ri2"]
              /\ UNCHANGED << lock, osrOn, wakeup, needLock, needPub, nres, 
-                             inTot, outTot, capLoss, failLoss, osrLoss, viol, 
-                             stack, ni, ncnt, nsum, nwk, ie, ii, maxRoom, sel, 
-                             si, sfail, ae, ci, wv, wm, rm, rq, ei, maxEnt, 
-                             pwm, held, thr, r, o, b, coll, nw, ns, nr, nf >>
+                             inTot, outTot, capLoss, failLoss, osrLoss, 
+                             ageLoss, flipLoss, osrDue, since, viol, stack, 
+                             ncnt, ie, ifull, ae, se, wv, rq, r, eo, out, cred, 
+                             failed, nw, ns, nr, nf, na, nm >>
 
 ri2(self) == /\ pc[self] = "ri2"
-             /\ rm' = [rm EXCEPT ![self] = Ext(Cap, Osr)]
-             /\ pc' = [pc EXCEPT ![self] = "ri3"]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, stack, ni, 
-                             ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, 
-                             ae, ci, wv, wm, ri, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, b, coll, nw, ns, nr, nf >>
-
-ri3(self) == /\ pc[self] = "ri3"
-             /\ wakeup' = NP * rm[self]
+             /\ wakeup' = MaxEnt
              /\ IF Publish
-                   THEN /\ /\ ri' = [ri EXCEPT ![self] = Head(stack[self]).ri]
-                           /\ rm' = [rm EXCEPT ![self] = Head(stack[self]).rm]
-                           /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
-                                                                    pc        |->  Head(stack[self]).pc ] >>
-                                                                \o Tail(stack[self])]
+                   THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
+                                                                 pc        |->  Head(stack[self]).pc ] >>
+                                                             \o Tail(stack[self])]
                         /\ pc' = [pc EXCEPT ![self] = "pb1"]
                    ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ ri' = [ri EXCEPT ![self] = Head(stack[self]).ri]
-                        /\ rm' = [rm EXCEPT ![self] = Head(stack[self]).rm]
                         /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << count, seeded, lock, osrOn, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, viol, ni, ncnt, nsum, nwk, ie, 
-                             ii, maxRoom, sel, si, sfail, ae, ci, wv, wm, rq, 
-                             ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, ns, 
-                             nr, nf >>
-
-reinit(self) == ri1(self) \/ ri2(self) \/ ri3(self)
-
-ex0(self) == /\ pc[self] = "ex0"
-             /\ thr' = [thr EXCEPT ![self] = rq[self] + Osr]
-             /\ pc' = [pc EXCEPT ![self] = "ex1"]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, needLock, 
                              needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, stack, ni, 
-                             ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, 
-                             ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             r, o, b, coll, nw, ns, nr, nf >>
+                             clearLoss, osrLoss, ageLoss, flipLoss, osrDue, 
+                             since, viol, ncnt, ie, ifull, ae, se, wv, rq, r, 
+                             eo, out, cred, failed, nw, ns, nr, nf, na, nm >>
+
+reinit(self) == ri1(self) \/ ri2(self)
 
 ex1(self) == /\ pc[self] = "ex1"
-             /\ IF ei[self] < NP
-                   THEN /\ lock[ei[self]] = NoProc
-                        /\ LET av == Avail(count[ei[self]]) IN
-                             LET m == IF maxEnt[self] < av THEN av ELSE maxEnt[self] IN
-                               LET t == IF ThreshPerIter THEN rq[self] + Osr ELSE thr[self] IN
-                                 /\ IF maxEnt[self] < av
-                                       THEN /\ pwm' = [pwm EXCEPT ![self] = ei[self]]
-                                       ELSE /\ TRUE
-                                            /\ pwm' = pwm
-                                 /\ maxEnt' = [maxEnt EXCEPT ![self] = m]
-                                 /\ IF t <= m
-                                       THEN /\ lock' = [lock EXCEPT ![ei[self]] = self]
-                                            /\ held' = [held EXCEPT ![self] = TRUE]
-                                            /\ ei' = [ei EXCEPT ![self] = NP]
-                                       ELSE /\ ei' = [ei EXCEPT ![self] = ei[self] + 1]
-                                            /\ UNCHANGED << lock, held >>
-                        /\ pc' = [pc EXCEPT ![self] = "ex1"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "ex2"]
-                        /\ UNCHANGED << lock, ei, maxEnt, pwm, held >>
-             /\ UNCHANGED << count, seeded, osrOn, wakeup, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
-                             nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, rq, thr, r, o, b, coll, nw, ns, nr, 
-                             nf >>
+             /\ lock = NoProc
+             /\ lock' = self
+             /\ LET o == Osr IN
+                  /\ osrLoss' = osrLoss + (P0(o)).ol
+                  /\ osrDue' = osrDue + (P0(o)).od
+                  /\ capLoss' = capLoss + (P0(o)).cl
+                  /\ failLoss' = failLoss + (P0(o)).fl
+                  /\ flipLoss' = flipLoss + FlipL(o)
+                  /\ ageLoss' = ageLoss + AgeL(o)
+                  /\ blocks' = (P0(o)).b
+                  /\ hashEnt' = (P0(o)).h
+                  /\ hashData' = (P0(o)).d
+                  /\ creditable' = (P0(o)).cr
+                  /\ hashOld' = FALSE
+                  /\ poolOsr' = o
+                  /\ eo' = [eo EXCEPT ![self] = o]
+             /\ r' = [r EXCEPT ![self] = Min(rq[self], Cap)]
+             /\ out' = [out EXCEPT ![self] = 0]
+             /\ cred' = [cred EXCEPT ![self] = 0]
+             /\ failed' = [failed EXCEPT ![self] = FALSE]
+             /\ pc' = [pc EXCEPT ![self] = "exc"]
+             /\ UNCHANGED << seeded, avail, osrOn, wakeup, needLock, needPub, 
+                             nres, inTot, outTot, clearLoss, since, viol, 
+                             stack, ncnt, ie, ifull, ae, se, wv, rq, nw, ns, 
+                             nr, nf, na, nm >>
 
-ex2(self) == /\ pc[self] = "ex2"
-             /\ IF ~held[self]
-                   THEN /\ lock[pwm[self]] = NoProc
-                        /\ lock' = [lock EXCEPT ![pwm[self]] = self]
-                   ELSE /\ TRUE
-                        /\ lock' = lock
-             /\ pc' = [pc EXCEPT ![self] = "ex3"]
-             /\ UNCHANGED << count, seeded, osrOn, wakeup, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
-                             nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
-                             b, coll, nw, ns, nr, nf >>
-
-ex3(self) == /\ pc[self] = "ex3"
-             /\ viol' =     viol
-                        \cup (IF lock[pwm[self]] # self THEN {"ExtractUnlocked"} ELSE {})
-                        
-                        \cup (IF \E q \in Pools : lock[q] \in {NoProc, self} /\
-                                                  Avail(count[q]) > Avail(count[pwm[self]]) /\
-                                                  Avail(count[pwm[self]]) < thr[self]
-                              THEN {"MaxAtExtract"} ELSE {})
-             /\ IF ~seeded[pwm[self]]
-                   THEN /\ pc' = [pc EXCEPT ![self] = "ex6"]
-                        /\ UNCHANGED << r, o >>
-                   ELSE /\ r' = [r EXCEPT ![self] = Min(rq[self], Cap)]
-                        /\ o' = [o EXCEPT ![self] = Osr]
-                        /\ pc' = [pc EXCEPT ![self] = "exb"]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, stack, ni, ncnt, 
-                             nsum, nwk, ie, ii, maxRoom, sel, si, sfail, ae, 
-                             ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, b, coll, nw, ns, nr, nf >>
-
-exb(self) == /\ pc[self] = "exb"
+exc(self) == /\ pc[self] = "exc"
              /\ IF r[self] > 0
-                   THEN /\ b' = [b EXCEPT ![self] = IF OutCap THEN Min(r[self], Str) ELSE r[self]]
-                        /\ coll' = [coll EXCEPT ![self] = Min(Cap, count[pwm[self]])]
-                        /\ count' = [count EXCEPT ![pwm[self]] = 0]
-                        /\ pc' = [pc EXCEPT ![self] = "ex4"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "ex6"]
-                        /\ UNCHANGED << count, b, coll >>
-             /\ UNCHANGED << seeded, lock, osrOn, wakeup, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
-                             nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
-                             nw, ns, nr, nf >>
+                   THEN /\ LET b == IF OutCap THEN Min(r[self], Str) ELSE r[self] IN
+                             \E hok \in HashOK:
+                               \E ok \in XofOK:
+                                 LET T == TakeBlocks(blocks, b) IN
+                                   LET y == IF T.b = << >> /\ T.got < b
+                                            THEN Yield(hashEnt, poolOsr) ELSE 0 IN
+                                     LET closes == y > 0 /\ hok IN
+                                       LET hfail == y > 0 /\ ~hok IN
+                                         LET t2 == IF closes THEN Min(b - T.got, y) ELSE 0 IN
+                                           LET nb == IF closes /\ t2 < y
+                                                     THEN << NewBlock(y - t2, poolOsr) >> ELSE T.b IN
+                                             LET got == T.got + t2 IN
+                                               LET tb == Touched(blocks, b) IN
+                                                 LET h0 == hashEnt IN
+                                                   /\ blocks' = nb
+                                                   /\ IF closes \/ hfail
+                                                         THEN /\ hashEnt' = 0
+                                                              /\ hashData' = FALSE
+                                                              /\ creditable' = 0
+                                                         ELSE /\ TRUE
+                                                              /\ UNCHANGED << hashEnt, 
+                                                                              hashData, 
+                                                                              creditable >>
+                                                   /\ osrLoss' = osrLoss + (IF closes THEN h0 - y ELSE 0)
+                                                   /\ osrDue' = osrDue + (IF closes THEN poolOsr ELSE 0)
+                                                   /\ IF ok
+                                                         THEN /\ seeded' = TRUE
+                                                              /\ cred' = [cred EXCEPT ![self] = cred[self] + got]
+                                                              /\ failLoss' = failLoss + (IF hfail THEN h0 ELSE 0)
+                                                              /\ viol' =     viol
+                                                                         \cup (IF got > b THEN {"OverOutput"} ELSE {})
+                                                                         \cup (IF got > Str THEN {"OverStrength"} ELSE {})
+                                                                         \cup (IF (\E k \in tb : k.old) \/
+                                                                                  (closes /\ hashOld)
+                                                                               THEN {"Retired"} ELSE {})
+                                                                         \cup (IF (\E k \in tb : k.o < eo[self]) \/
+                                                                                  (closes /\ poolOsr < eo[self])
+                                                                               THEN {"Undersampled"} ELSE {})
+                                                              /\ r' = [r EXCEPT ![self] = r[self] - b]
+                                                              /\ out' = [out EXCEPT ![self] = out[self] + b]
+                                                              /\ UNCHANGED failed
+                                                         ELSE /\ failLoss' = failLoss + cred[self] + got
+                                                                             + (IF hfail THEN h0 ELSE 0)
+                                                              /\ seeded' = FALSE
+                                                              /\ r' = [r EXCEPT ![self] = 0]
+                                                              /\ out' = [out EXCEPT ![self] = 0]
+                                                              /\ cred' = [cred EXCEPT ![self] = 0]
+                                                              /\ failed' = [failed EXCEPT ![self] = TRUE]
+                                                              /\ viol' = viol
+                        /\ pc' = [pc EXCEPT ![self] = "exc"]
+                   ELSE /\ pc' = [pc EXCEPT ![self] = "ex9"]
+                        /\ UNCHANGED << blocks, hashEnt, hashData, creditable, 
+                                        seeded, failLoss, osrLoss, osrDue, 
+                                        viol, r, out, cred, failed >>
+             /\ UNCHANGED << hashOld, poolOsr, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, nres, inTot, outTot, capLoss, 
+                             clearLoss, ageLoss, flipLoss, since, stack, ncnt, 
+                             ie, ifull, ae, se, wv, rq, eo, nw, ns, nr, nf, na, 
+                             nm >>
 
-ex4(self) == /\ pc[self] = "ex4"
-             /\ IF coll[self] > b[self] + o[self]
-                   THEN /\ count' = [count EXCEPT ![pwm[self]] = count[pwm[self]] + coll[self] - (b[self] + o[self])]
-                        /\ coll' = [coll EXCEPT ![self] = b[self] + o[self]]
+ex9(self) == /\ pc[self] = "ex9"
+             /\ avail' = AvailOf(blocks, hashEnt, poolOsr)
+             /\ lock' = NoProc
+             /\ outTot' = outTot + cred[self]
+             /\ IF ~failed[self] /\ out[self] # Min(rq[self], Cap)
+                   THEN /\ viol' = (viol \cup {"NoOutput"})
                    ELSE /\ TRUE
-                        /\ UNCHANGED << count, coll >>
-             /\ pc' = [pc EXCEPT ![self] = "ex5"]
-             /\ UNCHANGED << seeded, lock, osrOn, wakeup, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
-                             nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
-                             b, nw, ns, nr, nf >>
-
-ex5(self) == /\ pc[self] = "ex5"
-             /\ LET red == Red(coll[self], IF OsrOnce THEN o[self] ELSE Osr) IN
-                  \E ok \in XofOK:
-                    /\ IF ok
-                          THEN /\ outTot' = outTot + red
-                               /\ osrLoss' = osrLoss + coll[self] - red
-                               /\ viol' =     viol
-                                          \cup (IF red > b[self] THEN {"OverOutput"} ELSE {})
-                                          \cup (IF red > Str THEN {"OverStrength"} ELSE {})
-                               /\ r' = [r EXCEPT ![self] = r[self] - b[self]]
-                               /\ UNCHANGED << count, seeded, failLoss, 
-                                               emptied >>
-                          ELSE /\ failLoss' = failLoss + count[pwm[self]] + coll[self]
-                               /\ count' = [count EXCEPT ![pwm[self]] = 0]
-                               /\ seeded' = [seeded EXCEPT ![pwm[self]] = FALSE]
-                               /\ emptied' = [emptied EXCEPT ![pwm[self]] = TRUE]
-                               /\ r' = [r EXCEPT ![self] = 0]
-                               /\ UNCHANGED << outTot, osrLoss, viol >>
-                    /\ coll' = [coll EXCEPT ![self] = 0]
-                    /\ b' = [b EXCEPT ![self] = 0]
-             /\ pc' = [pc EXCEPT ![self] = "exb"]
-             /\ UNCHANGED << lock, osrOn, wakeup, needLock, needPub, nres, 
-                             inTot, capLoss, clearLoss, stack, ni, ncnt, nsum, 
-                             nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, o, nw, 
-                             ns, nr, nf >>
-
-ex6(self) == /\ pc[self] = "ex6"
-             /\ IF lock[pwm[self]] = self
-                   THEN /\ lock' = [lock EXCEPT ![pwm[self]] = NoProc]
                         /\ viol' = viol
-                   ELSE /\ viol' = (viol \cup {"UnlockOwned"})
-                        /\ lock' = lock
              /\ IF Publish
-                   THEN /\ /\ b' = [b EXCEPT ![self] = Head(stack[self]).b]
-                           /\ coll' = [coll EXCEPT ![self] = Head(stack[self]).coll]
-                           /\ ei' = [ei EXCEPT ![self] = Head(stack[self]).ei]
-                           /\ held' = [held EXCEPT ![self] = Head(stack[self]).held]
-                           /\ maxEnt' = [maxEnt EXCEPT ![self] = Head(stack[self]).maxEnt]
-                           /\ o' = [o EXCEPT ![self] = Head(stack[self]).o]
-                           /\ pwm' = [pwm EXCEPT ![self] = Head(stack[self]).pwm]
+                   THEN /\ /\ cred' = [cred EXCEPT ![self] = Head(stack[self]).cred]
+                           /\ eo' = [eo EXCEPT ![self] = Head(stack[self]).eo]
+                           /\ failed' = [failed EXCEPT ![self] = Head(stack[self]).failed]
+                           /\ out' = [out EXCEPT ![self] = Head(stack[self]).out]
                            /\ r' = [r EXCEPT ![self] = Head(stack[self]).r]
                            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
                                                                     pc        |->  Head(stack[self]).pc ] >>
                                                                 \o Tail(stack[self])]
-                           /\ thr' = [thr EXCEPT ![self] = Head(stack[self]).thr]
                         /\ pc' = [pc EXCEPT ![self] = "pb1"]
                         /\ rq' = rq
                    ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ ei' = [ei EXCEPT ![self] = Head(stack[self]).ei]
-                        /\ maxEnt' = [maxEnt EXCEPT ![self] = Head(stack[self]).maxEnt]
-                        /\ pwm' = [pwm EXCEPT ![self] = Head(stack[self]).pwm]
-                        /\ held' = [held EXCEPT ![self] = Head(stack[self]).held]
-                        /\ thr' = [thr EXCEPT ![self] = Head(stack[self]).thr]
                         /\ r' = [r EXCEPT ![self] = Head(stack[self]).r]
-                        /\ o' = [o EXCEPT ![self] = Head(stack[self]).o]
-                        /\ b' = [b EXCEPT ![self] = Head(stack[self]).b]
-                        /\ coll' = [coll EXCEPT ![self] = Head(stack[self]).coll]
+                        /\ eo' = [eo EXCEPT ![self] = Head(stack[self]).eo]
+                        /\ out' = [out EXCEPT ![self] = Head(stack[self]).out]
+                        /\ cred' = [cred EXCEPT ![self] = Head(stack[self]).cred]
+                        /\ failed' = [failed EXCEPT ![self] = Head(stack[self]).failed]
                         /\ rq' = [rq EXCEPT ![self] = Head(stack[self]).rq]
                         /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << count, seeded, osrOn, wakeup, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, ni, ncnt, nsum, nwk, ie, ii, 
-                             maxRoom, sel, si, sfail, ae, ci, wv, wm, ri, rm, 
-                             nw, ns, nr, nf >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, osrOn, wakeup, needLock, 
+                             needPub, nres, inTot, capLoss, failLoss, 
+                             clearLoss, osrLoss, ageLoss, flipLoss, osrDue, 
+                             since, ncnt, ie, ifull, ae, se, wv, nw, ns, nr, 
+                             nf, na, nm >>
 
-extract(self) == ex0(self) \/ ex1(self) \/ ex2(self) \/ ex3(self)
-                    \/ exb(self) \/ ex4(self) \/ ex5(self) \/ ex6(self)
+extract(self) == ex1(self) \/ exc(self) \/ ex9(self)
 
 wr0(self) == /\ pc[self] = "wr0"
              /\ IF nw[self] < MaxOps
@@ -1083,88 +1278,84 @@ wr0(self) == /\ pc[self] = "wr0"
                              IF op = "ins"
                                 THEN /\ \E cr \in Credits:
                                           /\ /\ ie' = [ie EXCEPT ![self] = cr]
+                                             /\ ifull' = [ifull EXCEPT ![self] = FALSE]
                                              /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "insert",
                                                                                       pc        |->  "wr0",
-                                                                                      ii        |->  ii[self],
-                                                                                      maxRoom   |->  maxRoom[self],
-                                                                                      sel       |->  sel[self],
-                                                                                      ie        |->  ie[self] ] >>
+                                                                                      ie        |->  ie[self],
+                                                                                      ifull     |->  ifull[self] ] >>
                                                                                   \o stack[self]]
-                                          /\ ii' = [ii EXCEPT ![self] = 0]
-                                          /\ maxRoom' = [maxRoom EXCEPT ![self] = 0]
-                                          /\ sel' = [sel EXCEPT ![self] = 0]
                                           /\ pc' = [pc EXCEPT ![self] = "is1"]
-                                     /\ UNCHANGED << si, sfail, ae, ci, wv, wm, 
-                                                     ri, rm >>
-                                ELSE /\ IF op = "stir"
-                                           THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "stir",
-                                                                                         pc        |->  "wr0",
-                                                                                         si        |->  si[self],
-                                                                                         sfail     |->  sfail[self] ] >>
-                                                                                     \o stack[self]]
-                                                /\ si' = [si EXCEPT ![self] = 0]
-                                                /\ sfail' = [sfail EXCEPT ![self] = FALSE]
-                                                /\ pc' = [pc EXCEPT ![self] = "st1"]
-                                                /\ UNCHANGED << ae, ci, wv, wm, 
-                                                                ri, rm >>
-                                           ELSE /\ IF op = "add"
-                                                      THEN /\ \E cr \in Credits:
-                                                                /\ /\ ae' = [ae EXCEPT ![self] = cr]
-                                                                   /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "add",
-                                                                                                            pc        |->  "wr0",
-                                                                                                            ae        |->  ae[self] ] >>
-                                                                                                        \o stack[self]]
-                                                                /\ pc' = [pc EXCEPT ![self] = "ad1"]
-                                                           /\ UNCHANGED << ci, 
-                                                                           wv, 
-                                                                           wm, 
-                                                                           ri, 
-                                                                           rm >>
-                                                      ELSE /\ IF op = "clear"
-                                                                 THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "clear",
-                                                                                                               pc        |->  "wr0",
-                                                                                                               ci        |->  ci[self] ] >>
-                                                                                                           \o stack[self]]
-                                                                      /\ ci' = [ci EXCEPT ![self] = 0]
-                                                                      /\ pc' = [pc EXCEPT ![self] = "cl1"]
-                                                                      /\ UNCHANGED << wv, 
-                                                                                      wm, 
-                                                                                      ri, 
-                                                                                      rm >>
-                                                                 ELSE /\ IF op = "wake"
-                                                                            THEN /\ \E v \in WakeVals:
-                                                                                      /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "wake",
+                                     /\ UNCHANGED << ae, se, wv >>
+                                ELSE /\ IF op = "insf"
+                                           THEN /\ \E cr \in Credits:
+                                                     /\ /\ ie' = [ie EXCEPT ![self] = cr]
+                                                        /\ ifull' = [ifull EXCEPT ![self] = TRUE]
+                                                        /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "insert",
+                                                                                                 pc        |->  "wr0",
+                                                                                                 ie        |->  ie[self],
+                                                                                                 ifull     |->  ifull[self] ] >>
+                                                                                             \o stack[self]]
+                                                     /\ pc' = [pc EXCEPT ![self] = "is1"]
+                                                /\ UNCHANGED << ae, se, wv >>
+                                           ELSE /\ IF op = "stir"
+                                                      THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "stir",
+                                                                                                    pc        |->  "wr0" ] >>
+                                                                                                \o stack[self]]
+                                                           /\ pc' = [pc EXCEPT ![self] = "st1"]
+                                                           /\ UNCHANGED << ae, 
+                                                                           se, 
+                                                                           wv >>
+                                                      ELSE /\ IF op = "add"
+                                                                 THEN /\ \E cr \in Credits:
+                                                                           /\ /\ ae' = [ae EXCEPT ![self] = cr]
+                                                                              /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "add",
+                                                                                                                       pc        |->  "wr0",
+                                                                                                                       ae        |->  ae[self] ] >>
+                                                                                                                   \o stack[self]]
+                                                                           /\ pc' = [pc EXCEPT ![self] = "ad1"]
+                                                                      /\ UNCHANGED << se, 
+                                                                                      wv >>
+                                                                 ELSE /\ IF op = "set"
+                                                                            THEN /\ \E cr \in Credits:
+                                                                                      /\ /\ se' = [se EXCEPT ![self] = cr]
+                                                                                         /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "set",
                                                                                                                                   pc        |->  "wr0",
-                                                                                                                                  wm        |->  wm[self],
-                                                                                                                                  wv        |->  wv[self] ] >>
+                                                                                                                                  se        |->  se[self] ] >>
                                                                                                                               \o stack[self]]
-                                                                                         /\ wv' = [wv EXCEPT ![self] = v]
-                                                                                      /\ wm' = [wm EXCEPT ![self] = 0]
-                                                                                      /\ pc' = [pc EXCEPT ![self] = "wk1"]
-                                                                                 /\ UNCHANGED << ri, 
-                                                                                                 rm >>
-                                                                            ELSE /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "reinit",
-                                                                                                                          pc        |->  "wr0",
-                                                                                                                          ri        |->  ri[self],
-                                                                                                                          rm        |->  rm[self] ] >>
-                                                                                                                      \o stack[self]]
-                                                                                 /\ ri' = [ri EXCEPT ![self] = 0]
-                                                                                 /\ rm' = [rm EXCEPT ![self] = 0]
-                                                                                 /\ pc' = [pc EXCEPT ![self] = "ri1"]
-                                                                                 /\ UNCHANGED << wv, 
-                                                                                                 wm >>
-                                                                      /\ ci' = ci
-                                                           /\ ae' = ae
-                                                /\ UNCHANGED << si, sfail >>
-                                     /\ UNCHANGED << ie, ii, maxRoom, sel >>
+                                                                                      /\ pc' = [pc EXCEPT ![self] = "se1"]
+                                                                                 /\ wv' = wv
+                                                                            ELSE /\ IF op = "clear"
+                                                                                       THEN /\ /\ se' = [se EXCEPT ![self] = 0]
+                                                                                               /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "set",
+                                                                                                                                        pc        |->  "wr0",
+                                                                                                                                        se        |->  se[self] ] >>
+                                                                                                                                    \o stack[self]]
+                                                                                            /\ pc' = [pc EXCEPT ![self] = "se1"]
+                                                                                            /\ wv' = wv
+                                                                                       ELSE /\ IF op = "wake"
+                                                                                                  THEN /\ \E v \in WakeVals:
+                                                                                                            /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "wake",
+                                                                                                                                                        pc        |->  "wr0",
+                                                                                                                                                        wv        |->  wv[self] ] >>
+                                                                                                                                                    \o stack[self]]
+                                                                                                               /\ wv' = [wv EXCEPT ![self] = v]
+                                                                                                            /\ pc' = [pc EXCEPT ![self] = "wk1"]
+                                                                                                  ELSE /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "reinit",
+                                                                                                                                                pc        |->  "wr0" ] >>
+                                                                                                                                            \o stack[self]]
+                                                                                                       /\ pc' = [pc EXCEPT ![self] = "ri1"]
+                                                                                                       /\ wv' = wv
+                                                                                            /\ se' = se
+                                                                      /\ ae' = ae
+                                                /\ UNCHANGED << ie, ifull >>
                    ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
-                        /\ UNCHANGED << stack, ie, ii, maxRoom, sel, si, sfail, 
-                                        ae, ci, wv, wm, ri, rm, nw >>
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, ni, ncnt, nsum, 
-                             nwk, rq, ei, maxEnt, pwm, held, thr, r, o, b, 
-                             coll, ns, nr, nf >>
+                        /\ UNCHANGED << stack, ie, ifull, ae, se, wv, nw >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, nres, inTot, outTot, capLoss, 
+                             failLoss, clearLoss, osrLoss, ageLoss, flipLoss, 
+                             osrDue, since, viol, ncnt, rq, r, eo, out, cred, 
+                             failed, ns, nr, nf, na, nm >>
 
 w(self) == wr0(self)
 
@@ -1175,35 +1366,28 @@ sd0(self) == /\ pc[self] = "sd0"
                              /\ /\ rq' = [rq EXCEPT ![self] = q]
                                 /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "extract",
                                                                          pc        |->  "sd0",
-                                                                         ei        |->  ei[self],
-                                                                         maxEnt    |->  maxEnt[self],
-                                                                         pwm       |->  pwm[self],
-                                                                         held      |->  held[self],
-                                                                         thr       |->  thr[self],
                                                                          r         |->  r[self],
-                                                                         o         |->  o[self],
-                                                                         b         |->  b[self],
-                                                                         coll      |->  coll[self],
+                                                                         eo        |->  eo[self],
+                                                                         out       |->  out[self],
+                                                                         cred      |->  cred[self],
+                                                                         failed    |->  failed[self],
                                                                          rq        |->  rq[self] ] >>
                                                                      \o stack[self]]
-                             /\ ei' = [ei EXCEPT ![self] = 0]
-                             /\ maxEnt' = [maxEnt EXCEPT ![self] = 0]
-                             /\ pwm' = [pwm EXCEPT ![self] = 0]
-                             /\ held' = [held EXCEPT ![self] = FALSE]
-                             /\ thr' = [thr EXCEPT ![self] = 0]
                              /\ r' = [r EXCEPT ![self] = 0]
-                             /\ o' = [o EXCEPT ![self] = 0]
-                             /\ b' = [b EXCEPT ![self] = 0]
-                             /\ coll' = [coll EXCEPT ![self] = 0]
-                             /\ pc' = [pc EXCEPT ![self] = "ex0"]
+                             /\ eo' = [eo EXCEPT ![self] = 0]
+                             /\ out' = [out EXCEPT ![self] = 0]
+                             /\ cred' = [cred EXCEPT ![self] = 0]
+                             /\ failed' = [failed EXCEPT ![self] = FALSE]
+                             /\ pc' = [pc EXCEPT ![self] = "ex1"]
                    ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
-                        /\ UNCHANGED << stack, rq, ei, maxEnt, pwm, held, thr, 
-                                        r, o, b, coll, ns >>
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, ni, ncnt, nsum, 
-                             nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, nw, nr, nf >>
+                        /\ UNCHANGED << stack, rq, r, eo, out, cred, failed, 
+                                        ns >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, nres, inTot, outTot, capLoss, 
+                             failLoss, clearLoss, osrLoss, ageLoss, flipLoss, 
+                             osrDue, since, viol, ncnt, ie, ifull, ae, se, wv, 
+                             nw, nr, nf, na, nm >>
 
 s(self) == sd0(self)
 
@@ -1212,34 +1396,29 @@ rd0(self) == /\ pc[self] = "rd0"
                    THEN /\ nr' = [nr EXCEPT ![self] = nr[self] + 1]
                         /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "need",
                                                                  pc        |->  "rd1",
-                                                                 ni        |->  ni[self],
-                                                                 ncnt      |->  ncnt[self],
-                                                                 nsum      |->  nsum[self],
-                                                                 nwk       |->  nwk[self] ] >>
+                                                                 ncnt      |->  ncnt[self] ] >>
                                                              \o stack[self]]
-                        /\ ni' = [ni EXCEPT ![self] = 0]
                         /\ ncnt' = [ncnt EXCEPT ![self] = 0]
-                        /\ nsum' = [nsum EXCEPT ![self] = 0]
-                        /\ nwk' = [nwk EXCEPT ![self] = 0]
-                        /\ pc' = [pc EXCEPT ![self] = "nd1"]
+                        /\ pc' = [pc EXCEPT ![self] = "nd0"]
                    ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
-                        /\ UNCHANGED << stack, ni, ncnt, nsum, nwk, nr >>
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, nres, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, ie, ii, 
-                             maxRoom, sel, si, sfail, ae, ci, wv, wm, ri, rm, 
-                             rq, ei, maxEnt, pwm, held, thr, r, o, b, coll, nw, 
-                             ns, nf >>
+                        /\ UNCHANGED << stack, ncnt, nr >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, nres, inTot, outTot, capLoss, 
+                             failLoss, clearLoss, osrLoss, ageLoss, flipLoss, 
+                             osrDue, since, viol, ie, ifull, ae, se, wv, rq, r, 
+                             eo, out, cred, failed, nw, ns, nf, na, nm >>
 
 rd1(self) == /\ pc[self] = "rd1"
              /\ nres' = [nres EXCEPT ![self] = FALSE]
              /\ pc' = [pc EXCEPT ![self] = "rd0"]
-             /\ UNCHANGED << count, seeded, lock, osrOn, wakeup, needLock, 
-                             needPub, inTot, outTot, capLoss, failLoss, 
-                             clearLoss, osrLoss, emptied, viol, stack, ni, 
-                             ncnt, nsum, nwk, ie, ii, maxRoom, sel, si, sfail, 
-                             ae, ci, wv, wm, ri, rm, rq, ei, maxEnt, pwm, held, 
-                             thr, r, o, b, coll, nw, ns, nr, nf >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, inTot, outTot, capLoss, 
+                             failLoss, clearLoss, osrLoss, ageLoss, flipLoss, 
+                             osrDue, since, viol, stack, ncnt, ie, ifull, ae, 
+                             se, wv, rq, r, eo, out, cred, failed, nw, ns, nr, 
+                             nf, na, nm >>
 
 rd(self) == rd0(self) \/ rd1(self)
 
@@ -1250,14 +1429,71 @@ en0(self) == /\ pc[self] = "en0"
                         /\ pc' = [pc EXCEPT ![self] = "en0"]
                    ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
                         /\ UNCHANGED << osrOn, nf >>
-             /\ UNCHANGED << count, seeded, lock, wakeup, needLock, needPub, 
-                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
-                             osrLoss, emptied, viol, stack, ni, ncnt, nsum, 
-                             nwk, ie, ii, maxRoom, sel, si, sfail, ae, ci, wv, 
-                             wm, ri, rm, rq, ei, maxEnt, pwm, held, thr, r, o, 
-                             b, coll, nw, ns, nr >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, wakeup, needLock, 
+                             needPub, nres, inTot, outTot, capLoss, failLoss, 
+                             clearLoss, osrLoss, ageLoss, flipLoss, osrDue, 
+                             since, viol, stack, ncnt, ie, ifull, ae, se, wv, 
+                             rq, r, eo, out, cred, failed, nw, ns, nr, na, nm >>
 
 en(self) == en0(self)
+
+ag0(self) == /\ pc[self] = "ag0"
+             /\ IF na[self] < Ages
+                   THEN /\ lock = NoProc
+                        /\ na' = [na EXCEPT ![self] = na[self] + 1]
+                        /\ \/ /\ TRUE
+                              /\ UNCHANGED <<blocks, hashOld>>
+                           \/ /\ \E i \in {j \in 1..Len(blocks) : ~blocks[j].old}:
+                                   blocks' = [blocks EXCEPT ![i].old = TRUE]
+                              /\ UNCHANGED hashOld
+                           \/ /\ hashEnt > 0 /\ ~hashOld
+                              /\ hashOld' = TRUE
+                              /\ blocks' = [j \in 1..Len(blocks) |->
+                                               [blocks[j] EXCEPT !.old = TRUE]]
+                        /\ pc' = [pc EXCEPT ![self] = "ag0"]
+                   ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
+                        /\ UNCHANGED << blocks, hashOld, na >>
+             /\ UNCHANGED << hashEnt, poolOsr, hashData, creditable, seeded, 
+                             lock, avail, osrOn, wakeup, needLock, needPub, 
+                             nres, inTot, outTot, capLoss, failLoss, clearLoss, 
+                             osrLoss, ageLoss, flipLoss, osrDue, since, viol, 
+                             stack, ncnt, ie, ifull, ae, se, wv, rq, r, eo, 
+                             out, cred, failed, nw, ns, nr, nf, nm >>
+
+ck(self) == ag0(self)
+
+mo0(self) == /\ pc[self] = "mo0"
+             /\ IF nm[self] < MonRounds
+                   THEN /\ nm' = [nm EXCEPT ![self] = nm[self] + 1]
+                        /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
+                                                                 pc        |->  "mo0" ] >>
+                                                             \o stack[self]]
+                        /\ pc' = [pc EXCEPT ![self] = "pb1"]
+                   ELSE /\ pc' = [pc EXCEPT ![self] = "mo1"]
+                        /\ UNCHANGED << stack, nm >>
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, nres, inTot, outTot, capLoss, 
+                             failLoss, clearLoss, osrLoss, ageLoss, flipLoss, 
+                             osrDue, since, viol, ncnt, ie, ifull, ae, se, wv, 
+                             rq, r, eo, out, cred, failed, nw, ns, nr, nf, na >>
+
+mo1(self) == /\ pc[self] = "mo1"
+             /\ \A p \in AllProcs \ MonProcs : pc[p] = "Done"
+             /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "publish",
+                                                      pc        |->  "Done" ] >>
+                                                  \o stack[self]]
+             /\ pc' = [pc EXCEPT ![self] = "pb1"]
+             /\ UNCHANGED << blocks, hashEnt, hashOld, poolOsr, hashData, 
+                             creditable, seeded, lock, avail, osrOn, wakeup, 
+                             needLock, needPub, nres, inTot, outTot, capLoss, 
+                             failLoss, clearLoss, osrLoss, ageLoss, flipLoss, 
+                             osrDue, since, viol, ncnt, ie, ifull, ae, se, wv, 
+                             rq, r, eo, out, cred, failed, nw, ns, nr, nf, na, 
+                             nm >>
+
+mo(self) == mo0(self) \/ mo1(self)
 
 (* Allow infinite stuttering to prevent deadlock on termination. *)
 Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
@@ -1265,12 +1501,14 @@ Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
 
 Next == (\E self \in ProcSet:  \/ need(self) \/ publish(self)
                                \/ insert(self) \/ stir(self) \/ add(self)
-                               \/ clear(self) \/ wake(self) \/ reinit(self)
+                               \/ set(self) \/ wake(self) \/ reinit(self)
                                \/ extract(self))
            \/ (\E self \in Writers: w(self))
            \/ (\E self \in Seeders: s(self))
            \/ (\E self \in Readers: rd(self))
            \/ (\E self \in EnvProcs: en(self))
+           \/ (\E self \in ClkProcs: ck(self))
+           \/ (\E self \in MonProcs: mo(self))
            \/ Terminating
 
 Spec == /\ Init /\ [][Next]_vars
@@ -1278,7 +1516,7 @@ Spec == /\ Init /\ [][Next]_vars
                                  /\ WF_vars(insert(self))
                                  /\ WF_vars(stir(self))
                                  /\ WF_vars(add(self))
-                                 /\ WF_vars(clear(self))
+                                 /\ WF_vars(set(self))
                                  /\ WF_vars(wake(self))
                                  /\ WF_vars(reinit(self))
                                  /\ WF_vars(need(self))
@@ -1289,6 +1527,8 @@ Spec == /\ Init /\ [][Next]_vars
                                  /\ WF_vars(publish(self))
         /\ \A self \in Readers : WF_vars(rd(self)) /\ WF_vars(need(self))
         /\ \A self \in EnvProcs : WF_vars(en(self))
+        /\ \A self \in ClkProcs : WF_vars(ck(self))
+        /\ \A self \in MonProcs : WF_vars(mo(self)) /\ WF_vars(publish(self)) /\ WF_vars(need(self))
 
 Termination == <>(\A self \in ProcSet: pc[self] = "Done")
 
@@ -1297,32 +1537,38 @@ Termination == <>(\A self \in ProcSet: pc[self] = "Done")
 -----------------------------------------------------------------------------
 (* The history of an evaluation of the need *)
 
-\* esdm_need_entropy() as a function of the state: what an evaluation
-\* returns that no step of another thread overlaps
-Need == SumF([p \in Pools |-> Avail(count[p])], Pools)
-            < (IF WakeCapRead THEN Min(wakeup, MaxEnt) ELSE wakeup)
-AllFull == \A p \in Pools : count[p] = Cap
+\* The need as a function of the state: of the available entropy as it is
+\* published
+Need == avail < Min(wakeup, MaxEnt)
+Full == avail = MaxEnt
+\* What esdm_aux_drop_outdated_entropy() and esdm_aux_update_avail() would
+\* publish now: the entropy an extraction would deliver
+Current ==
+    IF Osr > poolOsr THEN 0
+    ELSE AvailOf(SelectSeq(blocks, Fresh),
+                 IF hashOld THEN 0 ELSE hashEnt, Osr)
 
-NeedLabels == {"nd1", "nd2", "nd3", "nd4"}
+NeedLabels == {"nd0", "nd1", "nd2"}
 \* where the caller of an evaluation holds its result
 AfterLabels == {"pb2", "rd1"}
 
 \* Per process, for the evaluation it runs or has just finished, over the
-\* states from its call to its return: every pool was full in all of them
-\* (full); force_fips (fips) and the threshold (thr) did not change; the
-\* need held in one of them (ever), in all of them (always).
+\* states from its call to its return: the pool published its maximum in all
+\* of them (full); the threshold (thr) did not change; the need held in one
+\* of them (ever), in all of them (always); the available entropy published
+\* was current in one of them (cur).
 VARIABLE win
 varsG == << vars, win >>
 
-WinIdle == [full |-> FALSE, fips |-> FALSE, thr |-> FALSE,
-            ever |-> FALSE, always |-> FALSE]
-WinOpen == [full |-> AllFull', fips |-> TRUE, thr |-> TRUE,
-            ever |-> Need', always |-> Need']
-WinStep(x) == [full |-> win[x].full /\ AllFull',
-               fips |-> win[x].fips /\ osrOn' = osrOn,
+WinIdle == [full |-> FALSE, thr |-> FALSE, ever |-> FALSE, always |-> FALSE,
+            cur |-> FALSE]
+WinOpen == [full |-> Full', thr |-> TRUE, ever |-> Need', always |-> Need',
+            cur |-> avail' = Current']
+WinStep(x) == [full |-> win[x].full /\ Full',
                thr |-> win[x].thr /\ wakeup' = wakeup,
                ever |-> win[x].ever \/ Need',
-               always |-> win[x].always /\ Need']
+               always |-> win[x].always /\ Need',
+               cur |-> win[x].cur \/ avail' = Current']
 \* Not part of any step of the algorithm: computed from the state a step
 \* leaves, whichever process took it
 WinNext ==
@@ -1335,12 +1581,14 @@ WinNext ==
 
 ProcStep(self) ==
     \/ need(self) \/ publish(self) \/ insert(self) \/ stir(self)
-    \/ add(self) \/ clear(self) \/ wake(self) \/ reinit(self)
+    \/ add(self) \/ set(self) \/ wake(self) \/ reinit(self)
     \/ extract(self)
     \/ (self \in Writers /\ w(self))
     \/ (self \in Seeders /\ s(self))
     \/ (self \in Readers /\ rd(self))
     \/ (self \in EnvProcs /\ en(self))
+    \/ (self \in ClkProcs /\ ck(self))
+    \/ (self \in MonProcs /\ mo(self))
 
 FullNext == Next /\ WinNext
 
@@ -1354,115 +1602,152 @@ FullSpec == /\ Init /\ win = [x \in AllProcs |-> WinIdle]
 (* Safety *)
 
 TypeOK ==
-    /\ count \in [Pools -> 0..Cap]
-    /\ seeded \in [Pools -> BOOLEAN]
-    /\ emptied \in [Pools -> BOOLEAN]
-    /\ lock \in [Pools -> AllProcs \cup {NoProc}]
+    /\ blocks \in Seq([ent : 1..Cap, o : {0, OsrU}, old : BOOLEAN])
+    /\ Len(blocks) <= NB
+    /\ hashEnt \in 0..Cap + OsrU
+    /\ hashOld \in BOOLEAN
+    /\ poolOsr \in {0, OsrU}
+    /\ hashData \in BOOLEAN
+    /\ creditable \in 0..Cap
+    /\ seeded \in BOOLEAN
+    /\ lock \in AllProcs \cup {NoProc}
+    /\ avail \in 0..MaxEnt
     /\ needLock \in AllProcs \cup {NoProc}
     /\ needPub \in BOOLEAN
     /\ nres \in [AllProcs -> BOOLEAN]
-    /\ wakeup \in 0..NP * Cap
+    /\ wakeup \in 0..MaxEnt
 
-\* Credit held by extractions between draining a count and handing it out
-InFlight == SumF(coll, AllProcs)
-
-\* Conservation of credit: what the pools hand out and still hold never
-\* exceeds what they were credited with. Two extractions never both hand
-\* out the same credit.
-Conservation == outTot + SumF(count, Pools) + InFlight <= inTot
+\* Credit of the chunks of an extraction that has not returned yet
+InFlight == LET S == {x \in Seeders : pc[x] \in {"exc", "ex9"}}
+                F[T \in SUBSET S] ==
+                    IF T = {} THEN 0
+                    ELSE LET x == CHOOSE x \in T : TRUE
+                         IN  cred[x] + F[T \ {x}]
+            IN  F[S]
+\* Conservation of credit: what the pool hands out and still holds never
+\* exceeds what it was credited with. Two extractions never both hand out
+\* the same credit.
+Conservation == outTot + Held + InFlight <= inTot
 
 \* ... and every unit credited is accounted for: handed out, held, or lost
-\* to the cap, a failing XOF, clearing or the oversampling.
+\* for want of room, to a failing XOF or hash, to clearing, to the
+\* oversampling, to retirement or to the oversampling switched on.
 Accounting ==
-    inTot = outTot + SumF(count, Pools) + InFlight
-            + capLoss + failLoss + clearLoss + osrLoss
+    inTot = outTot + Held + InFlight + capLoss + failLoss + clearLoss + osrLoss
+            + ageLoss + flipLoss
 
-\* The count never exceeds the capacity of a pool.
-CountBound == \A p \in Pools : count[p] <= Cap
+\* No entropy is created: every block closed cost the input hash its credit
+\* and the oversampling in effect on top, once.
+OsrPaid == osrLoss >= osrDue /\ outTot + Held + InFlight + osrDue <= inTot
 
-\* A process holds at most one pool lock: there is no lock order to keep.
-\* The lock of the need is taken with no pool lock held, and no pool lock
-\* under it.
-OneLock == \A p \in AllProcs :
-    /\ Cardinality({q \in Pools : lock[q] = p}) <= 1
-    /\ needLock = p => \A q \in Pools : lock[q] # p
+\* The available entropy readers see is the one of the pool whenever no
+\* operation is under way: every operation that changes the credit
+\* publishes it before it releases the lock.
+AvailPublished ==
+    lock = NoProc => avail = AvailOf(blocks, hashEnt, poolOsr)
 
-\* esdm_aux_get_backtrack() extracts from the pool it holds the lock of and
-\* releases that lock, the claim of its comment on the threshold.
-ExtractLocked == "ExtractUnlocked" \notin viol
-UnlockOwned == "UnlockOwned" \notin viol
+\* The lock of the need is taken with the pool lock released: there is no
+\* lock order to keep.
+OneLock == \A p \in AllProcs : needLock = p => lock # p
 
-\* Lookup and extraction are atomic: the pool extracted from has the most
-\* entropy, or enough. Its comment claimed so before its fix; it holds for a
-\* pool that satisfies the request only.
-MaxAtExtract == "MaxAtExtract" \notin viol
-
-\* A block of an extraction is credited with no more bits than it outputs.
+\* A chunk of an extraction is credited with no more bits than it outputs.
 CreditFitsOutput == "OverOutput" \notin viol
 
-\* A block - one reseed and one generate of the XDRBG - is credited with no
+\* A chunk - one reseed and one generate of the XDRBG - is credited with no
 \* more than the security strength of the XDRBG.
 CreditFitsStrength == "OverStrength" \notin viol
 
-\* An insert loses credit to the cap only if no other pool had room for it.
-NoLossWithRoom == "LossWithRoom" \notin viol
+\* No chunk is credited from a block or an input hash whose retirement time
+\* had come when the extraction began.
+RetireHolds == "Retired" \notin viol
 
-\* A pool emptied as a whole stays empty until it is credited again: no
-\* extraction that ran across the clearing or the re-initialization puts
-\* back credit from before it. The pool lock of esdm_pool_set_entropy() and
-\* of esdm_aux_init() is what provides it.
-ClearHolds == \A p \in Pools : emptied[p] => count[p] = 0
+\* No chunk is credited from a block that was closed with less than the
+\* oversampling in effect when the extraction began.
+OsrApplied == "Undersampled" \notin viol
 
-\* The XDRBG an extraction took credit from is still instantiated when it
-\* is squeezed: esdm_aux_init() does not replace the context of a pool in
-\* use.
-ExtractSeeded ==
-    \A x \in Seeders : pc[x] \in {"ex4", "ex5"} => seeded[pwm[x]]
+\* An extraction delivers output of the length requested, with or without
+\* credit, unless the XOF failed.
+AlwaysOutput == "NoOutput" \notin viol
 
-\* A pool holds credit only for a state: there is no credit that no
-\* extraction delivers, to be delivered for whatever data comes next.
-CreditHasState == \A p \in Pools : count[p] > 0 => seeded[p]
+\* An extraction whose XOF failed delivers neither output nor credit and
+\* leaves the XDRBG without state.
+FailureDeliversNothing ==
+    \A x \in Seeders :
+        pc[x] = "ex9" /\ failed[x] => out[x] = 0 /\ cred[x] = 0 /\ ~seeded
+
+\* esdm_pool_add_entropy() and esdm_pool_set_entropy() credit data that
+\* wait in the input hash only: there is no credit for an input hash that
+\* was emptied - closed into a block, retired, re-initialized - and holds
+\* no data, and nothing is left of the limit of the later credit then.
+CreditHasData ==
+    /\ "CreditNoData" \notin viol
+    /\ creditable > 0 => hashData
+
+\* The credits esdm_pool_add_entropy() gives between two inserts of data
+\* without credit never exceed one block.
+CreditBounded == since <= Cap
+
+\* A pool that takes no more credit is full: with every block in use and
+\* the input hash full, the available entropy is the pool size. A block
+\* made on an insert is a full one.
+FillsUp ==
+    Len(blocks) = NB /\ Room(hashEnt, poolOsr) = 0 =>
+        AvailOf(blocks, hashEnt, poolOsr) = MaxEnt
 
 \* An evaluation of the need that has returned
 Returned(x) == pc[x] \in AfterLabels
 
-\* Full pools need no more entropy: an evaluation returns the need only if
-\* a pool was not full at some time while it ran, or force_fips switched
-\* meanwhile.
-NeedSound == \A x \in AllProcs :
-    Returned(x) /\ nres[x] => ~(win[x].full /\ win[x].fips)
+\* The available entropy an evaluation reads was current in a state it ran
+\* across: it retired what was outdated itself. It holds where the
+\* evaluation gets the pool lock, which it does not next to an extraction.
+ReadCurrent == \A x \in AllProcs : Returned(x) => win[x].cur
 
-\* ... which the switch of force_fips cannot be left out of: read between
-\* the sum and the pool size, it makes full pools look in need once.
-NeedFull == \A x \in AllProcs : Returned(x) /\ nres[x] => ~win[x].full
+\* A full pool needs no more entropy: an evaluation returns the need only
+\* if the pool published less than its maximum at some time while it ran.
+NeedSound == \A x \in AllProcs : Returned(x) /\ nres[x] => ~win[x].full
 
 \* The value returned is the need of some state the evaluation ran across,
-\* provided neither force_fips nor the threshold changed meanwhile. It holds
-\* for one pool, whose count is read once; with several pools the sum is of
-\* counts read at different times, and the value may be the need
-\* (NeedNotSpurious) or its absence (NeedNotMissed) of no state at all.
+\* provided the threshold did not change meanwhile: the available entropy is
+\* one atomic, read once.
 NeedNotSpurious == \A x \in AllProcs :
-    Returned(x) /\ nres[x] =>
-        win[x].ever \/ ~win[x].fips \/ ~win[x].thr
+    Returned(x) /\ nres[x] => win[x].ever \/ ~win[x].thr
 NeedNotMissed == \A x \in AllProcs :
-    Returned(x) /\ ~nres[x] =>
-        ~win[x].always \/ ~win[x].fips \/ ~win[x].thr
+    Returned(x) /\ ~nres[x] => ~win[x].always \/ ~win[x].thr
 
-\* ... which the change of the threshold cannot be left out of, with one
-\* pool either: the count is read before a threshold set after it.
-NeedThrFree == \A x \in AllProcs :
-    Returned(x) /\ nres[x] => win[x].ever \/ ~win[x].fips
+\* ... which the change of the threshold cannot be left out of: the
+\* available entropy is read before a threshold set after it.
+NeedThrFree == \A x \in AllProcs : Returned(x) /\ nres[x] => win[x].ever
 
-\* The published need is the need once every operation has completed: each
-\* operation that changes a count or the threshold publishes after it, the
-\* evaluations for publishing are serialized, and the last of them runs
-\* after every change.
-NeedSettles == (\A p \in AllProcs : pc[p] = "Done") => needPub = Need
+Quiet == \A p \in AllProcs : pc[p] = "Done"
+
+\* The need of the entropy an extraction would deliver now
+CurrentNeed == Current < Min(wakeup, MaxEnt)
+
+\* The published need is the need of the available entropy as it is stored
+\* once every operation has completed: each operation that changes the
+\* available entropy or the threshold publishes after it, the evaluations
+\* for publishing are serialized, and the last of them runs after every
+\* change. Without the ES monitor it does not hold where an evaluation on
+\* its own drops outdated entropy: it stores the available entropy and
+\* does not publish the need.
+NeedSettles == Quiet => needPub = Need
+
+\* ... and it is the need of the entropy an extraction would deliver now.
+\* Entropy becomes outdated without an operation, by the passing of time or
+\* by force_fips switching: the round of the ES monitor that follows drops
+\* it and publishes the need. Without the ES monitor it does not hold: the
+\* next operation drops and publishes.
+NeedCurrent == Quiet => needPub = CurrentNeed
 
 -----------------------------------------------------------------------------
 (* Liveness *)
 
-\* Every operation returns - no thread waits for a pool lock or the lock of
-\* the need forever - and every process ends.
+\* Every operation returns - no thread waits for the pool lock or the lock
+\* of the need forever - and every process ends.
 AllDone == <>(\A p \in AllProcs : pc[p] = "Done")
+
+\* With the ES monitor, the published need becomes the need of the entropy
+\* an extraction would deliver and stays it: whatever became outdated is
+\* published by a round of the monitor, under its weak fairness.
+NeedFollows == <>[](needPub = CurrentNeed)
 =============================================================================
