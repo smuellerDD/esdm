@@ -37,8 +37,8 @@
  *
  * The write poll reports "entropy wanted" for as long as esdm_need_entropy()
  * holds, which compares the aux pool against esdm_write_wakeup_bits - a
- * threshold of ESDM_NUM_AUX_POOLS * digestsize, so it scales with the
- * configuration. Ask the ESDM rather than assume a single-pool value.
+ * threshold of ESDM_NUM_AUX_BLOCKS * digestsize, so it scales with the
+ * configuration. Ask the ESDM rather than assume the value of one block.
  */
 static int status_value(int fd, const char *field, uint32_t *value)
 {
@@ -71,11 +71,10 @@ static int status_value(int fd, const char *field, uint32_t *value)
  * Supply entropy until the ESDM holds as much as its write wakeup threshold
  * demands, i.e. until it stops asking for more.
  *
- * RNDADDENTROPY rather than RNDADDTOENTCNT: the latter reaches
- * esdm_pool_set_entropy(), which only ever touches the first aux pool and sets
- * rather than accumulates, so it cannot lift the total above one pool's worth
- * while the threshold covers all of them. RNDADDENTROPY inserts into whichever
- * pool has the most unused capacity and so fills them all.
+ * RNDADDENTROPY rather than RNDADDTOENTCNT: the latter credits data the pool
+ * holds without credit, at most one block's worth per insert of such data, so
+ * it cannot lift the total to a threshold that covers all blocks.
+ * RNDADDENTROPY inserts data with their entropy and fills all blocks.
  */
 static int fill_aux_pool(int fd)
 {
@@ -104,7 +103,7 @@ static int fill_aux_pool(int fd)
 	memset(rpi->buf, 0xa5, buflen);
 
 	/*
-	 * One round per pool would do, but an insertion also triggers a reseed
+	 * One round per block would do, but an insertion also triggers a reseed
 	 * which consumes entropy again, so leave generous room. The loop exits
 	 * on the pool level rather than on a round count either way.
 	 */

@@ -4,12 +4,12 @@
  * The known-answer test of its XDRBG fails with an XOF that fails or delivers
  * wrong output.
  *
- * When the XDRBG of an extraction fails, the pool drops its state and takes
- * the seed of a new instantiation from the next insert on - and with it
- * drops everything it absorbed. The entropy
- * it was credited with is gone along with that data, so it must not be handed
- * back to the counter: the next extraction would be credited with entropy it
- * never sees, and the pool would report it as available meanwhile.
+ * When the XDRBG of an extraction fails, it drops its state and takes the
+ * seed of a new instantiation from the next insert on - and with it drops
+ * everything it absorbed, the bits of the blocks taken for the failed output
+ * among them. Their entropy is gone and must not be handed back to the pool:
+ * the next extraction would be credited with entropy it never sees. The
+ * blocks that were not used for the failed output keep their credit.
  *
  * Driven through the entropy source callbacks without the rest of the ESDM, so
  * that no reseed running in the background takes the pool's entropy away
@@ -46,6 +46,7 @@
 #include "esdm_es_mgr.h"
 #include "esdm_logger.h"
 #include "esdm_xdrbg.h"
+#include "helper.h"
 
 static struct esdm_xof_cb esdm_ahf_xof_cb;
 static int (*esdm_ahf_xof_final_real)(void *xof, uint8_t *out, size_t outlen);
@@ -110,7 +111,7 @@ int main(int argc, char *argv[])
 	const struct esdm_xof_cb *xof_cb = esdm_default_xof_cb;
 	struct esdm_es_cb *aux = esdm_es[esdm_ext_es_aux];
 	struct entropy_es eb_es;
-	uint32_t avail;
+	uint32_t avail, before, left;
 	int ret;
 
 	(void)argc;
@@ -140,7 +141,8 @@ int main(int argc, char *argv[])
 		goto fini;
 	}
 
-	if (!aux->curr_entropy(0)) {
+	before = aux->curr_entropy(0);
+	if (!before) {
 		printf("Auxiliary pool credited no entropy for the insert\n");
 		ret = 1;
 		goto fini;
@@ -158,23 +160,29 @@ int main(int argc, char *argv[])
 		ret = 1;
 	}
 
+	/*
+	 * The first output of at most 256 bits failed: the bits taken from the
+	 * pool for it are gone. What the pool holds beyond them was not
+	 * touched by the failure and keeps its credit.
+	 */
+	left = before - min_uint32(before, ESDM_XDRBG_SECURITY_STRENGTH_BITS);
 	avail = aux->curr_entropy(0);
-	if (avail) {
-		printf("Auxiliary pool still reports %u bits after its data was discarded\n",
-		       avail);
+	if (avail != left) {
+		printf("Auxiliary pool reports %u bits after the failed extraction of %u bits, expected %u\n",
+		       avail, before, left);
 		ret = 1;
 	}
 
 	/*
-	 * The pool holds no data now, so there is nothing RNDADDTOENTCNT could
-	 * credit: no extraction would deliver it, and the next insert would
-	 * have it handed out for its data.
+	 * The XDRBG holds no data now, so there is nothing RNDADDTOENTCNT
+	 * could credit: no extraction would deliver it, and the next insert
+	 * would have it handed out for its data.
 	 */
 	esdm_pool_add_entropy(64);
 	avail = esdm_get_aux_ent();
-	if (avail) {
-		printf("Auxiliary pool without a state was credited %u bits\n",
-		       avail);
+	if (avail != left) {
+		printf("Auxiliary pool without a state of its XDRBG was credited: %u bits instead of %u\n",
+		       avail, left);
 		ret = 1;
 	}
 

@@ -33,37 +33,133 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
+#include "config.h"
 #include "esdm.h"
 #include "esdm_config.h"
 #include "esdm_definitions.h"
 #include "esdm_drng_mgr.h"
+#include "esdm_es_aux.h"
 #include "esdm_es_mgr.h"
 #include "esdm_logger.h"
 #include "esdm_xdrbg.h"
 #include "helper.h"
 
+/*
+ * The auxiliary pool: the hash of the ESDM as input hash, blocks of its
+ * digests, one XDRBG-256 as output function - see esdm/esdm_es_aux.c. The
+ * tests compare the pool with the same steps taken on the hash and the
+ * XDRBG-256 of the tree, and with outputs computed independently of the ESDM.
+ */
+
 #define ESDM_AXT_OUTLEN 32
 #define ESDM_AXT_SEEDLEN 64
+#define ESDM_AXT_BLOCK 64
+#define ESDM_AXT_BLOCK_BITS (ESDM_AXT_BLOCK << 3)
+
+/* Security strength of the XDRBG-256 of the pool in bits */
+#define ESDM_AXT_STRENGTH_BITS 256
+#define ESDM_AXT_REQUESTS_MAX 8
 
 /*
- * Insert a seed at once, or in chunks. With entropy, so that the data goes into
- * the first pool only - the chunks with their share of it.
+ * The strings that lead data without entropy in the XDRBG and in the input
+ * hash, restated here from esdm/esdm_es_aux.c
  */
-static int esdm_axt_insert(const uint8_t *seed, bool chunked)
+static const char esdm_axt_domain_xdrbg[] =
+	"ESDM aux pool, data without entropy, XDRBG";
+static const char esdm_axt_domain_hash[] =
+	"ESDM aux pool, data without entropy, hash";
+
+/* "ESDM aux pool" and the index 0 as two bytes */
+static const char esdm_axt_alpha[] = "ESDM aux pool\0";
+
+/* The digest of @in with the hash of the ESDM, its first 64 bytes */
+static int esdm_axt_hash(const uint8_t *in, size_t inlen,
+			 uint8_t block[ESDM_AXT_BLOCK])
+{
+	const struct esdm_hash_cb *hash_cb = esdm_default_hash_cb;
+	uint8_t digest[ESDM_MAX_DIGESTSIZE];
+	void *hash = NULL;
+	int ret;
+
+	ret = hash_cb->hash_alloc(&hash);
+	if (ret)
+		return ret;
+	ret = hash_cb->hash_init(hash);
+	if (!ret)
+		ret = hash_cb->hash_update(hash, in, inlen);
+	if (!ret)
+		ret = hash_cb->hash_final(hash, digest);
+	if (!ret)
+		memcpy(block, digest, ESDM_AXT_BLOCK);
+	hash_cb->hash_dealloc(hash);
+	return ret;
+}
+
+/* Oversampling of the input hash in bits */
+static uint32_t esdm_axt_osr(void)
+{
+#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
+	return 0;
+#else
+	return esdm_compress_osr();
+#endif
+}
+
+/*
+ * The reference: @outlen bytes of an XDRBG-256 generating at most 256 bits
+ * per reseed, each block of output after a reseed with as many bytes of
+ * @seed, as far as it reaches.
+ */
+static int esdm_axt_blocks(struct esdm_xdrbg *xdrbg, const uint8_t *seed,
+			   size_t seedlen, uint8_t *out, size_t outlen)
+{
+	int ret;
+
+	while (outlen) {
+		size_t len = outlen, slen;
+
+		if (len > (ESDM_AXT_STRENGTH_BITS >> 3))
+			len = ESDM_AXT_STRENGTH_BITS >> 3;
+		slen = seedlen < len ? seedlen : len;
+
+		ret = esdm_xdrbg_seed(xdrbg, seed, slen,
+				      (const uint8_t *)esdm_axt_alpha,
+				      sizeof(esdm_axt_alpha));
+		if (!ret)
+			ret = esdm_xdrbg_generate(
+				xdrbg, (const uint8_t *)esdm_axt_alpha,
+				sizeof(esdm_axt_alpha), out, len);
+		if (ret)
+			return ret;
+
+		seed += slen;
+		seedlen -= slen;
+		out += len;
+		outlen -= len;
+	}
+
+	return 0;
+}
+
+/*
+ * Insert a seed at once, or in chunks, with @ent_bits bits of entropy - the
+ * chunks with their share of it.
+ */
+static int esdm_axt_insert(const uint8_t *seed, bool chunked,
+			   uint32_t ent_bits)
 {
 	static const size_t chunks[] = { 1, 7, 56 };
 	size_t i;
 	int ret;
 
 	if (!chunked)
-		return esdm_pool_insert_aux(seed, ESDM_AXT_SEEDLEN,
-					    ESDM_AXT_OUTLEN << 3);
+		return esdm_pool_insert_aux(seed, ESDM_AXT_SEEDLEN, ent_bits);
 
 	for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
 		ret = esdm_pool_insert_aux(seed, chunks[i],
-					   (uint32_t)(chunks[i] *
-						      (ESDM_AXT_OUTLEN << 3) /
+					   (uint32_t)(chunks[i] * ent_bits /
 						      ESDM_AXT_SEEDLEN));
 		if (ret)
 			return ret;
@@ -73,90 +169,133 @@ static int esdm_axt_insert(const uint8_t *seed, bool chunked)
 	return 0;
 }
 
-static int esdm_axt_extract(struct esdm_es_cb *aux, const uint8_t *seed,
-			    bool chunked, const uint8_t *exp, const char *what)
+/*
+ * Known answer: 64 bytes with 256 bits of entropy are one message of the
+ * input hash, however they are inserted. A request closes the input hash
+ * early: the block is the leftmost bytes of the digest for 256 bits less the
+ * oversampling, and the XDRBG-256 is instantiated with them. The known
+ * answers were computed with Python's hashlib, for SHA-512 and for SHA3-512 as
+ * the hash of the ESDM:
+ *
+ *	block = sha512(bytes(range(64)))[:(256 - osr) / 8], or sha3_512
+ *	V = shake_256(block || alpha || (0 * 85 + 15))[:64]
+ *	exp = shake_256(V || alpha || (2 * 85 + 15))[64:96]
+ */
+static int esdm_axt_kat(struct esdm_es_cb *aux, const uint8_t *seed,
+			bool chunked)
 {
+	static const uint8_t exp_sha3_osr0[] = {
+		0xaf, 0x46, 0x53, 0x34, 0x63, 0x4e, 0x73, 0x98, 0xb5, 0x50,
+		0x67, 0x44, 0x13, 0x54, 0x8f, 0x61, 0xdf, 0xb2, 0xbd, 0xc6,
+		0xc2, 0xb9, 0x50, 0x00, 0xf6, 0x50, 0x12, 0x85, 0xc3, 0x14,
+		0xcd, 0x32,
+	};
+	static const uint8_t exp_sha3_osr64[] = {
+		0x9d, 0x67, 0x94, 0x81, 0xde, 0xd5, 0x17, 0xf4, 0x10, 0xf7,
+		0xbc, 0xe7, 0xc5, 0xa9, 0x81, 0xac, 0x9d, 0x8b, 0xce, 0x56,
+		0x46, 0xdb, 0xd4, 0x2c, 0xa9, 0x66, 0x1d, 0x5e, 0x8b, 0x2b,
+		0x1b, 0x4e,
+	};
+	static const uint8_t exp_sha2_osr0[] = {
+		0x7a, 0xa3, 0x52, 0x18, 0xd9, 0xd9, 0xf1, 0x48, 0xff, 0x7c,
+		0x08, 0x50, 0x22, 0xa2, 0x19, 0xeb, 0xa9, 0x07, 0xb6, 0xc2,
+		0x60, 0x61, 0xd8, 0x1e, 0x9e, 0x2e, 0x9e, 0x55, 0xf0, 0xe1,
+		0xfe, 0xf1,
+	};
+	static const uint8_t exp_sha2_osr64[] = {
+		0x35, 0x1f, 0x44, 0x3b, 0x78, 0x0d, 0x70, 0x50, 0x86, 0xcd,
+		0x3d, 0xf2, 0xff, 0xec, 0x39, 0xbd, 0x4a, 0xd4, 0x76, 0xf7,
+		0x30, 0x14, 0x24, 0xb9, 0x81, 0x8f, 0x7c, 0x32, 0xc4, 0xf7,
+		0x8d, 0xe1,
+	};
+	const char *what = chunked ? "Known answer, chunked" : "Known answer";
+	const char *hash_name = esdm_default_hash_cb->hash_name();
+	const uint32_t osr = esdm_axt_osr();
+	const uint8_t *exp;
 	struct entropy_es eb_es;
-	int ret;
+	int ret = 0;
 
-	ret = esdm_axt_insert(seed, chunked);
-	if (ret) {
-		printf("%s: insert into the auxiliary pool failed: %d\n", what,
-		       ret);
+	if (strstr(hash_name, "SHA3-512")) {
+		exp = osr ? exp_sha3_osr64 : exp_sha3_osr0;
+	} else if (strstr(hash_name, "SHA-512")) {
+		exp = osr ? exp_sha2_osr64 : exp_sha2_osr0;
+	} else {
+		printf("%s: no vector for the hash %s\n", what, hash_name);
 		return 1;
+	}
+
+	if (osr != 0 && osr != 64) {
+		printf("%s: no vector for an oversampling of %u bits\n", what,
+		       osr);
+		return 1;
+	}
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		return 1;
+	}
+
+	if (esdm_axt_insert(seed, chunked, ESDM_AXT_OUTLEN << 3)) {
+		printf("%s: insert into the auxiliary pool failed\n", what);
+		ret = 1;
+		goto out;
+	}
+	if (esdm_get_aux_ent() != (ESDM_AXT_OUTLEN << 3) - osr) {
+		printf("%s: %u bits available, expected %u\n", what,
+		       esdm_get_aux_ent(), (ESDM_AXT_OUTLEN << 3) - osr);
+		ret = 1;
 	}
 
 	memset(&eb_es, 0, sizeof(eb_es));
 	aux->get_ent(&eb_es, ESDM_AXT_OUTLEN << 3);
-	if (!eb_es.e_bits) {
-		printf("%s: no entropy credited\n", what);
-		return 1;
+	if (eb_es.e_bits != (ESDM_AXT_OUTLEN << 3) - osr) {
+		printf("%s: %u bits credited, expected %u\n", what,
+		       eb_es.e_bits, (ESDM_AXT_OUTLEN << 3) - osr);
+		ret = 1;
 	}
 	if (memcmp(eb_es.e, exp, ESDM_AXT_OUTLEN)) {
-		printf("%s: the output is not that of XDRBG-256\n", what);
-		return 1;
+		printf("%s: the output is not the known answer\n", what);
+		ret = 1;
 	}
-
-	printf("%s: XDRBG-256 output\n", what);
-	return 0;
-}
-
-/* Security strength of the XDRBG-256 of a pool in bits */
-#define ESDM_AXT_STRENGTH_BITS 256
-#define ESDM_AXT_REQUESTS_MAX 8
-
-/*
- * The output of the XDRBG-256 of pool 0 for a request of @outlen bytes when
- * no generate operation emits more than the security strength: blocks of at
- * most 32 bytes, each after a reseed - the first one with @seed, if any.
- */
-static int esdm_axt_blocks(struct esdm_xdrbg *xdrbg, const uint8_t *seed,
-			   size_t seedlen, uint8_t *out, size_t outlen)
-{
-	/* "ESDM aux pool" and the index 0 as two bytes */
-	static const char alpha[] = "ESDM aux pool\0";
-	int ret;
-
-	while (outlen) {
-		size_t len = outlen;
-
-		if (len > (ESDM_AXT_STRENGTH_BITS >> 3))
-			len = ESDM_AXT_STRENGTH_BITS >> 3;
-
-		ret = esdm_xdrbg_seed(xdrbg, seed, seedlen,
-				      (const uint8_t *)alpha, sizeof(alpha));
-		if (!ret)
-			ret = esdm_xdrbg_generate(xdrbg, (const uint8_t *)alpha,
-						  sizeof(alpha), out, len);
-		if (ret)
-			return ret;
-
-		seed = NULL;
-		seedlen = 0;
-		out += len;
-		outlen -= len;
+	if (esdm_get_aux_ent()) {
+		printf("%s: %u bits available after the request\n", what,
+		       esdm_get_aux_ent());
+		ret = 1;
 	}
+	if (!ret)
+		printf("%s: %s, oversampling of %u bits, output as computed\n",
+		       what, hash_name, osr);
 
-	return 0;
+out:
+	aux->fini();
+	return ret;
 }
 
 /*
- * No generate operation of the XDRBG-256 of a pool emits or is credited with
- * more than its security strength of 256 bits (FIPS 140-3 IG D.K resolutions
- * 5 and 19). The seeding requests more - 384 bits for the initial seed of a
- * build with the SP800-90C oversampling: the pool then generates a second
- * block after a reseed of its own, so its output is that of an XDRBG-256
- * operated in blocks of at most 256 bits. Each block spends the oversampling
- * of its own, and the available entropy the source reports is what the
- * requests deliver: for a full pool the initial seed, in one request.
+ * A block: data with full entropy of 512 bits and the oversampling closes the
+ * input hash into one block of 512 bits, and the data that follows goes into
+ * the next message. Data without entropy before it stirs the XDRBG: it is in
+ * the seed of the first reseed. No generate operation of the XDRBG-256 emits
+ * more than its security strength of 256 bits (FIPS 140-3 IG D.K resolution
+ * 5): a request above it takes a second block of output after a reseed of its
+ * own. Each block of output is reseeded with as many bits of the block as it
+ * is long and credited with them, the oversampling is spent once, by the
+ * input hash, and the available entropy the source reports is what the
+ * requests deliver.
  */
 static int esdm_axt_strength(struct esdm_es_cb *aux, const uint8_t *seed)
 {
+	static const uint8_t stir[] = "data without entropy";
 	const size_t reqlen = ESDM_DRNG_INIT_SEED_SIZE_BYTES;
+	const uint32_t osr = esdm_axt_osr();
+	const size_t msglen = (ESDM_AXT_BLOCK_BITS + osr) >> 3;
 	struct esdm_xdrbg ref = { 0 };
 	struct entropy_es eb_es;
+	uint8_t block[ESDM_AXT_BLOCK];
 	uint8_t exp[ESDM_DRNG_INIT_SEED_SIZE_BYTES];
+	uint8_t msg[sizeof(esdm_axt_domain_hash) + sizeof(stir) +
+		    2 * ESDM_AXT_SEEDLEN];
 	uint32_t avail, delivered = 0;
+	size_t used = 0;
 	unsigned int n;
 	int ret = 0;
 
@@ -170,17 +309,55 @@ static int esdm_axt_strength(struct esdm_es_cb *aux, const uint8_t *seed)
 		return 1;
 	}
 
-	if (esdm_pool_insert_aux(seed, ESDM_AXT_SEEDLEN,
-				 ESDM_AXT_SEEDLEN << 3)) {
+	/*
+	 * Data without entropy go into the XDRBG and into the input hash,
+	 * each led by its string
+	 */
+	if (esdm_pool_insert_aux(stir, sizeof(stir), 0) ||
+	    esdm_xdrbg_insert(&ref, (const uint8_t *)esdm_axt_domain_xdrbg,
+			      sizeof(esdm_axt_domain_xdrbg) - 1) ||
+	    esdm_xdrbg_insert(&ref, stir, sizeof(stir))) {
+		printf("Strength: insert of data without entropy failed\n");
+		ret = 1;
+		goto out;
+	}
+	if (esdm_get_aux_ent()) {
+		printf("Strength: %u bits available for data without entropy\n",
+		       esdm_get_aux_ent());
+		ret = 1;
+	}
+
+	/* One message of the input hash exactly, with full entropy */
+	if (esdm_pool_insert_aux(seed, msglen, (uint32_t)(msglen << 3))) {
 		printf("Strength: insert into the auxiliary pool failed\n");
 		ret = 1;
 		goto out;
 	}
+	memcpy(msg, esdm_axt_domain_hash, sizeof(esdm_axt_domain_hash) - 1);
+	memcpy(msg + sizeof(esdm_axt_domain_hash) - 1, stir, sizeof(stir));
+	memcpy(msg + sizeof(esdm_axt_domain_hash) - 1 + sizeof(stir), seed,
+	       msglen);
+	if (esdm_axt_hash(msg,
+			  sizeof(esdm_axt_domain_hash) - 1 + sizeof(stir) +
+				  msglen,
+			  block)) {
+		printf("Strength: the reference hash failed\n");
+		ret = 1;
+		goto out;
+	}
+
 	avail = esdm_get_aux_ent();
-	printf("Strength: oversampling of %u bits, %u bits available\n",
-	       esdm_compress_osr(), avail);
+	printf("Strength: oversampling of %u bits, %u bits available\n", osr,
+	       avail);
+	if (avail != ESDM_AXT_BLOCK_BITS) {
+		printf("Strength: a message of %zu bits with full entropy gives %u bits instead of one block of %u\n",
+		       msglen << 3, avail, ESDM_AXT_BLOCK_BITS);
+		ret = 1;
+	}
 
 	for (n = 0; n < ESDM_AXT_REQUESTS_MAX; n++) {
+		size_t left = sizeof(block) - used;
+
 		memset(&eb_es, 0, sizeof(eb_es));
 		aux->get_ent(&eb_es, ESDM_DRNG_INIT_SEED_SIZE_BITS);
 
@@ -188,25 +365,23 @@ static int esdm_axt_strength(struct esdm_es_cb *aux, const uint8_t *seed)
 		       n, (uint32_t)ESDM_DRNG_INIT_SEED_SIZE_BITS,
 		       eb_es.e_bits);
 
-		if (esdm_axt_blocks(&ref, n ? NULL : seed,
-				    n ? 0 : ESDM_AXT_SEEDLEN, exp, reqlen)) {
+		if (esdm_axt_blocks(&ref, block + used, left, exp, reqlen)) {
 			printf("Strength: the reference XDRBG-256 failed\n");
 			ret = 1;
 			break;
 		}
 		if (memcmp(eb_es.e, exp, reqlen)) {
-			printf("Strength: the output of request %u is not that of XDRBG-256 generating at most %u bits per reseed\n",
+			printf("Strength: the output of request %u is not that of XDRBG-256 reseeded with the block, generating at most %u bits per reseed\n",
 			       n, ESDM_AXT_STRENGTH_BITS);
 			ret = 1;
 		}
-		if (!n &&
-		    eb_es.e_bits !=
-			    min_uint32(avail, ESDM_DRNG_INIT_SEED_SIZE_BITS)) {
-			printf("Strength: a full pool reporting %u bits delivers %u of the %u bits of the initial seed\n",
-			       avail, eb_es.e_bits,
-			       (uint32_t)ESDM_DRNG_INIT_SEED_SIZE_BITS);
+		if (eb_es.e_bits !=
+		    (uint32_t)((left < reqlen ? left : reqlen) << 3)) {
+			printf("Strength: request %u is credited with %u bits with %zu bits in the block\n",
+			       n, eb_es.e_bits, left << 3);
 			ret = 1;
 		}
+		used += left < reqlen ? left : reqlen;
 
 		if (!eb_es.e_bits)
 			break;
@@ -225,23 +400,371 @@ static int esdm_axt_strength(struct esdm_es_cb *aux, const uint8_t *seed)
 out:
 	aux->fini();
 	esdm_xdrbg_zero_free(&ref);
+	memset(block, 0, sizeof(block));
+	return ret;
+}
+
+/*
+ * The accounting of the input hash: an insert whose entropy is below its
+ * length is not cut and yields its entropy less the oversampling; the pool
+ * never reports more than its blocks hold, whatever is inserted; and a credit
+ * given later is for the data the XDRBG absorbed without credit, which takes
+ * the way of an insert.
+ */
+static int esdm_axt_accounting(struct esdm_es_cb *aux, const uint8_t *seed)
+{
+	static const uint8_t stir[] = "data without entropy";
+	static uint8_t flood[(ESDM_NUM_AUX_BLOCKS + 2) * (ESDM_AXT_BLOCK + 8)];
+	const uint32_t osr = esdm_axt_osr();
+	uint32_t avail;
+	int ret = 0;
+
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		return 1;
+	}
+
+	/* 300 bits in 64 bytes: one insert, not cut */
+	if (esdm_pool_insert_aux(seed, ESDM_AXT_SEEDLEN, 300)) {
+		printf("Accounting: insert failed\n");
+		ret = 1;
+	}
+	avail = esdm_get_aux_ent();
+	if (avail != 300 - osr) {
+		printf("Accounting: 300 bits inserted, %u available, expected %u\n",
+		       avail, 300 - osr);
+		ret = 1;
+	}
+
+	/* More than the pool holds: it reports what its blocks hold */
+	memset(flood, 0x5a, sizeof(flood));
+	if (esdm_pool_insert_aux(flood, sizeof(flood),
+				 (uint32_t)(sizeof(flood) << 3))) {
+		printf("Accounting: insert of more than the pool holds failed\n");
+		ret = 1;
+	}
+	avail = esdm_get_aux_ent();
+	if (avail != esdm_avail_poolsize_aux() ||
+	    avail != ESDM_NUM_AUX_BLOCKS * ESDM_AXT_BLOCK_BITS) {
+		printf("Accounting: a full pool reports %u bits, its size is %u bits, %u blocks\n",
+		       avail, esdm_avail_poolsize_aux(), ESDM_NUM_AUX_BLOCKS);
+		ret = 1;
+	}
+
+	/* No credit left after the entropy was set to zero */
+	esdm_pool_set_entropy(0);
+	if (esdm_get_aux_ent()) {
+		printf("Accounting: %u bits available after the reset\n",
+		       esdm_get_aux_ent());
+		ret = 1;
+	}
+	aux->fini();
+
+	/* A later credit without data in the XDRBG is not given */
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		return 1;
+	}
+	esdm_pool_add_entropy(256);
+	if (esdm_get_aux_ent()) {
+		printf("Accounting: %u bits credited to a pool without data\n",
+		       esdm_get_aux_ent());
+		ret = 1;
+	}
+	/* With data, it is given less the oversampling */
+	if (esdm_pool_insert_aux(stir, sizeof(stir), 0)) {
+		printf("Accounting: insert of data without entropy failed\n");
+		ret = 1;
+	}
+	esdm_pool_add_entropy(256);
+	avail = esdm_get_aux_ent();
+	if (avail != 256 - osr) {
+		printf("Accounting: a later credit of 256 bits gives %u bits, expected %u\n",
+		       avail, 256 - osr);
+		ret = 1;
+	}
+
+	/*
+	 * The data without credit went into one state of the XDRBG, which is
+	 * 512 bits: 256 bits of credit are left for them and no more.
+	 */
+	esdm_pool_add_entropy(512);
+	avail = esdm_get_aux_ent();
+	if (avail != 512 - osr) {
+		printf("Accounting: credits of 256 and 512 bits give %u bits, expected %u\n",
+		       avail, 512 - osr);
+		ret = 1;
+	}
+	esdm_pool_add_entropy(64);
+	if (esdm_get_aux_ent() != avail) {
+		printf("Accounting: credit beyond the state of the XDRBG: %u bits\n",
+		       esdm_get_aux_ent());
+		ret = 1;
+	}
+
+	if (!ret)
+		printf("Accounting: oversampling of %u bits spent once\n", osr);
+
+	aux->fini();
+	return ret;
+}
+
+/*
+ * Inserts whose entropy is below their length fill the pool up to its size
+ * as well: the input hash is not closed early for them, which would leave
+ * short blocks behind and the pool below the write wakeup threshold for good.
+ */
+static int esdm_axt_partial_fill(struct esdm_es_cb *aux, const uint8_t *seed)
+{
+	const uint32_t full = ESDM_NUM_AUX_BLOCKS * ESDM_AXT_BLOCK_BITS;
+	unsigned int i;
+	int ret = 0;
+
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		return 1;
+	}
+
+	for (i = 0; i < 4 * (ESDM_NUM_AUX_BLOCKS + 1); i++) {
+		if (esdm_pool_insert_aux(seed, ESDM_AXT_SEEDLEN, 300)) {
+			printf("Partial fill: insert failed\n");
+			ret = 1;
+			break;
+		}
+	}
+
+	if (esdm_get_aux_ent() != full) {
+		printf("Partial fill: %u of %u bits after %u inserts of 300 bits\n",
+		       esdm_get_aux_ent(), full, i);
+		ret = 1;
+	}
+
+	if (!ret)
+		printf("Partial fill: inserts of 300 bits fill the pool to %u bits\n",
+		       full);
+
+	aux->fini();
+	return ret;
+}
+
+/*
+ * The oversampling is switched on with entropy in the pool: that entropy was
+ * counted without the 64 bits, and its credit is withdrawn. Checked where the
+ * build has the oversampling to switch on.
+ */
+static int esdm_axt_osr_switch(struct esdm_es_cb *aux, const uint8_t *seed)
+{
+	int ret = 0;
+
+	esdm_config_force_fips_set(esdm_config_force_fips_disabled);
+	if (esdm_axt_osr()) {
+		printf("Oversampling switch: always on in this build, not checked\n");
+		return 0;
+	}
+
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		return 1;
+	}
+	if (esdm_pool_insert_aux(seed, ESDM_AXT_SEEDLEN,
+				 ESDM_AXT_SEEDLEN << 3) ||
+	    !esdm_get_aux_ent()) {
+		printf("Oversampling switch: insert was not credited\n");
+		ret = 1;
+		goto out;
+	}
+
+	esdm_config_force_fips_set(esdm_config_force_sp80090c_enabled);
+	if (!esdm_axt_osr()) {
+		printf("Oversampling switch: no oversampling in this build, not checked\n");
+		goto out;
+	}
+
+	if (esdm_get_aux_ent()) {
+		printf("Oversampling switch: %u bits kept that were counted without the oversampling\n",
+		       esdm_get_aux_ent());
+		ret = 1;
+	} else {
+		printf("Oversampling switch: credit withdrawn\n");
+	}
+
+out:
+	aux->fini();
+	esdm_config_force_fips_set(esdm_config_force_fips_unset);
+	return ret;
+}
+
+static void esdm_axt_sleep_ms(long ms)
+{
+	struct timespec ts = { .tv_sec = ms / 1000,
+			       .tv_nsec = (ms % 1000) * 1000000 };
+
+	nanosleep(&ts, NULL);
+}
+
+/*
+ * Retirement: a block is delivered while it is younger than the maximum age
+ * less the fuzz offset of at most one eighth, and is retired once it is older
+ * than the maximum age: its credit is gone, and so is that of the input hash.
+ * The times are full seconds, so a block of 4 s, which has no fuzz offset, is
+ * retired between 3 s and 4 s after its first data.
+ */
+static int esdm_axt_retire(struct esdm_es_cb *aux, const uint8_t *seed)
+{
+	const uint32_t osr = esdm_axt_osr();
+	const size_t msglen = (ESDM_AXT_BLOCK_BITS + osr) >> 3;
+	struct entropy_es eb_es;
+	int ret = 0;
+
+	esdm_aux_block_max_age_set(4);
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		return 1;
+	}
+
+	/* One block, and 128 bits left in the input hash */
+	if (esdm_pool_insert_aux(seed, msglen + 16,
+				 (uint32_t)((msglen + 16) << 3))) {
+		printf("Retire: insert failed\n");
+		ret = 1;
+		goto out;
+	}
+
+	/* 2 s: before the earliest time a block of 4 s is retired */
+	esdm_axt_sleep_ms(2000);
+	memset(&eb_es, 0, sizeof(eb_es));
+	aux->get_ent(&eb_es, 128);
+	if (eb_es.e_bits != 128) {
+		printf("Retire: %u of 128 bits credited before the maximum age\n",
+		       eb_es.e_bits);
+		ret = 1;
+	}
+
+	/*
+	 * 4.2 s: past the maximum age. The reader of the available entropy
+	 * tells so on its own, with no operation on the pool before it.
+	 */
+	esdm_axt_sleep_ms(2200);
+	if (esdm_get_aux_ent()) {
+		printf("Retire: %u bits reported past the maximum age\n",
+		       esdm_get_aux_ent());
+		ret = 1;
+	}
+	memset(&eb_es, 0, sizeof(eb_es));
+	aux->get_ent(&eb_es, ESDM_AXT_STRENGTH_BITS);
+	if (eb_es.e_bits) {
+		printf("Retire: %u bits credited past the maximum age\n",
+		       eb_es.e_bits);
+		ret = 1;
+	}
+	if (esdm_get_aux_ent()) {
+		printf("Retire: %u bits available past the maximum age\n",
+		       esdm_get_aux_ent());
+		ret = 1;
+	}
+
+	/* Data inserted now is young again */
+	if (esdm_pool_insert_aux(seed, msglen, (uint32_t)(msglen << 3))) {
+		printf("Retire: insert after the retirement failed\n");
+		ret = 1;
+	}
+	memset(&eb_es, 0, sizeof(eb_es));
+	aux->get_ent(&eb_es, ESDM_AXT_STRENGTH_BITS);
+	if (eb_es.e_bits != ESDM_AXT_STRENGTH_BITS) {
+		printf("Retire: %u bits credited from a new block\n",
+		       eb_es.e_bits);
+		ret = 1;
+	}
+
+	if (!ret)
+		printf("Retire: blocks and input hash retired by their age\n");
+
+out:
+	aux->fini();
+	esdm_aux_block_max_age_set(ESDM_AUX_BLOCK_MAX_AGE);
+	return ret;
+}
+
+/*
+ * Fuzz of the retirement: with a maximum age of 16 s, a block is retired 0,
+ * 1 or 2 full seconds early. All blocks of the pool are filled at once. They
+ * are all there 12.5 s later - before 16 s less the fuzz, less the second the
+ * clock of full seconds may be ahead - and all gone after 17.2 s. The seconds
+ * in between at which entropy was retired are printed and not checked: the
+ * fuzz is random, and with one block there is nothing to spread.
+ */
+static int esdm_axt_retire_fuzz(struct esdm_es_cb *aux, const uint8_t *seed)
+{
+	const uint32_t osr = esdm_axt_osr();
+	const size_t msglen = (ESDM_AXT_BLOCK_BITS + osr) >> 3;
+	const uint32_t full = ESDM_NUM_AUX_BLOCKS * ESDM_AXT_BLOCK_BITS;
+	uint32_t avail, last;
+	unsigned int i, ms;
+	int ret = 0;
+
+	esdm_aux_block_max_age_set(16);
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		return 1;
+	}
+
+	for (i = 0; i < ESDM_NUM_AUX_BLOCKS; i++) {
+		if (esdm_pool_insert_aux(seed, msglen,
+					 (uint32_t)(msglen << 3))) {
+			printf("Fuzz: insert failed\n");
+			ret = 1;
+			goto out;
+		}
+	}
+
+	esdm_axt_sleep_ms(12500);
+	avail = esdm_get_aux_ent();
+	if (avail != full) {
+		printf("Fuzz: %u of %u bits left 12.5 s after the insert\n",
+		       avail, full);
+		ret = 1;
+	}
+
+	last = avail;
+	for (ms = 12500; ms < 17200; ms += 100) {
+		esdm_axt_sleep_ms(100);
+		avail = esdm_get_aux_ent();
+		if (avail != last)
+			printf("Fuzz: %u bits retired after %u.%u s\n",
+			       last - avail, (ms + 100) / 1000,
+			       ((ms + 100) % 1000) / 100);
+		last = avail;
+	}
+
+	if (avail) {
+		printf("Fuzz: %u bits left 17.2 s after the insert\n", avail);
+		ret = 1;
+	}
+
+	if (!ret)
+		printf("Fuzz: %u blocks retired within the fuzz before the maximum age\n",
+		       (uint32_t)ESDM_NUM_AUX_BLOCKS);
+
+out:
+	aux->fini();
+	esdm_aux_block_max_age_set(ESDM_AUX_BLOCK_MAX_AGE);
+	return ret;
+}
+
+static int esdm_axt_all(struct esdm_es_cb *aux, const uint8_t *seed)
+{
+	int ret = 0;
+
+	ret += esdm_axt_kat(aux, seed, false);
+	ret += esdm_axt_kat(aux, seed, true);
+	ret += esdm_axt_strength(aux, seed);
+	ret += esdm_axt_accounting(aux, seed);
+	ret += esdm_axt_partial_fill(aux, seed);
 	return ret;
 }
 
 int main(int argc, char *argv[])
 {
-	static const uint8_t exp_instantiate[] = {
-		0xa6, 0x72, 0xf6, 0xb2, 0x42, 0x5b, 0x61, 0xb0, 0xa3, 0xfe,
-		0xad, 0x10, 0x1c, 0x71, 0xbc, 0x1e, 0x2b, 0xef, 0x4c, 0xf6,
-		0x43, 0xf0, 0xa8, 0xf5, 0x27, 0x5e, 0x64, 0xaa, 0x66, 0xf1,
-		0x95, 0x71,
-	};
-	static const uint8_t exp_reseed[] = {
-		0x28, 0x38, 0x6c, 0x23, 0x92, 0xb8, 0xd1, 0x1f, 0x17, 0xa3,
-		0x19, 0x95, 0x5c, 0x7b, 0x72, 0x2d, 0x9f, 0x82, 0xf6, 0x92,
-		0xc7, 0xe3, 0x1b, 0x78, 0xae, 0x36, 0xab, 0x87, 0xd2, 0xc6,
-		0xe7, 0x57,
-	};
 	struct esdm_es_cb *aux = esdm_es[esdm_ext_es_aux];
 	uint8_t seed[2 * ESDM_AXT_SEEDLEN];
 	unsigned int i;
@@ -261,31 +784,16 @@ int main(int argc, char *argv[])
 	for (i = 0; i < sizeof(seed); i++)
 		seed[i] = (uint8_t)i;
 
-	/* The seeds inserted at once, then in chunks, each into a new pool */
-	for (i = 0; i < 2; i++) {
-		bool chunked = i == 1;
-
-		if (aux->init()) {
-			printf("Auxiliary pool initialization failed\n");
-			return 1;
-		}
-
-		ret += esdm_axt_extract(aux, seed, chunked, exp_instantiate,
-					chunked ? "Instantiate, chunked" :
-						  "Instantiate");
-		ret += esdm_axt_extract(aux, seed + ESDM_AXT_SEEDLEN, chunked,
-					exp_reseed,
-					chunked ? "Reseed, chunked" : "Reseed");
-
-		aux->fini();
-	}
-
 	/* Without the SP800-90C oversampling, and with it where it is built */
 	esdm_config_force_fips_set(esdm_config_force_fips_disabled);
-	ret += esdm_axt_strength(aux, seed);
+	ret += esdm_axt_all(aux, seed);
 	esdm_config_force_fips_set(esdm_config_force_sp80090c_enabled);
-	ret += esdm_axt_strength(aux, seed);
+	ret += esdm_axt_all(aux, seed);
 	esdm_config_force_fips_set(esdm_config_force_fips_unset);
+
+	ret += esdm_axt_osr_switch(aux, seed);
+	ret += esdm_axt_retire(aux, seed);
+	ret += esdm_axt_retire_fuzz(aux, seed);
 
 	return ret;
 }

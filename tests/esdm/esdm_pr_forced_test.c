@@ -130,7 +130,7 @@ static void test_get_ent_unset(struct entropy_es *eb_es,
 
 	if (atomic_exchange(&test_unset_armed, false)) {
 		esdm_unset_fully_seeded(esdm_drng_init_instance());
-		esdm_pool_set_entropy(test_pr_credit(TEST_PARTIAL_BITS));
+		test_pr_pool_set(test_pr_credit(TEST_PARTIAL_BITS));
 	}
 }
 

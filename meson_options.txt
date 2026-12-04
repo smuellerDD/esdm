@@ -783,10 +783,25 @@ option('drng_max_reseed_bits', type: 'integer', value: 0xffffffff,
        setting see the description of 'drng_reseed_threshold_bits'.
        ''')
 
-option('num-aux-pools', type: 'integer', value: 1, min: 1, max: 1024,
-       description: '''Number of auxiliary pools.
+option('num-aux-blocks', type: 'integer', value: 1, min: 1, max: 1024,
+       description: '''Number of blocks of the auxiliary pool.
 
-       More pools make the ESDM more robust on seed bursts.
+       The auxiliary pool collects the data inserted with entropy in one
+       hash and keeps the digests in this number of blocks of 512 bits
+       with full entropy, from which its XDRBG is seeded. More blocks make
+       the ESDM more robust on seed bursts.
+       ''')
+
+option('aux-block-max-age', type: 'integer', value: 1200, min: 1,
+       max: 86400,
+       description: '''Maximum age of a block of the auxiliary pool in seconds.
+
+       A block that was not used is retired when the first data in it is
+       older than this, less an offset of full seconds of up to one eighth
+       that differs from block to block, so that blocks are not retired all
+       at once. The default is twice the default reseed interval of the
+       DRNGs of 600 seconds: entropy inserted after one reseed is still
+       there at the next one.
        ''')
 
 option('aux-has-full-entropy', type: 'feature', value: 'disabled',
