@@ -185,10 +185,10 @@ Insert data into the auxiliary pool and credit it with
 bits of entropy, at most 8 bits per byte. Data with entropy goes into the
 input hash of the pool, whose digest becomes a block of 512 bits with full
 entropy once it is credited with 512 bits, or with 576 bits while the
-SP800\-90C oversampling is in effect. Data without entropy, and data with
-entropy for which the input hash and the blocks have no room, is credited
-with nothing: it is absorbed by the XDRBG\-256 that generates the output of
-the pool, and by the input hash, where it waits for a later credit
+SP800\-90C oversampling is in effect. With all blocks in use, a new block
+replaces the oldest one. Data without entropy is credited with nothing: it
+is absorbed by the XDRBG\-256 that generates the output of the pool, and by
+the input hash, where it waits for a later credit
 .RB ( esdm_pool_add_entropy ()).
 Inserting data together with its entropy is the preferred way to credit
 entropy: the entropy is stated for the data it belongs to and is credited
@@ -276,6 +276,10 @@ and the compliance settings
 .BR esdm_config_sp80090c_compliant (),
 .BR esdm_config_force_fips_set ()).
 Changing an entropy rate takes effect on the next reseed.
+.BR esdm_config_force_fips_set ()
+is to be called before
+.BR esdm_init ():
+a change of the mode at runtime is not supported.
 .SH RETURN VALUE
 Functions returning
 .B int

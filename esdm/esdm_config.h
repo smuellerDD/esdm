@@ -367,6 +367,8 @@ enum esdm_config_force_fips {
 
 /**
  * @brief DRNG Manager configuration:Set the effective FIPS mode
+ *
+ * To be called before esdm_init(): a change at runtime is not supported.
  */
 
 void esdm_config_force_fips_set(enum esdm_config_force_fips val);

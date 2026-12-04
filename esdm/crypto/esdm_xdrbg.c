@@ -269,7 +269,7 @@ out:
 /*
  * Known-answer test of the XDRBG-256, the self test of its SHAKE256 as well:
  * instantiate from the bytes 0x00 ... 0x3f and generate, reseed from 0x40 ...
- * 0x7f and generate, all with the alpha of auxiliary pool 0. The known answer
+ * 0x7f and generate, all with the alpha of the auxiliary pool. The known answer
  * is XDRBG-256 as specified, computed independently of the ESDM. Each seed is
  * inserted at once, and again in chunks, as the pools insert their data: both
  * give the known answer. tests/crypto/xdrbg_tester.c runs the self test of
@@ -301,19 +301,19 @@ out:
 
 int esdm_xdrbg_selftest(void)
 {
-	/* "ESDM aux pool" and the index 0 as two bytes */
-	static const char alpha[] = "ESDM aux pool\0";
+	/* Without the terminating zero byte */
+	static const char alpha[] = "ESDM aux pool";
 	static const uint8_t exp1[] = {
-		0xa6, 0x72, 0xf6, 0xb2, 0x42, 0x5b, 0x61, 0xb0,
-		0xa3, 0xfe, 0xad, 0x10, 0x1c, 0x71, 0xbc, 0x1e,
-		0x2b, 0xef, 0x4c, 0xf6, 0x43, 0xf0, 0xa8, 0xf5,
-		0x27, 0x5e, 0x64, 0xaa, 0x66, 0xf1, 0x95, 0x71,
+		0x33, 0x23, 0x89, 0x47, 0x9e, 0x91, 0xc5, 0x08,
+		0x17, 0x38, 0x25, 0x82, 0xdc, 0xc7, 0x56, 0x30,
+		0xae, 0x20, 0x14, 0xc2, 0xff, 0x12, 0x88, 0xac,
+		0x1d, 0x61, 0x43, 0x8a, 0x90, 0x02, 0xfa, 0x8f,
 	};
 	static const uint8_t exp2[] = {
-		0x28, 0x38, 0x6c, 0x23, 0x92, 0xb8, 0xd1, 0x1f,
-		0x17, 0xa3, 0x19, 0x95, 0x5c, 0x7b, 0x72, 0x2d,
-		0x9f, 0x82, 0xf6, 0x92, 0xc7, 0xe3, 0x1b, 0x78,
-		0xae, 0x36, 0xab, 0x87, 0xd2, 0xc6, 0xe7, 0x57,
+		0x77, 0xeb, 0xe7, 0xfd, 0x86, 0x6d, 0x27, 0xa2,
+		0x13, 0xf5, 0xd1, 0xae, 0xb2, 0x84, 0xd8, 0x92,
+		0x2a, 0xc3, 0xdc, 0xdc, 0x7b, 0x2a, 0x54, 0x66,
+		0xf5, 0x55, 0x33, 0x3c, 0x9c, 0xd7, 0xab, 0xa7,
 	};
 	struct esdm_xdrbg xdrbg;
 	uint8_t seed[2 * ESDM_XDRBG_V_SIZE];
@@ -323,7 +323,7 @@ int esdm_xdrbg_selftest(void)
 
 	BUILD_BUG_ON(sizeof(exp1) != ESDM_XDRBG_KAT_LEN ||
 		     sizeof(exp2) != ESDM_XDRBG_KAT_LEN);
-	BUILD_BUG_ON(sizeof(alpha) != 15);
+	BUILD_BUG_ON(sizeof(alpha) - 1 != 13);
 
 	for (i = 0; i < sizeof(seed); i++)
 		seed[i] = (uint8_t)i;
@@ -341,7 +341,7 @@ int esdm_xdrbg_selftest(void)
 		esdm_xdrbg_zero(&xdrbg);
 		CKINT(esdm_xdrbg_selftest_insert(&xdrbg, seed, chunked));
 		CKINT(esdm_xdrbg_extract(&xdrbg, (const uint8_t *)alpha,
-					 sizeof(alpha), act, sizeof(act)));
+					 sizeof(alpha) - 1, act, sizeof(act)));
 		if (i == 2) {
 			CKINT(esdm_kat_check_differs(act, exp1, sizeof(exp1)));
 			break;
@@ -351,7 +351,7 @@ int esdm_xdrbg_selftest(void)
 		CKINT(esdm_xdrbg_selftest_insert(
 			&xdrbg, seed + ESDM_XDRBG_V_SIZE, chunked));
 		CKINT(esdm_xdrbg_extract(&xdrbg, (const uint8_t *)alpha,
-					 sizeof(alpha), act, sizeof(act)));
+					 sizeof(alpha) - 1, act, sizeof(act)));
 		CKINT(esdm_kat_check(act, exp2, sizeof(exp2)));
 	}
 
