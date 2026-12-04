@@ -28,8 +28,13 @@
  *
  *	cc -o esdm-es-ext-example esdm_es_ext_example.c \
  *		$(pkg-config --cflags --libs esdm_es_ext)
- *	esdm-es-ext-example --socket /run/esdm-es-ext-example.socket
+ *	esdm-es-ext-example --socket /run/esdm-es-ext-example.socket \
+ *		--group "$(id -gn nobody)"
  *	esdm-server --es_ext /run/esdm-es-ext-example.socket
+ *
+ * Both as root: the socket has the mode 0660, and --group gives it to the
+ * group of nobody, as which the ESDM connects again once it dropped its
+ * privileges.
  */
 
 #include <errno.h>

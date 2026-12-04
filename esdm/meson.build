@@ -3,6 +3,7 @@ esdm_src = files([
 	'esdm_config.c',
 	'esdm_drng_mgr.c',
 	'esdm_es_aux.c',
+	'esdm_es_events.c',
 	'esdm_es_mgr.c',
 	'esdm_info.c',
 	'esdm_interface_dev_common.c',
@@ -55,6 +56,12 @@ endif
 
 if get_option('es_irq').enabled()
 	esdm_src += files('esdm_es_irq.c')
+endif
+
+# The health state the kernel module esdm_es reports for both of its entropy
+# sources
+if get_option('es_irq').enabled() or get_option('es_sched').enabled()
+	esdm_src += files('esdm_es_kernel_health.c')
 endif
 
 if get_option('es_kernel').enabled()

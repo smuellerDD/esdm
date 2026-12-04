@@ -12,10 +12,10 @@ entropy data - the hook of the scheduler patch sits in `ttwu_stat()`, which
 Similarly, every time an interrupt is received, its high-resolution time stamp
 is used as raw entropy.
 
-Yet, if both entropy sources are enabled at the same time, the interrupt-based
-entropy source is always credited with zero bits of entropy, because both
-entropy sources show a dependency because a scheduling event may also cause
-an interrupt event at the same time.
+Both entropy sources may be enabled at the same time, but the ESDM credits at
+most one of them, as their events depend on each other: an interrupt may wake
+up a task. The build refuses two non-zero rates of `es_irq_entropy_rate` and
+`es_sched_entropy_rate`, and a non-zero rate set at runtime zeroes the other.
 
 Each entropy source collects the time stamps in a per-CPU ring of events.
 When the ESDM asks for entropy, the events collected so far are taken from the
@@ -74,6 +74,26 @@ Specific options can be set in the corresponding `Makefile` allowing
 selectively disabling either entropy source. This generates a kernel module
 `esdm_es.ko` that can now be inserted into the kernel at any time.
 
+## System events
+
+Besides the entropy sources, the module tells the ESDM about four events of
+the system, each counted since the module was loaded: a changed VM generation
+(a snapshot restored, a clone started - with `CONFIG_VMGENID`), suspend,
+resume and shutdown. The ESDM reads the counts with the IOCTL
+`ESDM_ES_EVENTS` (`kernel/shared/esdm_es_ioctl.h`) and waits for the next
+event with `poll()` on `/dev/esdm_es`. After a VM generation change it drops
+its credited entropy and seeds every DRNG anew, after a resume it reseeds
+every DRNG, and on a suspend and a shutdown it notifies those waiting on its
+status segment.
+
+This part does not depend on the entropy sources. Built with neither of them,
+
+    make BUILD_ES_IRQ=0 BUILD_ES_SCHED=0
+
+the module only reports the events: it then needs none of the kernel patches
+above, no DRBG and no high-resolution timer, and builds against an unmodified
+kernel.
+
 ## Usage
 
 It is strongly advised to insert the kernel mode as early as possible into the
@@ -85,6 +105,13 @@ entropy.
 The scheduler-based entropy source is intended to be used by the ESDM. Ensure
 that the kernel module is loaded before the `esdm-server` is started to
 ensure the ESDM uses this entropy source.
+
+The health tests of SP800-90B run in a kernel booted with `fips=1` only. After
+a permanent health test failure, the entropy source delivers no entropy until
+the module is unloaded and loaded again: SP800-90B section 4.3 requires that
+the entropy source produces no output after a permanent failure. With the
+module parameter `esdm_panic_on_permanent_health_failure=1` (default: off),
+the module panics the kernel in addition.
 
 # Author
 

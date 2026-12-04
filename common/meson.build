@@ -36,11 +36,14 @@ endif
 # rather than the option; the thresholds further down are left to the option, so
 # that a DRG.3 build does not pick them up.
 #
+# DRG.4 satisfies DRG.3 and therefore applies the same oversampling, with the
+# reseeding limits further down on top.
+#
 # fips140 implies the SP800-90C compliance mode, which a FIPS kernel turns on at
 # runtime - and so the build adjustments of sp80090c: the reseeding limits
 # further down.
 sp80090c = get_option('sp80090c') or get_option('ais2031_drg3') or \
-	   get_option('fips140')
+	   get_option('ais2031_drg4') or get_option('fips140')
 
 conf_data.set('ESDM_OVERSAMPLE_ENTROPY_SOURCES', sp80090c)
 conf_data.set('ESDM_AIS2031_NTG1_SEEDING_STRATEGY', get_option('ais2031_ntg1'))
@@ -286,11 +289,26 @@ conf_data.set_quoted('ESDM_SERVER_RPC_BASE_PATH_PRIVILEGED', get_option('esdm-se
 conf_data.set_quoted('ESDM_SERVER_EGD_SOCKET_PATH', get_option('esdm-server-egd-socket-path'))
 conf_data.set_quoted('ESDM_SERVER_EGD_PR_SOCKET_PATH', get_option('esdm-server-egd-pr-socket-path'))
 
+# The interfaces of the esdm-server that are part of the build
+conf_data.set('ESDM_SERVER_RPC', get_option('esdm-server-rpc').enabled())
+conf_data.set('ESDM_SERVER_EGD', get_option('esdm-server-egd').enabled())
+
+# The EGD socket an esdm-server built without the RPC interface serves when it
+# is given none, as it would have no interface otherwise, and the one esdm-tool
+# talks to in such a build. As the RPC sockets, it is one of its own in test
+# mode, so that a test build stays away from the socket of an installed ESDM.
+if get_option('testmode').enabled()
+	conf_data.set_quoted('ESDM_EGD_DEFAULT_SOCKET', '/tmp/esdm-egd-testmode.socket')
+else
+	conf_data.set_quoted('ESDM_EGD_DEFAULT_SOCKET', get_option('esdm-server-egd-socket-path'))
+endif
+
 conf_data.set('ESDM_RPC_IDLE_TIMEOUT_USEC', get_option('esdm-server-rpc-idle-timeout-usec'))
 
 conf_data.set('ESDM_HAS_AUX_CLIENT', get_option('esdm-aux-client').enabled())
 
-conf_data.set('ESDM_NUM_AUX_POOLS', get_option('num-aux-pools'))
+conf_data.set('ESDM_NUM_AUX_BLOCKS', get_option('num-aux-blocks'))
+conf_data.set('ESDM_AUX_BLOCK_MAX_AGE', get_option('aux-block-max-age'))
 conf_data.set('ESDM_AUX_INPUT_HAS_FULL_ENTROPY', get_option('aux-has-full-entropy').enabled())
 
 conf_data.set('ESDM_MEMORY_DEBUG', get_option('memory-debug').enabled())

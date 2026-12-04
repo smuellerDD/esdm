@@ -29,18 +29,23 @@ and the ESDM server itself never records raw data.
        ninja -C build
 
 2. Collect at least 1,000,000 deltas **per CPU** as root - the estimator
-   warns below that. The CPUs are separate noise sources, so collect and
-   assess them one at a time. Perform one collection on an idle system and
+   warns below that. An entropy source has one noise source, which every CPU
+   samples: a delta is the time since the preceding event of the same CPU, so
+   that only the deltas of one CPU are consecutive samples. Collect and
+   assess the CPUs one at a time. Perform one collection on an idle system and
    one under load (e.g. `stress-ng --cpu N --io N`):
 
        sudo ./build/tests/es_ebpf_testing/esdm-ebpf-collect \
             --source sched --cpu 0 --events 1000000 --out sched_idle_cpu0.txt
 
    The output is one decimal time delta per line: the time between two
-   successive events of that CPU. Without `--cpu` the deltas of all CPUs go
+   successive events of that CPU. The collector drains the ring buffer every
+   50 ms instead of being woken up for every record, and it moves itself off
+   the CPU it assesses: its own context switches are scheduler events. The
+   scheduler source therefore needs a second CPU to collect. Without `--cpu` the deltas of all CPUs go
    into one stream in arrival order, which is convenient for a quick look but
-   mixes independent noise sources and cannot be split again - do not assess
-   it.
+   interleaves the sequences of the CPUs and cannot be split again - do not
+   assess it.
 
    The time stamps are read with `bpf_ktime_get_ns()` (the monotonic clock),
    the same source the deployed entropy sources use - the entropy rate must
@@ -130,8 +135,9 @@ data are four events - and the oversampling rate is `ceil(1 / H)`.
 The two have to agree. The accounting credits the smaller of what each yields,
 `min(rate / 4, 1 / OSR)` bits per event, and `OSR` is a whole number: an event
 measured above 1 bit cannot be claimed as such, because `OSR = 1` is the most
-precise setting there is. `analyze_non_iid.sh` caps its suggestion at
-`4 / OSR` accordingly.
+precise setting there is: configure an entropy rate of at most `4 / OSR`.
+`analyze_non_iid.sh` only reports the estimate - the derivation is left to
+the reader.
 
 Use the **minimum** across all measured environments, CPUs, bit widths and
 load profiles, and configure it at build time

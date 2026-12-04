@@ -73,6 +73,11 @@ bool esdm_selftest_crypto_passed(void)
 	return (esdm_selftest_crypto_state() == esdm_selftest_passed);
 }
 
+bool esdm_selftest_crypto_failed(void)
+{
+	return (esdm_selftest_crypto_state() == esdm_selftest_failed);
+}
+
 const char *esdm_selftest_crypto_state_name(void)
 {
 	switch (esdm_selftest_crypto_state()) {
@@ -99,6 +104,9 @@ static void esdm_selftest_record(int ret)
 				LOGGER_ERR, LOGGER_C_DRNG,
 				"Self test failed (%d) - the ESDM stops handing out random bits\n",
 				ret);
+
+			/* Now, not after its wait: the reseed worker leaves */
+			esdm_drng_mgr_reseed_worker_notify();
 		}
 		return;
 	}
@@ -380,6 +388,12 @@ static int esdm_periodic_selftest_worker(void *unused)
 
 bool esdm_selftest_periodic_start(void)
 {
+	/*
+	 * A caller past this check when esdm_fini() asks the worker to leave
+	 * may start one after esdm_fini() joined the threads. That worker finds
+	 * the request before its first wait and leaves without a pass: it uses
+	 * nothing esdm_fini() releases.
+	 */
 	if (esdm_selftest_stop())
 		return false;
 

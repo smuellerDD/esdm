@@ -1,10 +1,9 @@
 name: Documentation
 
-# The design document and the slide deck from their Typst sources in
-# doc/typst (nix build .#esdm-doc), and both once more with the changes since
-# the documentation of the previous release marked (nix run .#esdm-doc-diff):
-# the four PDFs are the artifact esdm-doc of the run. A manual run can
-# compare with any other git revision.
+# Builds the design document, the formal verification report, the manual,
+# the slide deck and the poster from their Typst sources in doc/typst
+# (nix build .#esdm-doc) and checks the identifiers they
+# name. Nothing is uploaded.
 
 on:
   push:
@@ -21,11 +20,6 @@ on:
       - flake.lock
       - .github/workflows/doc.yml
   workflow_dispatch:
-    inputs:
-      rev:
-        description: 'Git revision to mark the changes since (default: doc-1.2.3)'
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -40,17 +34,11 @@ defaults:
 
 jobs:
   doc:
-    name: design document and slide deck
+    name: documents and slide deck
     runs-on: ubuntu-26.04
     timeout-minutes: 60
-    env:
-      # The documentation of the release before the one in meson.build
-      DIFF_BASE: ${{ inputs.rev || 'doc-1.2.3' }}
     steps:
-      # make diff extracts the old version from the history, tags included
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
       - uses: cachix/install-nix-action@v31
         with:
@@ -62,25 +50,17 @@ jobs:
         run: |
           nix develop .#doc -c python3 -m unittest discover -s doc/tools -v
 
+      # Needs the whole tree, which the nix build of the documentation
+      # does not get.
+      - name: Check the identifiers the documentation names
+        run: |
+          nix develop .#doc -c python3 doc/tools/check_identifiers.py
+
+      - name: Check that the option reference is current
+        run: |
+          nix develop .#doc -c python3 doc/tools/gen_meson_options.py --check
+
       - name: Build the documentation
         if: ${{ !cancelled() }}
         run: |
           nix build --print-build-logs .#esdm-doc
-          mkdir -p out
-          cp result/share/doc/esdm/*.pdf out/
-
-      - name: Mark the changes since ${{ env.DIFF_BASE }}
-        if: ${{ !cancelled() }}
-        run: |
-          if ! git rev-parse --verify --quiet "${DIFF_BASE}^{commit}" >/dev/null; then
-            echo "::error::no git revision ${DIFF_BASE} to compare with"
-            exit 1
-          fi
-          nix run .#esdm-doc-diff -- "$DIFF_BASE" OUT="$PWD/out"
-
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: esdm-doc
-          path: out/*.pdf
-          if-no-files-found: error

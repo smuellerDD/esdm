@@ -17,6 +17,7 @@
  * DAMAGE.
  */
 
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
@@ -24,7 +25,15 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#include "config.h"
+
+/* The resume notification goes over the RPC interface where the build has it */
+#ifdef ESDM_SERVER_RPC
 #include <esdm_rpc_client.h>
+#else
+#include <esdm_egd_client.h>
+#endif
 
 /*
  * Does the server named in the PID file still run? It locks the file for its
@@ -94,23 +103,53 @@ static bool signal_suspend(char *pidfile_path)
 	return kill(pid, SIGUSR1) == 0;
 }
 
+#ifdef ESDM_SERVER_RPC
 static bool signal_resume(void)
 {
 	int ret = -1;
 
-	if (esdm_rpcc_init_unpriv_service(NULL) != 0)
+	/*
+	 * Reseed every DRNG after a resume, as the RNDRESEEDCRNG ioctl does:
+	 * a written byte without entropy only stirs the auxiliary pool and
+	 * triggers nothing. The call is privileged; the unit runs as root.
+	 */
+	if (esdm_rpcc_init_priv_service(NULL) != 0)
 		return false;
 	fprintf(stdout, "Signal resume to ESDM\n");
 
-	/* write empty byte array to trigger reseed after resume */
-	unsigned char dummy_data[1] = { 0 };
+	esdm_invoke(esdm_rpcc_rnd_reseed_crng());
 
-	esdm_invoke(esdm_rpcc_write_data(dummy_data, sizeof(dummy_data)));
-
-	esdm_rpcc_fini_unpriv_service();
+	esdm_rpcc_fini_priv_service();
 
 	return ret == 0;
 }
+#else /* ESDM_SERVER_RPC */
+static bool signal_resume(void)
+{
+	/* As esdm-tool: the socket the environment names, else the default */
+	const char *path = secure_getenv("ESDM_EGD_SOCKET");
+	struct esdm_egd_client *client = NULL;
+	int ret;
+
+	/*
+	 * A build without the RPC interface: the same reseed of every DRNG,
+	 * by the reseed command the ESDM adds to the EGD protocol. The ESDM
+	 * carries it out for a peer connected as root; the unit runs as root.
+	 */
+	if (esdm_egd_client_alloc(&client,
+				  (path && *path) ? path :
+						    ESDM_EGD_DEFAULT_SOCKET,
+				  0))
+		return false;
+	fprintf(stdout, "Signal resume to ESDM\n");
+
+	ret = esdm_egd_client_reseed(client);
+
+	esdm_egd_client_free(client);
+
+	return ret == 0;
+}
+#endif /* ESDM_SERVER_RPC */
 
 static void usage(void)
 {
@@ -173,17 +212,23 @@ int main(int argc, char **argv)
 		}
 	}
 
-	if (suspend && !signal_suspend(pidfile_path)) {
-		fprintf(stderr, "Failure during suspend signaling\n");
-		ret = EXIT_FAILURE;
-	} else if (resume && !signal_resume()) {
-		fprintf(stderr, "Failure during resume signaling\n");
-		ret = EXIT_FAILURE;
-	} else if (help) {
-		usage();
-		ret = EXIT_FAILURE;
-	} else if (errno) {
-		perror("Unknown mode or error:");
+	/*
+	 * The mode that ran decides the exit status - not errno, which a
+	 * successful run may leave set from any library call.
+	 */
+	if (suspend) {
+		if (!signal_suspend(pidfile_path)) {
+			fprintf(stderr, "Failure during suspend signaling\n");
+			ret = EXIT_FAILURE;
+		}
+	} else if (resume) {
+		if (!signal_resume()) {
+			fprintf(stderr, "Failure during resume signaling\n");
+			ret = EXIT_FAILURE;
+		}
+	} else {
+		if (!help)
+			fprintf(stderr, "No mode given\n");
 		usage();
 		ret = EXIT_FAILURE;
 	}

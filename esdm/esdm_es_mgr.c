@@ -234,24 +234,12 @@ static void *esdm_es_get_ent_thread(void *data)
 /* ES monitor worker loop */
 int esdm_es_mgr_monitor_initialize(void (*priv_init_completion)(void))
 {
-	unsigned int i, avail = 0;
 	bool priv_init_completed = false;
 
-	for_each_esdm_es (i) {
-		if (esdm_es[i]->active())
-			avail += !!esdm_es[i]->monitor_es;
-	}
-
-	if (!avail) {
-		esdm_logger(
-			LOGGER_DEBUG, LOGGER_C_ES,
-			"Full entropy monitor not started as no slow entropy sources present\n");
-		if (priv_init_completion)
-			priv_init_completion();
-
-		return 0;
-	}
-
+	/*
+	 * The monitor always runs: the auxiliary pool, which is always
+	 * active, has a round in it (esdm_aux_monitor()).
+	 */
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_ES,
 		    "Full entropy monitor started\n");
 
@@ -492,10 +480,11 @@ void esdm_set_entropy_thresh(uint32_t new_entropy_bits)
 }
 
 /*
- * Reset ESDM state - the entropy counters are reset, but the data that may
- * or may not have entropy remains in the pools as this data will not hurt.
+ * Reset the entropy sources - the entropy counters are reset, but the data
+ * that may or may not have entropy remains in the pools as this data will not
+ * hurt. Before the DRNGs are reset, see esdm_reset().
  */
-void esdm_reset_state(void)
+void esdm_es_reset(void)
 {
 	uint32_t i;
 
@@ -503,6 +492,11 @@ void esdm_reset_state(void)
 		if (esdm_es[i]->reset)
 			esdm_es[i]->reset();
 	}
+}
+
+/* Reset ESDM state once the entropy sources and the DRNGs are reset */
+void esdm_reset_state(void)
+{
 	/*
 	 * Not the operational state: that follows the initial DRNG and is
 	 * cleared with it, under its lock - see esdm_unset_fully_seeded().
@@ -627,6 +621,37 @@ bool esdm_fully_seeded(bool do_full_init, uint32_t collected_entropy,
 		esdm_get_seed_entropy_osr(do_full_init, false));
 }
 
+/*
+ * Do collections like @eb bring a seeding closer to the fully seeded level of
+ * esdm_fully_seeded()? The emergency reseeding of esdm_drng_seed_es() adds up
+ * collections while this holds and returns otherwise, so it cannot go on
+ * without an end over sources that never meet the rule.
+ *
+ * Every source that delivered counts towards the entropy in total. The NTG.1
+ * rule of an initial seeding counts per source: one that delivered adds to
+ * its own share only, so the level is in reach with two sources delivering,
+ * or with the jitter RNG delivering where it suffices on its own - see
+ * esdm_ntg1_jent_self_sufficient(). One other source alone does not get
+ * there however often it is collected from.
+ */
+bool esdm_fully_seeded_progress(bool do_full_init, struct entropy_buf *eb)
+{
+	uint32_t i, delivered = 0;
+
+	for_each_esdm_es (i)
+		delivered += !!eb->entropy_es[i].e_bits;
+
+	if (!do_full_init || !esdm_ntg1_2024_compliant())
+		return delivered >= 1;
+
+#ifdef ESDM_ES_JENT
+	if (esdm_jent_ntg1() && eb->entropy_es[esdm_ext_es_jitter].e_bits)
+		return true;
+#endif
+
+	return delivered >= 2;
+}
+
 uint32_t esdm_entropy_rate_eb(struct entropy_buf *eb)
 {
 	uint32_t i, collected_entropy = 0;
@@ -746,14 +771,22 @@ void esdm_set_write_wakeup_bits(uint32_t val)
 
 	/*
 	 * Cap at what the auxiliary pool can actually hold - all
-	 * ESDM_NUM_AUX_POOLS of them, which is what esdm_set_wakeup_bits()
-	 * initializes this variable to. Capping at one digest, the ceiling of a
-	 * single pool, clamped every caller to 1/ESDM_NUM_AUX_POOLS of what it
+	 * ESDM_NUM_AUX_BLOCKS blocks of it, which is what esdm_set_wakeup_bits()
+	 * initializes this variable to. Capping at one digest, the size of a
+	 * single block, clamped every caller to 1/ESDM_NUM_AUX_BLOCKS of what it
 	 * asked for: the default read back from esdm_get_write_wakeup_bits()
 	 * could not be restored, and esdm_need_entropy() - hence the
 	 * /dev/random write poll - reported satisfied far too early.
 	 */
 	esdm_write_wakeup_bits = min_uint32(val, esdm_avail_poolsize_aux());
+
+	/*
+	 * The threshold is one side of esdm_need_entropy(): moving it changes
+	 * the need without any change of the pool, so publish it here, as the
+	 * pool does after its changes. Nothing is evaluated before the status
+	 * segment exists.
+	 */
+	esdm_shm_status_set_need_entropy();
 }
 
 static uint32_t esdm_init_entropy_level(bool fully_seeded)
@@ -882,11 +915,11 @@ int esdm_es_mgr_initialize(void)
 	if (linux_personalization_string(&pers_string, &pers_length)) {
 		esdm_logger(
 			LOGGER_WARN, LOGGER_C_SERVER,
-			"Unable to fetch personalization string for insertion into all aux pools\n");
+			"Unable to fetch personalization string for insertion into the aux pool\n");
 	} else {
 		esdm_logger(
 			LOGGER_DEBUG, LOGGER_C_SERVER,
-			"Insert personalization string \"%s\" into all aux pools\n",
+			"Insert personalization string \"%s\" into the aux pool\n",
 			pers_string);
 		CKINT(esdm_pool_insert_aux((uint8_t *)pers_string, pers_length,
 					   0));

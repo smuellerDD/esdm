@@ -14,6 +14,12 @@ of them are parsed before anything about the peer is established:
   protocol of egd.pl and prngd to legacy consumers, and the **EGD client
   library** on the other end of that socket, which believes a length byte
   about how much random data or how long a PID string follows,
+* the **external entropy source protocol**, a socket of its own between the
+  ESDM and the provider of a source: the provider server of `libesdm_es_ext`
+  parses the requests of whoever may connect to it, in the process that holds
+  the token or the card, and the ESDM parses the answers of a provider it knows
+  the uid of and nothing else - data it credits as entropy, a name and a status
+  it shows,
 * the **OpenSSL RAND providers**, which are the ESDM loaded into somebody
   else's process: everything a provider is handed comes from libcrypto on one
   side - a number of bytes, an entropy strength, a seed of at least this and at
@@ -39,6 +45,9 @@ it.
 | `rpc_client_fuzz` | a script of client library calls with their arguments | slow - every call is a round trip to a real server |
 | `egd_fuzz` | a byte stream and the reads it arrives in | slow - a read command is served by a live ESDM |
 | `egd_client_fuzz` | a script of client calls, then the answers an impostor server gives them | slow - every call is a round trip over a socket |
+| `es_ext_protocol_fuzz` | mode byte, then a request, a response, a status, a name or a text for the checks of the protocol | fastest - no ESDM, no sockets |
+| `es_ext_request_fuzz` | a byte picking what the source does, then the messages clients send the provider server, each on one of ten connections | slow - every message is a round trip over a socket |
+| `es_ext_response_fuzz` | a script of the calls the ESDM makes on its external entropy source, then the answers an impostor provider gives them | slow - every request is a round trip over a socket |
 | `esdm_lib_fuzz` | a script of API calls with their arguments | slow - the calls do the work they are asked for |
 | `ossl_rng_prov_fuzz` | a script of provider calls with their arguments | slow - every call is a round trip to a real server |
 | `ossl_rng_prov_pr_fuzz` | the same, against the prediction resistance build | slowest - each request collects fresh entropy |
@@ -63,6 +72,34 @@ bytes: an input is a sequence of records, each a length byte and that many
 bytes, and each record is one read the connection sees. Command by command is
 the ordinary case; half a write command followed by the rest of it two reads
 later is what the state machine has to survive.
+
+## The external entropy source
+
+The protocol has two parsers at a trust boundary, and a harness for each. Both
+compile the same checks (`es-ext/esdm_es_ext_proto.h`,
+`es-ext/esdm_es_ext_json.h`), which `es_ext_protocol_fuzz` calls directly.
+
+`es_ext_request_fuzz` serves a source of the harness with the provider server
+of `es-ext/esdm_es_ext_server.c`, in a thread as a provider program does, and
+is its clients. An input sends its messages on ten connections, two more than
+the server has slots for, so a client taking the slot of another one is part of
+it. The first byte picks what the source behind the server does - failing,
+returning what is no errno, claiming more entropy than it delivers, a status
+that is no JSON object - as the server has to make an answer of the protocol
+of that too.
+
+`es_ext_response_fuzz` is the same socket seen from the ESDM. The harness is
+the provider: it answers each request of the ESDM with the next record of the
+input, whatever was asked, and hangs up when it has none left - a provider not
+answering at all would cost the ESDM the timeout of a request, two seconds an
+input. The entropy source is `esdm/esdm_es_extsock.c`, compiled from the
+sources of the ESDM with `ESDM_EXT_RETRY_INTERVAL_SEC` at 0 in place of 5:
+without the pause between two connection attempts, one input can lose its
+provider and connect to the next one. The calls of an input are those the ESDM
+makes: the seeding, the ES monitor, the self test, the status.
+
+Both bind a socket of their own named after their process, so several of them
+may run side by side.
 
 ## The OpenSSL providers
 
@@ -272,6 +309,21 @@ promised:
   terminate it inside the buffer it was given - a caller reads that buffer as a
   string, so an unterminated one is a read past the end rather than a short
   answer.
+* `es_ext_protocol_fuzz` holds the decoders to the protocol of
+  `esdm_es_ext.h`: a request or response taken has the values it allows, and
+  the encoder writes it back unchanged. A status taken is one still once it is
+  rendered, without a C1 or bidirectional control and with every C0 control
+  escaped; a name taken has no control character at all.
+* `es_ext_request_fuzz` requires a message that is no request to end the
+  connection without an answer, and a request to be answered with what the
+  ESDM takes as the answer to it - saying what the source did: its errno and no
+  data, `-EIO` for what is no errno, `-EINVAL` for a claim of more entropy
+  than data, the status of the source only where it is a JSON object.
+* `es_ext_response_fuzz` holds the entropy source to what the ESDM relies on:
+  no more entropy credited than was asked for, nothing written behind the bytes
+  asked for, and a state that is one JSON object inside its buffer - the name
+  in it one a source may declare and not the one of another entropy source,
+  and no control character in it, whatever the provider declared and reported.
 * The provider harnesses hold their provider to the contract of
   `<openssl/core_dispatch.h>`, which is where a bug there would do its damage:
   nothing written behind the buffer a call was given and no `OSSL_PARAM` filled
@@ -292,3 +344,9 @@ promised:
 The replay binaries run as ordinary tests (`Fuzz seeds - ...`), so the
 harnesses keep compiling and their seeds keep passing between fuzzing runs. A
 crash worth keeping should become a seed in the harness that found it.
+
+The flake builds the harnesses as fuzzers with the sanitizers and replays the
+seeds, which the workflow Nix runs as the check `fuzz_replay`:
+
+    nix build .#checks.x86_64-linux.fuzz_replay
+    nix build .#esdm-fuzz && ls result/libexec/esdm-fuzz

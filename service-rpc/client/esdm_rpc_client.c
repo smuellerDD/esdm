@@ -149,6 +149,12 @@ static struct esdm_rpcc_tbuf *esdm_rpcc_tbuf_get(void)
 #define ESDM_CLIENT_RESET_RETRIES 2
 
 /*
+ * esdm_rpc_client_read_handler() to esdm_client_invoke(): the response is not
+ * the one to the request in flight. Callers get -EPROTO.
+ */
+#define ESDM_CLIENT_OUT_OF_STEP EBADMSG
+
+/*
  * How long after a server last served this process a refused connect is taken
  * for a restart worth waiting for - see esdm_connect_proto_service().
  */
@@ -525,7 +531,15 @@ static int esdm_rpc_client_pack(const ProtobufCMessage *message,
 	cs_header = (struct esdm_rpc_proto_cs_header *)esdm_rpcc_reqbuf;
 	cs_header->method_index = le_bswap32(method_index);
 	cs_header->message_length = le_bswap32(message_length);
-	cs_header->request_id = le_bswap32(0);
+	/*
+	 * Number the request and remember its method: the server echoes both,
+	 * and the read handler takes only the response that carries them. The
+	 * numbers of a connection never repeat within 2^32 requests, also not
+	 * across its sockets.
+	 */
+	rpc_conn->request_id++;
+	rpc_conn->method_index = method_index;
+	cs_header->request_id = le_bswap32(rpc_conn->request_id);
 
 	esdm_logger(
 		LOGGER_DEBUG, LOGGER_C_RPC,
@@ -635,13 +649,20 @@ esdm_rpc_client_read_handler(esdm_rpc_client_connection_t *rpc_conn,
 
 			ret = -errno;
 			esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC,
-				    "Read failed: %s\n", strerror(errno));
+				    "Read failed: %s\n", strerror(-ret));
+			/*
+			 * The request is in flight: drop the socket so that a
+			 * late answer cannot pass for the next one.
+			 */
+			reset_conn_socket(rpc_conn);
 			break;
 		}
 
 		/*
-		 * EOF: the server closed without answering (idle timeout,
-		 * restart, connection limit); like a lost answer, ask again.
+		 * EOF: the server closed without answering (restart,
+		 * connection limit, the idle timeout of a server that does not
+		 * serve a pending request first); like a lost answer, ask
+		 * again.
 		 */
 		if (received == 0) {
 			ret = -ECONNRESET;
@@ -666,6 +687,26 @@ esdm_rpc_client_read_handler(esdm_rpc_client_connection_t *rpc_conn,
 			"Client received: server status %u, message length %u, message index %u, request ID %u\n",
 			header->status_code, header->message_length,
 			header->method_index, header->request_id);
+
+		/*
+		 * The server echoes the identifier and the method of the
+		 * request it answers. A response with others answers another
+		 * request - one written twice, or one a server lost count of:
+		 * responses are otherwise matched by order alone, and this one
+		 * would be handed out as the answer to the request in flight.
+		 * It is not decoded and the socket, out of step now, is
+		 * dropped by esdm_client_invoke().
+		 */
+		if (header->request_id != rpc_conn->request_id ||
+		    header->method_index != rpc_conn->method_index) {
+			esdm_logger(
+				LOGGER_WARN, LOGGER_C_RPC,
+				"Response to request ID %u, message index %u, while waiting for request ID %u, message index %u\n",
+				header->request_id, header->method_index,
+				rpc_conn->request_id, rpc_conn->method_index);
+			ret = -ESDM_CLIENT_OUT_OF_STEP;
+			break;
+		}
 
 		/*
 		 * Reject if the server specified too much buffer
@@ -790,8 +831,12 @@ esdm_rpc_client_read_handler(esdm_rpc_client_connection_t *rpc_conn,
 
 		msg = ERR_PTR(-EINTR);
 		closure(msg, closure_data);
-	} else if (ret != -EAGAIN && ret != -ECONNRESET) {
-		/* Those two are asked again by esdm_client_invoke() */
+
+		/* esdm_client_invoke() knows the method: may it run twice? */
+		ret = -EINTR;
+	} else if (ret != -EAGAIN && ret != -ECONNRESET &&
+		   ret != -ESDM_CLIENT_OUT_OF_STEP) {
+		/* Those three are asked again by esdm_client_invoke() */
 		ProtobufCMessage *msg;
 
 		esdm_logger(LOGGER_VERBOSE, LOGGER_C_RPC,
@@ -943,20 +988,35 @@ static void esdm_client_invoke(ProtobufCService *service,
 		/* Receive data */
 		ret = esdm_rpc_client_read_handler(
 			rpc_conn, tbuf, method->output, closure, closure_data);
+
+		/*
+		 * Interrupted after the write, the closure got -EINTR. The
+		 * server may have run the request: one that must not run twice
+		 * fails as on a lost answer rather than invite a repetition.
+		 */
+		if (ret == -EINTR) {
+			ret = esdm_rpcc_resendable(method) ? 0 : -ETIMEDOUT;
+			break;
+		}
+
 		/* EAGAIN is ok here, since sockets are non-blocking now */
-		if (ret < 0 && ret != -EAGAIN && ret != -ECONNRESET) {
+		if (ret < 0 && ret != -EAGAIN && ret != -ECONNRESET &&
+		    ret != -ESDM_CLIENT_OUT_OF_STEP) {
 			esdm_logger(LOGGER_ERR, LOGGER_C_ANY,
 				    "Receiving of data failed: %d\n", ret);
 		}
 
-		if (ret != -EAGAIN && ret != -ECONNRESET)
+		if (ret != -EAGAIN && ret != -ECONNRESET &&
+		    ret != -ESDM_CLIENT_OUT_OF_STEP)
 			break;
 
 		/*
 		 * Re-submitting gives up on the answer to the request just
-		 * sent. Drop the socket so it cannot arrive afterwards:
-		 * responses are matched purely by order, so a late one would be
-		 * handed out as the reply to the next call.
+		 * sent. Drop the socket so it cannot arrive afterwards: a late
+		 * one would be out of step with the next call, which refuses
+		 * it by its identifier and has to ask again. A socket that
+		 * delivered the answer to another request is out of step
+		 * already.
 		 */
 		reset_conn_socket(rpc_conn);
 
@@ -975,9 +1035,16 @@ static void esdm_client_invoke(ProtobufCService *service,
 				ret = -ETIMEDOUT;
 			break;
 		}
-		if (ret == -ECONNRESET && ++resets > ESDM_CLIENT_RESET_RETRIES)
+		if (ret != -EAGAIN && ++resets > ESDM_CLIENT_RESET_RETRIES)
 			break;
 	} while (1);
+
+	/*
+	 * No answer to this request came, and the closure was not invoked. The
+	 * server has read the request and may have run it.
+	 */
+	if (ret == -ESDM_CLIENT_OUT_OF_STEP)
+		ret = -EPROTO;
 
 out:
 	/*
@@ -1394,10 +1461,11 @@ static int esdm_rpcc_claim_service(esdm_rpc_client_connection_t *rpc_conn_p,
 	return 0;
 }
 
+/* @abstime: CLOCK_MONOTONIC bound of the wait for a busy connection, or NULL */
 static int esdm_rpcc_get_service(
 	_Atomic(esdm_rpc_client_connection_t *) *rpc_conn_array_ptr,
 	uint32_t *num_conn_ptr, esdm_rpc_client_connection_t **ret_rpc_conn,
-	void *int_data)
+	void *int_data, const struct timespec *abstime)
 {
 	esdm_rpc_client_connection_t *rpc_conn_array, *rpc_conn_p;
 	uint32_t node, num_conn;
@@ -1464,8 +1532,17 @@ static int esdm_rpcc_get_service(
 	atomic_fetch_add(&rpc_conn_p->waiters, 1);
 	mutex_reader_unlock(&esdm_rpcc_conn_lock);
 
-	mutex_w_lock(&rpc_conn_p->ref_cnt);
-	ret = esdm_rpcc_claim_service(rpc_conn_p, ret_rpc_conn, int_data);
+	if (!abstime) {
+		mutex_w_lock(&rpc_conn_p->ref_cnt);
+		ret = esdm_rpcc_claim_service(rpc_conn_p, ret_rpc_conn,
+					      int_data);
+	} else if (!mutex_w_timedlock(&rpc_conn_p->ref_cnt, abstime)) {
+		ret = esdm_rpcc_claim_service(rpc_conn_p, ret_rpc_conn,
+					      int_data);
+	} else {
+		*ret_rpc_conn = NULL;
+		ret = -ETIMEDOUT;
+	}
 
 	/* Last access - the connection may be torn down right after */
 	atomic_fetch_sub(&rpc_conn_p->waiters, 1);
@@ -1498,7 +1575,16 @@ int esdm_rpcc_get_unpriv_service(esdm_rpc_client_connection_t **rpc_conn,
 				 void *int_data)
 {
 	return esdm_rpcc_get_service(&unpriv_rpc_conn, &unpriv_rpc_conn_num,
-				     rpc_conn, int_data);
+				     rpc_conn, int_data, NULL);
+}
+
+/* Documented with its declaration in esdm_rpc_client_internal.h */
+int esdm_rpcc_get_unpriv_service_timed(esdm_rpc_client_connection_t **rpc_conn,
+				       void *int_data,
+				       const struct timespec *abstime)
+{
+	return esdm_rpcc_get_service(&unpriv_rpc_conn, &unpriv_rpc_conn_num,
+				     rpc_conn, int_data, abstime);
 }
 
 DSO_PUBLIC
@@ -1545,7 +1631,7 @@ int esdm_rpcc_get_priv_service(esdm_rpc_client_connection_t **rpc_conn,
 			       void *int_data)
 {
 	return esdm_rpcc_get_service(&priv_rpc_conn, &priv_rpc_conn_num,
-				     rpc_conn, int_data);
+				     rpc_conn, int_data, NULL);
 }
 
 DSO_PUBLIC

@@ -57,11 +57,17 @@ static inline uint32_t esdm_get_seed_entropy_osr(bool do_full_init,
 		requested_bits += ESDM_SEED_BUFFER_INIT_ADD_BITS;
 	/*
 	 * Apply oversampling when aiming for RBG3(RS) mode,
-	 * see SP800-90C sec. 6.5.1.2
+	 * see SP800-90C sec. 6.5.2 requirement 1
 	 */
 	if (esdm_es_oversampling() && full_entropy)
 		requested_bits += ESDM_OVERSAMPLE_ES_BITS;
 	return requested_bits;
 }
+
+/*
+ * Set the maximum age of a block of the auxiliary pool in seconds, at least
+ * one: the value of the build option aux-block-max-age unless set.
+ */
+void esdm_aux_block_max_age_set(uint32_t seconds);
 
 #endif /* _ESDM_ES_AUX_H */

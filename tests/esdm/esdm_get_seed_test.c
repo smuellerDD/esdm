@@ -203,7 +203,13 @@ int main(int argc, char *argv[])
 		goto out;
 	}
 
-	if (buf[1] < (force_fips ? 384 : 128)) {
+	/*
+	 * The 384 bits are those of the oversampling, which the FIPS mode
+	 * turns on in a build that has it only: without the options fips140,
+	 * sp80090c, ais2031_drg3 or ais2031_drg4, one entropy source credited
+	 * with 256 bits delivers no more than these.
+	 */
+	if (buf[1] < ((force_fips && esdm_es_oversampling()) ? 384 : 128)) {
 		printf("esdm_get_seed returned insufficient seed: %" PRIu64
 		       "\n",
 		       buf[1]);

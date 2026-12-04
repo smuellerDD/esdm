@@ -22,17 +22,34 @@ if get_option('systemd').enabled()
 	# administrator starts esdm-server-egd.socket. The ordering is a no-op
 	# while that unit is not started, and makes systemd hand the descriptor
 	# over before the server starts once it is.
-	server_conf_data.set('UNIT_SNIPPET', '''
+	if get_option('esdm-server-rpc').enabled()
+		server_unit_sockets = '''
 	# SOCKET ACTIVATION BEGIN
 	Requires=esdm-server-priv.socket
 	After=esdm-server-priv.socket
 
 	Requires=esdm-server-unpriv.socket
 	After=esdm-server-unpriv.socket
-
+'''
+		if get_option('esdm-server-egd').enabled()
+			server_unit_sockets += '''
 	After=esdm-server-egd.socket
 	After=esdm-server-egd-pr.socket
-	# SOCKET ACTIVATION END
+'''
+		endif
+	else
+		# Without the RPC interface the EGD socket is the interface of
+		# the server and no longer opt-in: the unit requires it. The
+		# prediction resistance socket stays an addition.
+		server_unit_sockets = '''
+	# SOCKET ACTIVATION BEGIN
+	Requires=esdm-server-egd.socket
+	After=esdm-server-egd.socket
+
+	After=esdm-server-egd-pr.socket
+'''
+	endif
+	server_conf_data.set('UNIT_SNIPPET', server_unit_sockets + '''	# SOCKET ACTIVATION END
 	'''
 	)
 
@@ -60,11 +77,11 @@ if get_option('es_sched_ebpf').enabled() or get_option('es_irq_ebpf').enabled()
 	# bpf(2) and perf_event_open(2) syscalls are not part of
 	# @system-service and must be allowed explicitly; the capability
 	# check is satisfied by CAP_SYS_ADMIN which is already in the
-	# bounding set, CAP_BPF/CAP_PERF_MON are added for environments
+	# bounding set, CAP_BPF/CAP_PERFMON are added for environments
 	# starting the server as a non-root user with ambient capabilities.
 	server_conf_data.set('EBPF_UNIT_SNIPPET', '''
 # EBPF ENTROPY SOURCES BEGIN
-CapabilityBoundingSet=CAP_BPF CAP_PERF_MON
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON
 SystemCallFilter=bpf perf_event_open
 # EBPF ENTROPY SOURCES END
 '''
@@ -87,41 +104,45 @@ esdm_server_service = configure_file(
 install_data(esdm_server_service,
 	     install_dir: get_option('prefix') / 'lib/systemd/system')
 
-server_socket_priv_conf_data = configuration_data()
-server_socket_priv_conf_data.set('SOCKET_PATH', get_option('esdm-server-rpc-path-privileged') + '/esdm-rpc-priv.socket')
-esdm_server_priv_socket = configure_file(
-	input : 'esdm-server-priv.socket.in',
-	output : 'esdm-server-priv.socket',
-	configuration : server_socket_priv_conf_data)
-install_data(esdm_server_priv_socket,
-	     install_dir: get_option('prefix') / 'lib/systemd/system')
+if get_option('esdm-server-egd').enabled()
+	server_socket_egd_conf_data = configuration_data()
+	server_socket_egd_conf_data.set('SOCKET_PATH', get_option('esdm-server-egd-socket-path'))
+	esdm_server_egd_socket = configure_file(
+		input : 'esdm-server-egd.socket.in',
+		output : 'esdm-server-egd.socket',
+		configuration : server_socket_egd_conf_data)
+	install_data(esdm_server_egd_socket,
+		     install_dir: get_option('prefix') / 'lib/systemd/system')
 
-server_socket_egd_conf_data = configuration_data()
-server_socket_egd_conf_data.set('SOCKET_PATH', get_option('esdm-server-egd-socket-path'))
-esdm_server_egd_socket = configure_file(
-	input : 'esdm-server-egd.socket.in',
-	output : 'esdm-server-egd.socket',
-	configuration : server_socket_egd_conf_data)
-install_data(esdm_server_egd_socket,
-	     install_dir: get_option('prefix') / 'lib/systemd/system')
+	# Counterpart serving the prediction resistance generator. The EGD protocol
+	# cannot ask for prediction resistance per request, so it gets a socket of its
+	# own - see esdm_egd_server_enable_pr().
+	server_socket_egd_pr_conf_data = configuration_data()
+	server_socket_egd_pr_conf_data.set('SOCKET_PATH', get_option('esdm-server-egd-pr-socket-path'))
+	esdm_server_egd_pr_socket = configure_file(
+		input : 'esdm-server-egd-pr.socket.in',
+		output : 'esdm-server-egd-pr.socket',
+		configuration : server_socket_egd_pr_conf_data)
+	install_data(esdm_server_egd_pr_socket,
+		     install_dir: get_option('prefix') / 'lib/systemd/system')
+endif
 
-# Counterpart serving the prediction resistance generator. The EGD protocol
-# cannot ask for prediction resistance per request, so it gets a socket of its
-# own - see esdm_egd_server_enable_pr().
-server_socket_egd_pr_conf_data = configuration_data()
-server_socket_egd_pr_conf_data.set('SOCKET_PATH', get_option('esdm-server-egd-pr-socket-path'))
-esdm_server_egd_pr_socket = configure_file(
-	input : 'esdm-server-egd-pr.socket.in',
-	output : 'esdm-server-egd-pr.socket',
-	configuration : server_socket_egd_pr_conf_data)
-install_data(esdm_server_egd_pr_socket,
-	     install_dir: get_option('prefix') / 'lib/systemd/system')
+if get_option('esdm-server-rpc').enabled()
+	server_socket_priv_conf_data = configuration_data()
+	server_socket_priv_conf_data.set('SOCKET_PATH', get_option('esdm-server-rpc-path-privileged') + '/esdm-rpc-priv.socket')
+	esdm_server_priv_socket = configure_file(
+		input : 'esdm-server-priv.socket.in',
+		output : 'esdm-server-priv.socket',
+		configuration : server_socket_priv_conf_data)
+	install_data(esdm_server_priv_socket,
+		     install_dir: get_option('prefix') / 'lib/systemd/system')
 
-server_socket_unpriv_conf_data = configuration_data()
-server_socket_unpriv_conf_data.set('SOCKET_PATH', get_option('esdm-server-rpc-path-unprivileged') + '/esdm-rpc-unpriv.socket')
-esdm_server_unpriv_socket = configure_file(
-	input : 'esdm-server-unpriv.socket.in',
-	output : 'esdm-server-unpriv.socket',
-	configuration : server_socket_unpriv_conf_data)
-install_data(esdm_server_unpriv_socket,
-	     install_dir: get_option('prefix') / 'lib/systemd/system')
+	server_socket_unpriv_conf_data = configuration_data()
+	server_socket_unpriv_conf_data.set('SOCKET_PATH', get_option('esdm-server-rpc-path-unprivileged') + '/esdm-rpc-unpriv.socket')
+	esdm_server_unpriv_socket = configure_file(
+		input : 'esdm-server-unpriv.socket.in',
+		output : 'esdm-server-unpriv.socket',
+		configuration : server_socket_unpriv_conf_data)
+	install_data(esdm_server_unpriv_socket,
+		     install_dir: get_option('prefix') / 'lib/systemd/system')
+endif

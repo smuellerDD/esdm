@@ -11,7 +11,8 @@ runs the checks of the
 .I esdm_cdev
 kernel module, which serves
 .IR /dev/esdm_random ,
-.I /dev/esdm_urandom
+.IR /dev/esdm_urandom ,
+.I /dev/esdm_pr
 and
 .I /proc/esdm
 from the ESDM over its EGD socket (see
@@ -66,6 +67,16 @@ has no
 .BR poll ()
 and is readable and writable as any file without one.
 .TP
+.B pr
+.I /dev/esdm_pr
+serves the prediction resistance DRNG without
+.BR O_SYNC :
+blocking reads of up to 64 bytes are random and differ; with
+.BR O_NONBLOCK ,
+a read gives data or EAGAIN and no other error, and
+.BR poll ()
+reports the device readable again within a second.
+.TP
 .B writes
 Writes of nothing up to 300 KiB are taken in full, each in one
 .BR write ().
@@ -105,6 +116,10 @@ waits \- with
 .BR O_NONBLOCK ,
 EAGAIN \- and is not readable for
 .BR poll ().
+.I /dev/esdm_pr
+waits as well, with
+.B O_NONBLOCK
+EAGAIN and nothing else.
 Writes, the ioctls and the files of
 .I /proc/esdm
 fail with ENOTCONN.
@@ -163,6 +178,14 @@ fake EGD server.
 inserts all of the data, which carries no entropy claim, and credits it after
 that in one go, with no more than the data has bits.
 .TP
+.BI write\-notop " log"
+Against a
+.B notop
+fake EGD server: a
+.BR write ()
+of either device by root inserts all of the data and sends nothing else, no
+credit.
+.TP
 .BI addtoentcnt\-signal " log"
 Needs CAP_SYS_ADMIN; against a
 .B notop
@@ -180,6 +203,24 @@ of
 reports it readable only when a read with
 .B O_NONBLOCK
 gets data \- that is, not at all.
+.TP
+.BI block\-notop " log"
+Against a
+.B notop
+fake EGD server: the reads of either device, also with
+.BR O_SYNC ,
+wait for the ESDM. A signal with
+.B SA_RESTART
+has them restarted, one without ends them with EINTR and no data; with
+.BR O_NONBLOCK ,
+they give EAGAIN.
+.TP
+.B proc\-notop
+Against a
+.B notop
+fake EGD server: the files of
+.I /proc/esdm
+hold what the fake server reports.
 .TP
 .BI backoff " log seconds"
 Against a
@@ -203,8 +244,11 @@ Unknown check or wrong arguments: the usage, with every check, is printed.
 .B 77
 The check was skipped, as the line starting with
 .B SKIP:
-says: the module is not loaded, or the check needs CAP_SYS_ADMIN, as root of the
-initial user namespace, and does not have it. 77 is what
+says: the module is not loaded, the check needs CAP_SYS_ADMIN, as root of the
+initial user namespace, and does not have it, or stalled\-writers lacks the
+right to use
+.BR userfaultfd (2)
+for faults of the kernel. 77 is what
 .B meson test
 takes for a skipped test.
 .SH EXAMPLES
@@ -217,9 +261,11 @@ esdm\-cdev\-check reads
 esdm\-cdev\-check reads sync
 esdm\-cdev\-check nonblock
 esdm\-cdev\-check poll
+esdm\-cdev\-check pr
 esdm\-cdev\-check writes
 esdm\-cdev\-check ioctl\-unpriv
 esdm\-cdev\-check proc
+esdm\-cdev\-check stalled\-writers
 .fi
 .RE
 .SH SEE ALSO

@@ -36,7 +36,7 @@ if get_option('esdm-server').enabled()
 				'at start up, periodically and on demand. After ' +
 				'a failed self test the ESDM hands out neither ' +
 				'random nor seed data, and the periodic self ' +
-				'test worker stops.',
+				'test worker and the reseed worker stop.',
 		},
 		# Waits up to 90 seconds for the Jitter RNG to seed the ESDM
 		# before it counts that as a failure, which a slow sanitizer
@@ -78,7 +78,8 @@ if get_option('esdm-server').enabled()
 	# directory it is given. Holds back two OpenSSL calls for three
 	# seconds each, after waiting for the Jitter RNG like the Jitter RNG
 	# only test.
-	if get_option('openssl-rand-provider').enabled()
+	# Through the RPC based provider, with the RPC server in the test
+	if get_option('openssl-rand-provider').enabled() and get_option('esdm-server-rpc').enabled()
 		security_tests += [
 			{
 				'name': 'OpenSSL with the Jitter RNG as the only credited source',
@@ -92,6 +93,11 @@ if get_option('esdm-server').enabled()
 					  '/frontends/openssl-provider' ],
 				'depends': esdm_openssl_rng_provider_lib,
 				'timeout': 180,
+				# Serves the RPC socket of the machine as the
+				# calling user: a test that expects no server,
+				# like the one of the esdm-tool command line,
+				# would find this one.
+				'is_parallel': false,
 				'headline':
 					'OpenSSL with the Jitter RNG as the only ' +
 					'credited entropy source',
@@ -120,6 +126,7 @@ if get_option('esdm-server').enabled()
 			args: t.get('args', []),
 			depends: t.get('depends', []),
 			timeout: t['timeout'],
+			is_parallel: t.get('is_parallel', true),
 			suite: 'security',
 			env: {
 				'ESDM_TEST_HEADLINE': t['headline'],

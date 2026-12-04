@@ -689,6 +689,42 @@ int esdm_es_ext_server_allow_uid(struct esdm_es_ext_server *server, uid_t uid)
 	return 0;
 }
 
+/*
+ * The socket file is reached by a descriptor on it, opened by its name in the
+ * directory without following a link and compared with the file created: the
+ * group of no other file is changed, whatever is put under the name meanwhile.
+ */
+DSO_PUBLIC
+int esdm_es_ext_server_set_group(struct esdm_es_ext_server *server, gid_t gid)
+{
+	struct stat sb;
+	int fd, ret = 0;
+
+	if (!server || gid == (gid_t)-1)
+		return -EINVAL;
+
+	fd = openat(server->dir_fd, server->file,
+		    O_PATH | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+
+	if (fstat(fd, &sb) < 0)
+		ret = -errno;
+	else if (!S_ISSOCK(sb.st_mode) || sb.st_dev != server->dev ||
+		 sb.st_ino != server->ino)
+		ret = -ENOENT;
+	else if (fchownat(fd, "", (uid_t)-1, gid, AT_EMPTY_PATH) < 0)
+		ret = -errno;
+	close(fd);
+
+	if (ret)
+		esdm_logger(
+			LOGGER_ERR, LOGGER_C_ANY,
+			"External ES provider: cannot give the socket to the group %u: %s\n",
+			(unsigned int)gid, strerror(-ret));
+	return ret;
+}
+
 DSO_PUBLIC
 int esdm_es_ext_server_set_name(struct esdm_es_ext_server *server,
 				const char *name)

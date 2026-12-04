@@ -35,8 +35,15 @@
 #define ESDM_TESTING_USE_BUSYLOOP
 #endif
 
+/*
+ * The ring holds one run of consecutive values: the 1000 consecutive samples
+ * SP800-90B section 3.1.1 asks for, of a set of raw data (item 1) and after
+ * a restart (item 3), rounded up to a power of two for the mask.
+ */
 #define ESDM_TESTING_RINGBUFFER_SIZE 1024
 #define ESDM_TESTING_RINGBUFFER_MASK (ESDM_TESTING_RINGBUFFER_SIZE - 1)
+/* A run in bytes: what a reader is handed between two resets of the ring */
+#define ESDM_TESTING_RUN_BYTES (ESDM_TESTING_RINGBUFFER_SIZE * sizeof(u64))
 
 struct esdm_testing {
 	u64 esdm_testing_rb[ESDM_TESTING_RINGBUFFER_SIZE];
@@ -136,13 +143,18 @@ static bool esdm_testing_store(struct esdm_testing *data, u64 value, u32 *boot)
 	raw_spin_lock_irqsave(&data->lock, flags);
 
 	/*
-	 * Disable entropy testing for boot time testing after ring buffer
-	 * is filled. No printk: this runs from the hooks with the raw lock
-	 * held, and a console wake-up would re-enter the hook on this CPU.
+	 * The ring is filled once per run, from its reset on: a value beyond
+	 * that is not recorded - the caller then processes the event as if
+	 * the interface were off - instead of overwriting one the reader has
+	 * not copied yet, which would break the run of consecutive values.
+	 * This also disables the boot time testing. No printk: this runs
+	 * from the hooks with the raw lock held, and a console wake-up would
+	 * re-enter the hook on this CPU.
 	 */
-	if (*boot && ((u32)atomic_read(&data->rb_writer)) >=
-			     ESDM_TESTING_RINGBUFFER_SIZE) {
-		*boot = 2;
+	if (((u32)atomic_read(&data->rb_writer)) >=
+	    ESDM_TESTING_RINGBUFFER_SIZE) {
+		if (*boot)
+			*boot = 2;
 		raw_spin_unlock_irqrestore(&data->lock, flags);
 		return false;
 	}
@@ -161,11 +173,14 @@ static bool esdm_testing_store(struct esdm_testing *data, u64 value, u32 *boot)
 	return true;
 }
 
+/*
+ * Both positions count from the reset of the ring and are compared as they
+ * are: masked, a full ring would look like an empty one to a reader that
+ * has not copied anything yet, which then would wait for good.
+ */
 static bool esdm_testing_have_data(struct esdm_testing *data)
 {
-	return ((((u32)atomic_read(&data->rb_writer)) &
-		 ESDM_TESTING_RINGBUFFER_MASK) !=
-		(data->rb_reader & ESDM_TESTING_RINGBUFFER_MASK));
+	return (u32)atomic_read(&data->rb_writer) != data->rb_reader;
 }
 
 static int esdm_testing_reader(struct esdm_testing *data, u32 *boot, u8 *outbuf,
@@ -276,9 +291,9 @@ static int esdm_testing_extract_user(struct file *file, char __user *buf,
 	 * 1000 samples due to the SP800-90B requirements. So, we make no
 	 * effort in avoiding allocating more memory that actually needed
 	 * by the user. Hence, we allocate sufficient memory to always hold
-	 * that amount of data.
+	 * that amount of data: one run, i.e. the values of the whole ring.
 	 */
-	tmp = kvzalloc(ESDM_TESTING_RINGBUFFER_SIZE + sizeof(u64), GFP_KERNEL);
+	tmp = kvzalloc(ESDM_TESTING_RUN_BYTES + sizeof(u64), GFP_KERNEL);
 	if (!tmp)
 		return -ENOMEM;
 
@@ -296,7 +311,12 @@ static int esdm_testing_extract_user(struct file *file, char __user *buf,
 			schedule();
 		}
 
-		i = min_t(int, nbytes, ESDM_TESTING_RINGBUFFER_SIZE);
+		/*
+		 * Each call of the reader resets the ring and collects anew:
+		 * it is handed one run at most, and the values of two calls
+		 * are not consecutive.
+		 */
+		i = min_t(size_t, nbytes, ESDM_TESTING_RUN_BYTES);
 		i = reader(tmp_aligned, i);
 		if (i <= 0) {
 			/* earlier chunks are already in the user buffer */
@@ -314,7 +334,7 @@ static int esdm_testing_extract_user(struct file *file, char __user *buf,
 		ret += i;
 	}
 
-	kvfree_sensitive(tmp, ESDM_TESTING_RINGBUFFER_SIZE + sizeof(u64));
+	kvfree_sensitive(tmp, ESDM_TESTING_RUN_BYTES + sizeof(u64));
 
 	if (ret > 0)
 		*ppos += ret;

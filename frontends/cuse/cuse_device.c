@@ -19,6 +19,7 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
 #include <linux/random.h>
 #include <poll.h>
 #include <semaphore.h>
@@ -61,6 +62,26 @@ static char *mount_dst = NULL;
 static struct esdm_shm_status *esdm_cuse_shm_status = NULL;
 static atomic_llong next_fh = 1;
 
+/*
+ * The suspend generation of the status segment this daemon has acted on. The
+ * segment's counter is shared with the other CUSE daemon and never cleared by
+ * a reader: each daemon wakes its pollers once per generation it has not seen.
+ */
+static atomic_uint esdm_cuse_suspend_seen = 0;
+
+/*
+ * Is there a suspend notification the poll checker has yet to act on? The
+ * generation this is answered with is handed out, if asked for.
+ */
+static bool esdm_cuse_suspend_pending(unsigned int *suspend_gen)
+{
+	unsigned int gen = atomic_load(&esdm_cuse_shm_status->suspend_gen);
+
+	if (suspend_gen)
+		*suspend_gen = gen;
+	return gen != atomic_load(&esdm_cuse_suspend_seen);
+}
+
 static int esdm_cuse_shm_status_avail(void)
 {
 	static int initialized = 0;
@@ -81,6 +102,11 @@ static void esdm_cuse_shm_status_close_shm(void)
 	}
 }
 
+/* The unit test attaches for writing, as it plays the server as well */
+#ifndef ESDM_CUSE_SHM_ATTACH_FLAGS
+#define ESDM_CUSE_SHM_ATTACH_FLAGS SHM_RDONLY
+#endif
+
 static int esdm_cuse_shm_status_create_shm(void)
 {
 	int esdm_cuse_shmid = -1;
@@ -93,38 +119,19 @@ static int esdm_cuse_shm_status_create_shm(void)
 				 S_IRUSR | S_IRGRP | S_IROTH);
 	create_shm = (errno == ENOENT) ? 1 : 0;
 
-	/* Check whether the SHM segment is stale */
-	if (esdm_cuse_shmid >= 0) {
-		struct shmid_ds buf;
-
-		if (shmctl(esdm_cuse_shmid, IPC_STAT, &buf) < 0) {
-			errsv = errno;
-			esdm_cuse_shm_status_close_shm();
-			if (esdm_cuse_shmid >= 0) {
-				shmctl(esdm_cuse_shmid, IPC_RMID, NULL);
-			}
-			return -errsv;
-		}
-
-		/*
-		 * Ownership is not enforced here: a client cannot know the
-		 * server's uid (it may run unprivileged), so rejecting on owner
-		 * would break legitimate cross-uid deployments and could strand
-		 * a client whose segment the server later re-creates. The server
-		 * evicts any foreign-owned segment on startup, which is the
-		 * authoritative defense against a planted status segment.
-		 */
-
-		/* SHM exists, but has no attachments -> stale */
-		if (buf.shm_nattch == 0) {
-			esdm_cuse_shm_status_close_shm();
-			if (esdm_cuse_shmid >= 0) {
-				shmctl(esdm_cuse_shmid, IPC_RMID, NULL);
-				esdm_cuse_shmid = -1;
-				create_shm = 1;
-			}
-		}
-	}
+	/*
+	 * An existing segment is used as found, never removed: one without
+	 * attachment may be the one a starting server is about to attach, and
+	 * removing it would leave this client on a segment nobody writes. The
+	 * server takes over a stale segment of its own.
+	 *
+	 * Ownership is not enforced here: a client cannot know the server's
+	 * uid (it may run unprivileged), so rejecting on owner would break
+	 * legitimate cross-uid deployments and could strand a client whose
+	 * segment the server later re-creates. The server evicts any
+	 * foreign-owned segment on startup, which is the authoritative defense
+	 * against a planted status segment.
+	 */
 
 	if (esdm_cuse_shmid < 0) {
 		if (create_shm) {
@@ -143,7 +150,12 @@ static int esdm_cuse_shm_status_create_shm(void)
 		}
 	}
 
-	tmp = shmat(esdm_cuse_shmid, NULL, 0);
+	/*
+	 * Read-only: this side only reads the status. A mapping it cannot
+	 * write keeps a defect here from changing what the server and the
+	 * other readers see.
+	 */
+	tmp = shmat(esdm_cuse_shmid, NULL, ESDM_CUSE_SHM_ATTACH_FLAGS);
 	if (tmp == (void *)-1) {
 		errsv = errno;
 		esdm_logger(LOGGER_ERR, LOGGER_C_CUSE,
@@ -153,6 +165,10 @@ static int esdm_cuse_shm_status_create_shm(void)
 		return -errsv;
 	}
 	esdm_cuse_shm_status = tmp;
+
+	/* No poller waits yet: the notifications so far concern none */
+	atomic_store(&esdm_cuse_suspend_seen,
+		     atomic_load(&esdm_cuse_shm_status->suspend_gen));
 
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_CUSE,
 		    "ESDM shared memory segment successfully attached to\n");
@@ -179,6 +195,8 @@ static atomic_bool esdm_cuse_poll_checker_ready = false;
  * current value; pointer-sized loads/stores are atomic on supported platforms.
  */
 static struct fuse_session *volatile esdm_cuse_session;
+/* A termination signal arrived before the session was published */
+static volatile sig_atomic_t esdm_cuse_exit_requested;
 static sem_t *esdm_cuse_semid = SEM_FAILED;
 static const char *esdm_sem_name = NULL;
 
@@ -192,9 +210,14 @@ static void esdm_cuse_shm_status_down(void)
 		return;
 	}
 
-	/* Wait and block until the SHM-Segment becomes available */
-	while (!esdm_cuse_shm_status_avail())
+	/*
+	 * No server publishes its status: poll() follows the kernel's device
+	 * meanwhile, which posts nothing, so look again every second.
+	 */
+	if (!esdm_cuse_shm_status_avail()) {
 		nanosleep(&ts, NULL);
+		return;
+	}
 
 	/* The server is terminating, do not block any more */
 	if (atomic_load(&esdm_cuse_poll_thread_shutdown))
@@ -217,34 +240,29 @@ static void esdm_cuse_shm_status_close_sem(void)
 
 static int esdm_cuse_shm_status_create_sem(void)
 {
-	int errsv;
+	int ret;
 
 	if (!esdm_sem_name)
 		return -EFAULT;
 
-	esdm_cuse_semid = sem_open(esdm_sem_name, O_CREAT | O_EXCL, 0644, 0);
-	if (esdm_cuse_semid == SEM_FAILED) {
-		if (errno == EEXIST) {
-			esdm_cuse_semid =
-				sem_open(esdm_sem_name, O_CREAT, 0644, 0);
-			if (esdm_cuse_semid == SEM_FAILED)
-				goto err;
-		} else {
-			goto err;
-		}
+	/*
+	 * A semaphore of another user than root and the one of this process,
+	 * or with a mode wider than 0644, is one that user can post and take
+	 * the notifications of: it is not used. Only the server removes it.
+	 */
+	ret = linux_sem_create(esdm_sem_name, false, &esdm_cuse_semid, NULL);
+	if (ret) {
+		esdm_logger(
+			LOGGER_ERR, LOGGER_C_ANY,
+			"ESDM change indicator semaphore creation failed: %s\n",
+			strerror(-ret));
+		return ret;
 	}
 
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_CUSE,
 		    "ESDM change indicator semaphore initialized\n");
 
 	return 0;
-
-err:
-	errsv = errno;
-	esdm_logger(LOGGER_ERR, LOGGER_C_ANY,
-		    "ESDM change indicator semaphore creation failed: %s\n",
-		    strerror(errsv));
-	return -errsv;
 }
 
 /******************************************************************************
@@ -294,28 +312,25 @@ static void esdm_cuse_sig_handler(int sig)
 	 * async-signal-safe and several could self-deadlock against an
 	 * interrupted worker (e.g. holding the malloc arena or a mutex).
 	 */
+	esdm_cuse_exit_requested = 1;
 	if (se)
 		fuse_session_exit(se);
 }
 
+/*
+ * Only the asynchronous termination signals of linux_term_signals() get the
+ * graceful handler: it makes the FUSE loop return so teardown (incl.
+ * bind-unmount) runs in normal context. Synchronous fault signals (SIGSEGV/
+ * SIGBUS/SIGILL/SIGFPE/SIGABRT/SIGSYS/SIGTRAP) are deliberately left at their
+ * default disposition - a "set flag and return" handler would loop forever on
+ * the faulting instruction, and running teardown from a fault context is
+ * unsafe; a core dump is more useful there.
+ */
 static int esdm_cuse_install_sig_handler(void)
 {
-	/*
-	 * Only asynchronous termination signals get the graceful handler: it
-	 * makes the FUSE loop return so teardown (incl. bind-unmount) runs in
-	 * normal context. Synchronous fault signals (SIGSEGV/SIGBUS/SIGILL/
-	 * SIGFPE/SIGABRT/SIGSYS/SIGTRAP) are deliberately left at their default
-	 * disposition - a "set flag and return" handler would loop forever on
-	 * the faulting instruction, and running teardown from a fault context is
-	 * unsafe; a core dump is more useful there.
-	 */
-	static const int term_signals[] = {
-		SIGHUP,	  SIGINT,  SIGQUIT,   SIGTERM, SIGALRM,
-		SIGIO,	  SIGPOLL, SIGPROF,   SIGPWR,  SIGUSR1,
-		SIGUSR2,  SIGVTALRM, SIGXCPU, SIGXFSZ,
-	};
+	int term_signals[LINUX_TERM_SIGNALS_MAX];
+	unsigned int i, nr_term_signals = linux_term_signals(term_signals);
 	struct sigaction sa;
-	size_t i;
 
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_CUSE,
 		    "Install termination signal handler\n");
@@ -332,7 +347,7 @@ static int esdm_cuse_install_sig_handler(void)
 	 */
 	sa.sa_flags = 0;
 
-	for (i = 0; i < sizeof(term_signals) / sizeof(term_signals[0]); i++)
+	for (i = 0; i < nr_term_signals; i++)
 		sigaction(term_signals[i], &sa, NULL);
 
 	return 0;
@@ -500,7 +515,6 @@ void esdm_cuse_read_internal(fuse_req_t req, size_t size, off_t off,
 	size_t read_bytes = 0;
 	unsigned int polls = 0;
 	ssize_t ret = 0;
-	bool wait;
 
 	(void)off;
 
@@ -528,7 +542,6 @@ void esdm_cuse_read_internal(fuse_req_t req, size_t size, off_t off,
 		get = esdm_rpcc_get_random_bytes_pr_noblock_int;
 	else if (get == esdm_rpcc_get_random_bytes_full_int)
 		get = esdm_rpcc_get_random_bytes_full_noblock_int;
-	wait = get != esdm_rpcc_get_random_bytes_int;
 
 	/*
 	 * fuse automatically chunks requests, e.g. for a 1MB read
@@ -543,14 +556,18 @@ void esdm_cuse_read_internal(fuse_req_t req, size_t size, off_t off,
 		esdm_cuse_unpriv_call_end();
 
 		/*
-		 * /dev/urandom: the ESDM is operational, but every DRNG awaits
-		 * its reseed - wait for that as /dev/random does.
+		 * Nothing at hand: /dev/random before the ESDM is operational,
+		 * or every DRNG awaits its reseed - wait for that. /dev/urandom
+		 * keeps its getter, whose -EOPNOTSUPP reads the kernel's device
+		 * below once the ESDM is not operational any more.
 		 */
-		if (ret == -EAGAIN && !wait) {
-			get = esdm_rpcc_get_random_bytes_full_noblock_int;
-			wait = true;
-		}
 		if (ret == -EAGAIN) {
+			/* As the kernel's device, never wait with O_NONBLOCK */
+			if (fi->flags & O_NONBLOCK) {
+				if (read_bytes)
+					break;
+				goto out;
+			}
 			if (fuse_req_interrupted(req)) {
 				ret = -EINTR;
 				goto out;
@@ -590,8 +607,11 @@ void esdm_cuse_read_internal(fuse_req_t req, size_t size, off_t off,
 			goto out;
 		read_bytes += (size_t)ret;
 	}
-	/* The reply frees req, also when it fails: no second one below */
-	fuse_reply_buf(req, (const char *)tmpbuf_p, size);
+	/*
+	 * Short only with O_NONBLOCK. The reply frees req, also when it fails:
+	 * no second one below.
+	 */
+	fuse_reply_buf(req, (const char *)tmpbuf_p, read_bytes);
 	ret = 0;
 
 out:
@@ -673,6 +693,31 @@ out:
 		fuse_reply_write(req, written);
 }
 
+/*
+ * Did a request that credits entropy possibly reach the ESDM? The RPC client
+ * does not send such a request twice and reports its outcome as unknown with
+ * these errors: the request was written and no usable answer came - none in
+ * time or after an interruption (-ETIMEDOUT), none before the server closed
+ * the connection (-ECONNRESET), one with an invalid header or to another
+ * request (-EPROTO, -EOVERFLOW), one that does not decode (-EFAULT). The ESDM
+ * may have credited the entropy then, and the kernel must not credit it a
+ * second time. Every other error is one of a request that was not sent - no
+ * server to connect to - or one the ESDM answered with, having refused it.
+ */
+static bool esdm_cuse_rpc_outcome_unknown(int ret)
+{
+	switch (ret) {
+	case -ETIMEDOUT:
+	case -ECONNRESET:
+	case -EPROTO:
+	case -EOVERFLOW:
+	case -EFAULT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void esdm_cuse_ioctl(int backend_fd, fuse_req_t req, unsigned long cmd,
 		     void *arg, struct fuse_file_info *fi, unsigned flags,
 		     const void *in_buf, size_t in_bufsz, size_t out_bufsz)
@@ -715,6 +760,12 @@ void esdm_cuse_ioctl(int backend_fd, fuse_req_t req, unsigned long cmd,
 		} else {
 			ent_count_bits = *(uint32_t *)in_buf;
 
+			/* The argument is an int: as the kernel and esdm_cdev */
+			if (ent_count_bits > INT_MAX) {
+				fuse_reply_err(req, EINVAL);
+				return;
+			}
+
 			/*
 			 * This operation requires privileges. Thus, raise the
 			 * privilege level to the same level as the caller has.
@@ -726,10 +777,14 @@ void esdm_cuse_ioctl(int backend_fd, fuse_req_t req, unsigned long cmd,
 			esdm_cuse_raise_privilege_transient();
 			esdm_invoke(esdm_rpcc_rnd_add_to_ent_cnt_int(
 				ent_count_bits, req));
-			/* In case of an error, update the kernel */
-			if (ret) {
-				if (backend_fd >= 0 &&
-				    ioctl(backend_fd, RNDADDTOENTCNT,
+			/*
+			 * In case of an error, update the kernel - not when
+			 * the request may have reached the ESDM, which may
+			 * have credited it: it must not count twice.
+			 */
+			if (ret && !esdm_cuse_rpc_outcome_unknown(ret) &&
+			    backend_fd >= 0) {
+				if (ioctl(backend_fd, RNDADDTOENTCNT,
 					  &ent_count_bits) == -1)
 					ret = -errno;
 				else
@@ -766,7 +821,7 @@ void esdm_cuse_ioctl(int backend_fd, fuse_req_t req, unsigned long cmd,
 			 * Reject a negative entropy_count (which would otherwise
 			 * become a huge value once cast to uint32_t) and any
 			 * claim of more entropy bits than the supplied buffer
-			 * can hold, mirroring the kernel's RNDADDENTROPY check.
+			 * can hold - stricter than the kernel, which takes it.
 			 */
 			fuse_reply_err(req, EINVAL);
 		} else {
@@ -785,10 +840,10 @@ void esdm_cuse_ioctl(int backend_fd, fuse_req_t req, unsigned long cmd,
 				(size_t)rpi->buf_size,
 				(uint32_t)rpi->entropy_count, req));
 
-			/* In case of an error, update the kernel */
-			if (ret) {
-				if (backend_fd >= 0 &&
-				    ioctl(backend_fd, RNDADDENTROPY, rpi) == -1)
+			/* In case of an error, update the kernel, as above */
+			if (ret && !esdm_cuse_rpc_outcome_unknown(ret) &&
+			    backend_fd >= 0) {
+				if (ioctl(backend_fd, RNDADDENTROPY, rpi) == -1)
 					ret = -errno;
 				else
 					ret = 0;
@@ -987,12 +1042,40 @@ static uint32_t esdm_cuse_poll_remove_fh(uint64_t fh, bool notify)
 	return events;
 }
 
-static void esdm_cuse_get_pollmask(unsigned int *outmask)
+/* The kernel device reads and writes fall back to - esdm_cuse_fallback() */
+static int esdm_cuse_fallback_fd = -1;
+static bool esdm_cuse_nonop_fallback = false;
+
+void esdm_cuse_fallback(int fallback_fd, bool nonop_fallback)
+{
+	esdm_cuse_fallback_fd = fallback_fd;
+	esdm_cuse_nonop_fallback = nonop_fallback;
+}
+
+/* What poll() reports for the kernel's device */
+static unsigned int esdm_cuse_fallback_pollmask(unsigned int events)
+{
+	int fd = esdm_test_fallback_fd(esdm_cuse_fallback_fd);
+	struct pollfd pfd = { .fd = fd, .events = (short)events };
+
+	/* Without one, reads and writes fail at once: they do not wait */
+	if (pfd.fd < 0)
+		return events;
+	if (poll(&pfd, 1, 0) <= 0)
+		return 0;
+	return (unsigned int)pfd.revents & events;
+}
+
+/* *suspend_gen, if given, receives the suspend generation the mask is of */
+static void esdm_cuse_get_pollmask(unsigned int *outmask,
+				   unsigned int *suspend_gen)
 {
 #define ESDM_POLL_READER (POLLIN | POLLRDNORM)
 #define ESDM_POLL_WRITER (POLLOUT | POLLWRNORM)
 
 	*outmask = 0;
+	if (suspend_gen)
+		*suspend_gen = 0;
 
 	/*
 	 * Guard against a not-yet-attached status segment, mirroring the other
@@ -1002,20 +1085,33 @@ static void esdm_cuse_get_pollmask(unsigned int *outmask)
 	if (!esdm_cuse_shm_status)
 		return;
 
-	if (atomic_load(&esdm_cuse_shm_status->operational))
-		*outmask |= ESDM_POLL_READER;
-	if (atomic_load(&esdm_cuse_shm_status->need_entropy))
-		*outmask |= ESDM_POLL_WRITER;
+	if (!esdm_cuse_shm_status_avail()) {
+		/*
+		 * No server publishes its status: reads and writes use the
+		 * kernel's device, so poll() follows it.
+		 */
+		*outmask = esdm_cuse_fallback_pollmask(ESDM_POLL_READER |
+						       ESDM_POLL_WRITER);
+	} else {
+		if (atomic_load(&esdm_cuse_shm_status->operational))
+			*outmask |= ESDM_POLL_READER;
+		else if (esdm_cuse_nonop_fallback)
+			*outmask |=
+				esdm_cuse_fallback_pollmask(ESDM_POLL_READER);
+		if (atomic_load(&esdm_cuse_shm_status->need_entropy))
+			*outmask |= ESDM_POLL_WRITER;
+	}
 
 	/*
-	 * Simply wake the poller no matter what it waits for. This one-shot
-	 * trigger is NOT cleared here: clearing it as a side effect of reading
-	 * the mask would let whichever caller reads it first consume the event,
-	 * so pollers already parked in the checker's list would never be woken.
-	 * The checker clears it once, after it has evaluated every registered
-	 * poll handle against it (see esdm_cuse_poll_checker()).
+	 * Simply wake the poller no matter what it waits for. The suspend
+	 * generation is NOT marked as seen here: doing so as a side effect of
+	 * reading the mask would let whichever caller reads it first consume
+	 * the event, so pollers already parked in the checker's list would
+	 * never be woken. The checker marks it once, after it has evaluated
+	 * every registered poll handle against it (see
+	 * esdm_cuse_poll_checker()).
 	 */
-	if (atomic_load(&esdm_cuse_shm_status->suspend_trigger))
+	if (esdm_cuse_suspend_pending(suspend_gen))
 		*outmask |= ESDM_POLL_READER | ESDM_POLL_WRITER;
 
 	/* Simply wake the poller no matter what it waits for. */
@@ -1037,7 +1133,7 @@ static void esdm_cuse_set_pollmask(unsigned int request_events,
 void esdm_cuse_poll(fuse_req_t req, struct fuse_file_info *fi,
 		    struct fuse_pollhandle *ph)
 {
-	unsigned int sysmask, mask;
+	unsigned int sysmask, mask, suspend_gen;
 	uint32_t events;
 	int err_code;
 
@@ -1050,10 +1146,18 @@ void esdm_cuse_poll(fuse_req_t req, struct fuse_file_info *fi,
 	 * Check current status and return it if it complies with requested
 	 * status.
 	 */
-	esdm_cuse_get_pollmask(&sysmask);
+	esdm_cuse_get_pollmask(&sysmask, &suspend_gen);
 	mask = sysmask;
 	esdm_cuse_set_pollmask(fi->poll_events, &mask);
 	fuse_reply_poll(req, mask);
+
+	/*
+	 * The kernel sends no handle when nobody waited on the file. Such a
+	 * poll must not replace the registration of a waiter that registered
+	 * meanwhile: a NULL handle wakes nobody.
+	 */
+	if (!ph)
+		return;
 
 	/* cleanup first, as we may have an interrupted poll/select */
 	mutex_w_lock(&esdm_cuse_ph_lock);
@@ -1084,7 +1188,7 @@ void esdm_cuse_poll(fuse_req_t req, struct fuse_file_info *fi,
 				fuse_notify_poll(ph);
 				fuse_pollhandle_destroy(ph);
 			} else {
-				unsigned int recheck;
+				unsigned int recheck, recheck_gen;
 
 				node->fh = fi->fh;
 				node->ph = ph;
@@ -1097,10 +1201,15 @@ void esdm_cuse_poll(fuse_req_t req, struct fuse_file_info *fi,
 				 * state became ready between the mask snapshot
 				 * above and this registration, deliver it now
 				 * instead of waiting for the next state change.
+				 * So for a suspend notification newer than the
+				 * one the reply was made with: the poll checker
+				 * may have acted on it meanwhile, when this
+				 * handle was not in its list, and the mask does
+				 * not show it any more.
 				 */
-				esdm_cuse_get_pollmask(&recheck);
+				esdm_cuse_get_pollmask(&recheck, &recheck_gen);
 				esdm_cuse_set_pollmask(events, &recheck);
-				if (recheck) {
+				if (recheck || recheck_gen != suspend_gen) {
 					fuse_notify_poll(node->ph);
 					fuse_pollhandle_destroy(node->ph);
 					esdm_cuse_poll_list = node->next;
@@ -1126,20 +1235,20 @@ static int esdm_cuse_poll_checker(void __unused *unused)
 	thread_wake_all(&esdm_cuse_poll_checker_wait);
 
 	while (!atomic_load(&esdm_cuse_poll_thread_shutdown)) {
-		unsigned int sysmask, mask;
-		bool sysmask_set = false, suspend_seen = false;
+		unsigned int sysmask, mask, suspend_gen = 0;
+		bool sysmask_set = false;
 		struct esdm_cuse_poll **pp;
 
 		mutex_w_lock(&esdm_cuse_ph_lock);
 
 		/*
-		 * Capture the one-shot suspend trigger for this pass so it can
-		 * be cleared exactly once below, after every registered handle
+		 * Capture the suspend generation for this pass so that exactly
+		 * it is marked as seen below, after every registered handle
 		 * has been evaluated against it.
 		 */
 		if (esdm_cuse_shm_status)
-			suspend_seen = atomic_load(
-				&esdm_cuse_shm_status->suspend_trigger);
+			suspend_gen = atomic_load(
+				&esdm_cuse_shm_status->suspend_gen);
 
 		pp = &esdm_cuse_poll_list;
 		while (*pp) {
@@ -1147,7 +1256,7 @@ static int esdm_cuse_poll_checker(void __unused *unused)
 
 			/* Get the mask once for this loop */
 			if (!sysmask_set) {
-				esdm_cuse_get_pollmask(&sysmask);
+				esdm_cuse_get_pollmask(&sysmask, NULL);
 				sysmask_set = true;
 			}
 
@@ -1166,13 +1275,15 @@ static int esdm_cuse_poll_checker(void __unused *unused)
 		}
 
 		/*
-		 * Clear the one-shot trigger only now - every poll handle in the
-		 * list has just been woken by it. A trigger that arrives after
-		 * this point re-posts the status semaphore, so it is not lost.
+		 * Mark the generation captured above as seen only now - every
+		 * poll handle in the list has just been woken by it. A
+		 * notification that arrived since is a newer generation and
+		 * posts the status semaphore, so it is not lost; the segment
+		 * is not written, as the other CUSE daemon reads the same
+		 * counter.
 		 */
-		if (suspend_seen && esdm_cuse_shm_status)
-			atomic_store(&esdm_cuse_shm_status->suspend_trigger,
-					false);
+		if (esdm_cuse_shm_status)
+			atomic_store(&esdm_cuse_suspend_seen, suspend_gen);
 
 		mutex_w_unlock(&esdm_cuse_ph_lock);
 		esdm_cuse_shm_status_down();
@@ -1262,7 +1373,7 @@ static const char *usage =
 	"    --min=MIN|-m MIN        device minor number\n"
 	"    --name=NAME|-n NAME     device name (mandatory)\n"
 	"    --verbosity=NUM|-v NUM  verbosity level\n"
-	"    --username=USER|-u USER unprivileged user name (default: \"nobody\")\n"
+	"    --username USER|-u USER unprivileged user name (default: \"nobody\")\n"
 	"    --pid_namespace         fork the daemon into an isolating PID namespace\n"
 	"    -d   -o debug           enable debug output (implies -f)\n"
 	"    -f                      foreground operation\n"
@@ -1317,6 +1428,55 @@ static int esdm_cuse_process_arg(void *data, const char *arg, int key,
 	default:
 		return 1;
 	}
+}
+
+/*
+ * How many worker threads libfuse may start to serve the device. A read
+ * waiting for the ESDM holds its worker, and every other request, an interrupt
+ * or a privileged ioctl included, waits for a free one: the default of libfuse
+ * 3.12, 10, let as many blocking readers stall the device. Workers are started
+ * on demand, so the limit only bounds what a flood of such readers costs; idle
+ * ones beyond ESDM_CUSE_IDLE_THREADS end again.
+ */
+#define ESDM_CUSE_MAX_THREADS 1024
+#define ESDM_CUSE_IDLE_THREADS 10
+
+static int esdm_cuse_session_loop(struct fuse_session *se)
+{
+#ifdef ESDM_FUSE_LOOP_CONFIG
+	struct fuse_loop_config *cfg = fuse_loop_cfg_create();
+	int ret;
+
+	if (!cfg)
+		return -ENOMEM;
+
+	fuse_loop_cfg_set_max_threads(cfg, ESDM_CUSE_MAX_THREADS);
+	fuse_loop_cfg_set_idle_threads(cfg, ESDM_CUSE_IDLE_THREADS);
+	ret = fuse_session_loop_mt(se, cfg);
+	fuse_loop_cfg_destroy(cfg);
+
+	return ret;
+#else
+	/* Before 3.12, libfuse starts a worker whenever none is idle */
+	return fuse_session_loop_mt(se, 0);
+#endif
+}
+
+/*
+ * The daemon changes its effective user ID at its start and around every
+ * privileged ioctl, and each change clears the parent-death signal in all
+ * threads: it cannot stay armed. This thread waits for the end of the PID
+ * namespace supervisor instead and then sends SIGTERM to the process, which
+ * the main thread takes as one the supervisor forwarded.
+ */
+static void *esdm_cuse_supervisor_watch(void *unused)
+{
+	(void)unused;
+
+	pthread_setname_np(pthread_self(), "ESDM cuse_supv");
+	linux_pidns_watch_supervisor();
+
+	return NULL;
 }
 
 int main_common(const char *_devname, const char *target, const char *semname,
@@ -1406,9 +1566,20 @@ int main_common(const char *_devname, const char *target, const char *semname,
 	CKINT_LOG(esdm_rpcc_init_priv_service(esdm_cuse_interrupt),
 		  "Initialization of dispatcher failed\n");
 
+	/*
+	 * Before the PID namespace below: its init only receives the signals
+	 * it has a handler for.
+	 */
+	esdm_cuse_install_sig_handler();
+
 	/* Enter PID namespace (opt-in via --pid_namespace) */
-	if (param.pid_namespace)
-		CKINT(linux_isolate_namespace_prefork(NULL));
+	if (param.pid_namespace) {
+		int fwd_signals[LINUX_TERM_SIGNALS_MAX];
+		unsigned int nr_fwd_signals = linux_term_signals(fwd_signals);
+
+		CKINT(linux_isolate_namespace_prefork(fwd_signals,
+						      nr_fwd_signals, NULL));
+	}
 
 	/*
 	 * Before any thread exists, as unshare() moves the calling thread
@@ -1422,6 +1593,15 @@ int main_common(const char *_devname, const char *target, const char *semname,
 	/* One thread group */
 	CKINT(thread_init(1));
 
+	/*
+	 * Until the first change of the user ID the parent-death signal of the
+	 * prefork is armed, so no end of the supervisor goes unnoticed.
+	 */
+	if (param.pid_namespace)
+		CKINT_LOG(thread_start_detached(esdm_cuse_supervisor_watch,
+						NULL),
+			  "Starting supervisor watch thread failed: %d\n", ret);
+
 	esdm_sem_name = semname;
 
 	memset(&ci, 0, sizeof(ci));
@@ -1430,8 +1610,6 @@ int main_common(const char *_devname, const char *target, const char *semname,
 	ci.dev_info_argc = 1;
 	ci.dev_info_argv = dev_info_argv;
 	ci.flags = CUSE_UNRESTRICTED_IOCTL;
-
-	esdm_cuse_install_sig_handler();
 
 	/*
 	 * Open-code cuse_lowlevel_main() so the session handle is reachable by
@@ -1449,9 +1627,11 @@ int main_common(const char *_devname, const char *target, const char *semname,
 			ret = 1;
 		} else {
 			esdm_cuse_session = se;
+			if (esdm_cuse_exit_requested)
+				fuse_session_exit(se);
 
 			if (multithreaded)
-				ret = fuse_session_loop_mt(se, 0);
+				ret = esdm_cuse_session_loop(se);
 			else
 				ret = fuse_session_loop(se);
 

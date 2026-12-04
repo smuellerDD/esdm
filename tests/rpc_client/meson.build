@@ -80,6 +80,16 @@ if get_option('esdm-server').enabled()
 			link_with: [ esdm_common_static_lib, esdm_rpc_client_lib ]
 		)
 
+	# The privileged interface towards a peer that is not root: the file
+	# mode of its socket and the peer check of every call.
+	rpc_priv_peer_test = executable(
+			'rpc_priv_peer_test',
+			[ esdm_tester_common, 'rpc_priv_peer_test.c' ],
+			include_directories: include_dirs_client,
+			dependencies: [ dependencies_client ],
+			link_with: [ esdm_common_static_lib, esdm_rpc_client_lib ]
+		)
+
 	# Unprivileged in namespaces of their own: the client against a server
 	# that never answers and one served from a test thread. Testmode only:
 	# its socket lives in /tmp, which the test replaces, while the
@@ -161,6 +171,10 @@ if get_option('esdm-server').enabled()
 		suite: 'rpc_client')
 
 	test('RPC call seed_lvl_test', rpc_seed_lvl_test,
+		env: [ tester_esdm_env ],
+		suite: 'rpc_client')
+
+	test('RPC privileged calls of a non-root peer', rpc_priv_peer_test,
 		env: [ tester_esdm_env ],
 		suite: 'rpc_client')
 

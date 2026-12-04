@@ -66,6 +66,7 @@ static const char *test_fields(const char *name, unsigned int clients,
 
 static char test_dir[] = "/tmp/esdm-es-ext-lib-test-XXXXXX";
 static char test_socket[sizeof(test_dir) + 32];
+static char test_moved[sizeof(test_dir) + 32];
 static struct esdm_es_ext_server *server;
 static pthread_t thread;
 static struct esdm_es_ext_test_control *ctl = &esdm_es_ext_test_control;
@@ -167,6 +168,21 @@ static void test_server_alloc(void)
 	CHECK(!lstat(test_socket, &sb) && S_ISSOCK(sb.st_mode) &&
 		      (sb.st_mode & 0777) == 0640,
 	      "no socket of mode 0640");
+
+	/* The group of the file: that of the caller, or one it is given to */
+	CHECK(sb.st_gid == getegid(), "the socket is not of our group");
+	CHECK_EQ(esdm_es_ext_server_set_group(NULL, getegid()), -EINVAL);
+	CHECK_EQ(esdm_es_ext_server_set_group(server, (gid_t)-1), -EINVAL);
+	CHECK_EQ(esdm_es_ext_server_set_group(server, getegid()), 0);
+	CHECK(!lstat(test_socket, &sb) && sb.st_gid == getegid() &&
+		      (sb.st_mode & 0777) == 0640,
+	      "the group or the mode of the socket changed");
+	/* Another file under the name is not the socket created: left alone */
+	CHECK_EQ(rename(test_socket, test_moved), 0);
+	fd = open(test_socket, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+	close(fd);
+	CHECK_EQ(esdm_es_ext_server_set_group(server, getegid()), -ENOENT);
+	CHECK_EQ(rename(test_moved, test_socket), 0);
 	esdm_es_ext_server_free(server);
 	CHECK_EQ(ctl->fini_calls, 1);
 	CHECK(lstat(test_socket, &sb) < 0, "the socket was not removed");
@@ -588,6 +604,7 @@ int main(void)
 	}
 	snprintf(test_socket, sizeof(test_socket), "%s/provider.socket",
 		 test_dir);
+	snprintf(test_moved, sizeof(test_moved), "%s/moved.socket", test_dir);
 
 	/* The mode is set by the library, not left to the umask */
 	umask(0077);

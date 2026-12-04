@@ -1,0 +1,33 @@
+// Slide deck: the auxiliary pool (esdm/esdm_es_aux.c), shortened from
+// figure aux-pool-processing of the design document.
+digraph deckaux {
+  graph [rankdir=TB, nodesep=0.45, ranksep=0.38, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF"];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=15, color="#334155", fillcolor="#DBEAFE",
+        fontcolor="#0F172A", margin="0.16,0.08"];
+  edge [color="#475569", arrowsize=0.7, fontname="Source Sans 3,",
+        fontsize=13, fontcolor="#475569"];
+
+  wcred [label="Data with entropy\n(root)", fillcolor="#F1F5F9"];
+  wnone [label="Data without\nentropy", fillcolor="#F1F5F9"];
+  hash [label="Input hash"];
+  blocks [label="Blocks of 512 bits\nwith full entropy"];
+  xdrbg [label="XDRBG-256"];
+  out [label="Seed buffer", shape=box3d, fillcolor="#FFFFFF",
+       margin="0.2,0.12"];
+  gone [label="Wiped", fillcolor="#FFFFFF", style="rounded,filled,dashed",
+        color="#B91C1C", fontcolor="#B91C1C"];
+
+  {rank=same; wcred; wnone;}
+  {rank=same; blocks; gone;}
+
+  wcred -> hash;
+  hash -> blocks [label="  digest  "];
+  blocks -> xdrbg [label="  seed bits  "];
+  xdrbg -> out [label="  chunks of at most 256 bits  "];
+  wnone -> xdrbg;
+  wnone -> hash [label="  no credit  "];
+  blocks -> gone [label="  maximum age  ", style=dashed, color="#B91C1C",
+                  fontcolor="#B91C1C"];
+}

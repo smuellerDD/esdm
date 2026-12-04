@@ -58,20 +58,21 @@
 #include "config.h"
 #include "esdm.h"
 #include "esdm_config.h"
+#include "esdm_drng_mgr.h"
 #include "esdm_egd_protocol.h"
 #include "esdm_egd_server.h"
+#include "esdm_es_mgr.h"
 #include "esdm_logger.h"
 #include "threading_support.h"
 #include "esdm_ppoll.h"
 
 /*
- * Two helpers the EGD server shares with the RPC server, which is not linked
+ * A helper the EGD server shares with the RPC server, which is not linked
  * here - it would pull the entire RPC machinery into a test speaking a
  * different protocol. Declared rather than included from esdm_rpc_server.h for
- * the same reason, so only review keeps the signatures in step.
+ * the same reason, so only review keeps the signature in step.
  */
 void esdm_server_remove_stale_socket(const char *path, int socktype);
-int set_fd_nonblocking(int fd);
 
 /*
  * The socket of this test is created in a temporary directory of its own, where
@@ -83,22 +84,17 @@ void esdm_server_remove_stale_socket(const char *path, int socktype)
 	(void)socktype;
 }
 
+#ifndef ESDM_SERVER_RPC
 /*
- * Only reached on the systemd socket activation path, which this test does not
- * take. Implemented rather than stubbed anyway: a stub that silently succeeds
- * would leave a blocking descriptor behind should that ever change.
+ * In a build without the RPC interface a failed EGD worker ends the server,
+ * through the engine that is not linked here either. No test has it fail.
  */
-int set_fd_nonblocking(int fd)
+void esdm_rpc_server_signal_exit(void);
+
+void esdm_rpc_server_signal_exit(void)
 {
-	int flags = fcntl(fd, F_GETFL);
-
-	if (flags < 0)
-		return -errno;
-	if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
-		return -errno;
-
-	return 0;
 }
+#endif
 
 /*
  * Backstop for a request that never comes back. Below the timeout the harness
@@ -401,6 +397,15 @@ static int test_esdm_seed(void)
 	uint8_t seed[64];
 	unsigned int i, round;
 
+#ifdef ESDM_AIS2031_NTG1_SEEDING_STRATEGY
+	/*
+	 * The NTG.1 seeding strategy wants two entropy sources with 240 bits
+	 * each: the auxiliary pool alone is one. The Jitter RNG, taken out of
+	 * the picture by test_esdm_disable_es(), is the second.
+	 */
+	esdm_config_es_jent_entropy_rate_set(256);
+#endif
+
 	for (round = 0; round < TEST_SEED_ROUNDS; round++) {
 		if (esdm_state_operational())
 			return 0;
@@ -429,6 +434,33 @@ static void test_esdm_refill(void)
 		memset(seed, (int)i + 0x5a, sizeof(seed));
 		esdm_pool_insert_aux(seed, sizeof(seed), 8 * sizeof(seed));
 	}
+}
+
+/*
+ * Have every DRNG fully seeded, so that none is left to take what is credited
+ * to the auxiliary pool afterwards.
+ *
+ * While a DRNG still wants its seed - the DRNG of a node no request used yet -
+ * entropy added to the auxiliary pool is handed to it as soon as the entropy
+ * sources together hold a seed, see esdm_es_add_entropy(). A build with the
+ * NTG.1 seeding strategy keeps the Jitter RNG credited, see test_esdm_seed(),
+ * which holds a seed by itself: every credit, however small, then goes into
+ * the seed of the next DRNG and is not found in the pool. One DRNG is seeded
+ * per pass, from a pool filled before it.
+ */
+static int test_esdm_seed_all(void)
+{
+	uint32_t pass, passes = esdm_config_online_nodes() + 3;
+
+	for (pass = 0; pass < passes; pass++) {
+		if (esdm_pool_all_nodes_seeded_get())
+			return 0;
+
+		test_esdm_refill();
+		esdm_force_fully_seeded_all_drbgs();
+	}
+
+	return esdm_pool_all_nodes_seeded_get() ? 0 : -1;
 }
 
 /*
@@ -1703,6 +1735,10 @@ static void test_esdm_priv(void)
 
 	CHECK(test_cmd_state(fd, orig, &count, TEST_RESPONSE_MS) == 0,
 	      "the state was not answered");
+
+	/* The credits below are to stay in the pool, where they are counted */
+	CHECK(test_esdm_seed_all() == 0,
+	      "not every DRNG is fully seeded ahead of the credits");
 
 	CHECK(test_cmd_priv(fd, ESDM_EGD_CMD_ESDM_CLEAR_POOL, 0, &status,
 			    TEST_RESPONSE_MS) == 0 &&

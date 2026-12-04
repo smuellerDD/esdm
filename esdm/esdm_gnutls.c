@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "esdm_crypto.h"
+#include "esdm_definitions.h"
 #include "esdm_gnutls.h"
 #include "esdm_logger.h"
 #include "memset_secure.h"
@@ -39,9 +40,20 @@ static uint32_t esdm_gnutls_hash_digestsize(void *hash)
 	return gnutls_hash_get_len(ESDM_GNUTLS_HASH);
 }
 
+/*
+ * Start a new message. A handle of GnuTLS is reset by its output function
+ * only, so what was absorbed and not finalized is discarded this way.
+ */
 static int esdm_gnutls_hash_init(void *hash)
 {
-	(void)hash;
+	gnutls_hash_hd_t hd = (gnutls_hash_hd_t)hash;
+	uint8_t digest[ESDM_MAX_DIGESTSIZE];
+
+	if (!hd)
+		return -EINVAL;
+
+	gnutls_hash_output(hd, digest);
+	memset_secure(digest, 0, sizeof(digest));
 	return 0;
 }
 
@@ -104,7 +116,9 @@ static const char *esdm_gnutls_hash_name(void)
 
 static void esdm_gnutls_hash_desc_zero(void *hash)
 {
-	(void)hash;
+	/* Discards what the handle absorbed, see esdm_gnutls_hash_init() */
+	if (hash)
+		esdm_gnutls_hash_init(hash);
 }
 
 static int esdm_gnutls_hash_selftest(void)

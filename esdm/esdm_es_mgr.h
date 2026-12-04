@@ -35,6 +35,7 @@ bool esdm_es_name_taken(const char *name, const struct esdm_es_cb *self);
  */
 extern _Atomic uint32_t esdm_write_wakeup_bits;
 void esdm_set_entropy_thresh(uint32_t new);
+void esdm_es_reset(void);
 void esdm_reset_state(void);
 
 void esdm_pool_all_nodes_seeded(bool set);
@@ -42,6 +43,7 @@ bool esdm_pool_all_nodes_seeded_get(void);
 
 bool esdm_fully_seeded(bool do_full_init, uint32_t collected_entropy,
 		       struct entropy_buf *eb);
+bool esdm_fully_seeded_progress(bool do_full_init, struct entropy_buf *eb);
 uint32_t esdm_entropy_rate_eb(struct entropy_buf *eb);
 void esdm_unset_fully_seeded(struct esdm_drng *drng);
 void esdm_init_ops(uint32_t seed_bits);

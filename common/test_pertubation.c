@@ -48,6 +48,7 @@ void esdm_test_seed_entropy(uint32_t ent)
 
 static atomic_uint jent_fail_sync_reads = 0;
 static atomic_uint cpu_fail_reads = 0;
+static atomic_uint drng_fail_seeds = 0;
 
 /* Count @left down: true while it was above 0 */
 static bool esdm_test_countdown(atomic_uint *left)
@@ -80,6 +81,16 @@ void esdm_test_cpu_fail_reads(unsigned int reads)
 bool esdm_test_cpu_read_fails(void)
 {
 	return esdm_test_countdown(&cpu_fail_reads);
+}
+
+void esdm_test_drng_fail_seeds(unsigned int ops)
+{
+	atomic_store(&drng_fail_seeds, ops);
+}
+
+bool esdm_test_drng_seed_fails(void)
+{
+	return esdm_test_countdown(&drng_fail_seeds);
 }
 
 /******************************************************************************/
