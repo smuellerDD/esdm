@@ -252,7 +252,8 @@ Force a reseed of the DRNGs from the entropy sources.
 Entropy level below which writers polling the random device are woken.
 .TP
 .BI "void esdm_set_write_wakeup_bits(uint32_t " val ");"
-Set that level.
+Set that level. A value above the size of the auxiliary pool is set to that
+size, and 0 is ignored.
 .TP
 .BI "uint32_t esdm_get_reseed_max_time(void);"
 Maximum time in seconds between two reseed operations.

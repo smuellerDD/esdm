@@ -31,7 +31,9 @@ Size of the entropy pool, in bits.
 .TP
 .I write_wakeup_threshold
 Entropy level below which writers polling the random device are woken.
-Writable.
+Writable. A value above
+.I poolsize
+is set to it.
 .TP
 .I urandom_min_reseed_secs
 Maximum number of seconds between two reseeds of a DRNG, despite the name

@@ -1035,7 +1035,7 @@ static void cmd_proc(int argc, char *argv[])
 	static const char *const bad[] = { "abc", "-1", "4294967295", "1 2" };
 	static const char *const sections[] = { "Library version",
 						"Entropy sources:", "DRNGs:" };
-	char *val;
+	char *val, *poolsize, above[32];
 	size_t i;
 	int err;
 
@@ -1054,14 +1054,34 @@ static void cmd_proc(int argc, char *argv[])
 
 	atexit(proc_restore);
 
+	/*
+	 * The ESDM caps the threshold at the size of the auxiliary pool, which
+	 * poolsize reports and the number of its blocks decides: a value within
+	 * one block is kept in every build, a value above the pool reads back
+	 * as the size of the pool.
+	 */
 	proc_saved_wakeup = proc_read("write_wakeup_threshold");
-	err = proc_write("write_wakeup_threshold", "1234\n");
+	err = proc_write("write_wakeup_threshold", "384\n");
 	if (err)
-		fail("write_wakeup_threshold: writing 1234: %s", strerror(err));
+		fail("write_wakeup_threshold: writing 384: %s", strerror(err));
 	val = proc_read("write_wakeup_threshold");
-	if (strcmp(val, "1234\n"))
+	if (strcmp(val, "384\n"))
 		fail("write_wakeup_threshold not set: %s", quote(val));
 	free(val);
+
+	poolsize = proc_read("poolsize");
+	snprintf(above, sizeof(above), "%lu\n",
+		 strtoul(poolsize, NULL, 10) + 1234);
+	err = proc_write("write_wakeup_threshold", above);
+	if (err)
+		fail("write_wakeup_threshold: writing %s: %s", quote(above),
+		     strerror(err));
+	val = proc_read("write_wakeup_threshold");
+	if (strcmp(val, poolsize))
+		fail("write_wakeup_threshold above the pool: %s, poolsize %s",
+		     quote(val), quote(poolsize));
+	free(val);
+	free(poolsize);
 
 	proc_saved_reseed = proc_read("urandom_min_reseed_secs");
 	err = proc_write("urandom_min_reseed_secs", "77");
