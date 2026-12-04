@@ -163,37 +163,65 @@ static atomic_int server_exit = 0;
 /* Connections one worker serves at most */
 #define ESDM_RPCS_MAX_CONN_PER_WORKER 1024
 
-/* Remove a potentially left-over old Unix Domain socket. */
+/*
+ * Remove a potentially left-over old Unix Domain socket.
+ *
+ * The socket is checked and removed relative to a descriptor of its
+ * directory: the name is looked up in the same directory each time, whatever
+ * happens to the path that leads to it meanwhile. It is removed only if it is
+ * a socket, nobody listens on it, and it still is the same file after the
+ * connection attempt.
+ */
 void esdm_server_remove_stale_socket(const char *path, int socktype)
 {
 	struct sockaddr_un addr;
-	struct stat statbuf;
-	int errsv, fd;
+	struct stat before, after;
+	char dir[sizeof(addr.sun_path)];
+	const char *name;
+	size_t dirlen;
+	int errsv, fd, dirfd;
 
-	/*
-	 * Use lstat to detect symlinks - do not follow them.
-	 * This prevents a symlink attack where an attacker replaces the
-	 * socket file between stat and unlink.
-	 */
-	if (lstat(path, &statbuf) < 0)
+	if (strlen(path) >= sizeof(addr.sun_path))
 		return;
-	if (!S_ISSOCK(statbuf.st_mode))
+
+	name = strrchr(path, '/');
+	if (name) {
+		dirlen = (size_t)(name - path);
+		name++;
+		/* A socket in the root directory: "/name" */
+		if (!dirlen)
+			dirlen = 1;
+		memcpy(dir, path, dirlen);
+		dir[dirlen] = '\0';
+	} else {
+		name = path;
+		dir[0] = '.';
+		dir[1] = '\0';
+	}
+	if (!*name)
 		return;
+
+	dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0)
+		return;
+
+	/* No symbolic link is followed: only a socket itself is removed */
+	if (fstatat(dirfd, name, &before, AT_SYMLINK_NOFOLLOW) < 0 ||
+	    !S_ISSOCK(before.st_mode))
+		goto out;
 
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	if (strlen(path) >= sizeof(addr.sun_path))
-		return;
 	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
 
 	fd = socket(PF_UNIX, socktype, 0);
 	if (fd < 0)
-		return;
+		goto out;
 	set_fd_nonblocking(fd);
 	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
 		/* Somebody is listening - the socket is live, keep it. */
 		close(fd);
-		return;
+		goto out;
 	}
 	errsv = errno;
 	close(fd);
@@ -206,24 +234,18 @@ void esdm_server_remove_stale_socket(const char *path, int socktype)
 	 * and removing it would break every future activation.
 	 */
 	if (errsv != ECONNREFUSED)
-		return;
+		goto out;
 
-	/*
-	 * Re-verify with lstat before unlink to narrow the TOCTOU window.
-	 * Verify inode hasn't changed since our first check.
-	 */
-	{
-		struct stat statbuf2;
+	/* Still the file that refused the connection? */
+	if (fstatat(dirfd, name, &after, AT_SYMLINK_NOFOLLOW) < 0 ||
+	    !S_ISSOCK(after.st_mode) || before.st_ino != after.st_ino ||
+	    before.st_dev != after.st_dev)
+		goto out;
 
-		if (lstat(path, &statbuf2) < 0)
-			return;
-		if (!S_ISSOCK(statbuf2.st_mode))
-			return;
-		if (statbuf.st_ino != statbuf2.st_ino ||
-		    statbuf.st_dev != statbuf2.st_dev)
-			return;
-	}
-	unlink(path);
+	unlinkat(dirfd, name, 0);
+
+out:
+	close(dirfd);
 }
 
 #ifdef ESDM_SERVER_RPC
