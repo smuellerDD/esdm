@@ -90,6 +90,12 @@ jobs:
             backend:
               name: builtin-rpc-only
               opts: -Dcrypto_backend=builtin -Desdm-server-egd=disabled
+          # The auxiliary pool with several blocks (meson option
+          # num-aux-blocks); every other build has the default of one.
+          - runner: ubuntu-26.04
+            backend:
+              name: builtin-aux-blocks
+              opts: -Dcrypto_backend=builtin -Dnum-aux-blocks=4
           - runner: ubuntu-26.04
             backend:
               name: builtin-egd-only

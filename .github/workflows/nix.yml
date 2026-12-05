@@ -7,6 +7,12 @@ name: Nix
 # cdev_* the stock one with esdm_cdev, ebpf_* the stock one with the eBPF
 # entropy sources. On aarch64-linux only the modules are built: its runners
 # have no KVM, and the VM tests would run emulated.
+#
+# The user space side, on x86_64-linux: one job per check config_* - a
+# compliant configuration of the design document (flake.nix:
+# complianceConfigurations) built with warnings as errors, its meson test suite
+# run, and config_rejected, the option combination meson refuses - and one for
+# fuzz_replay, the fuzz harnesses built as fuzzers with their seeds replayed.
 
 on:
   push:
@@ -34,6 +40,7 @@ jobs:
     outputs:
       kernels: ${{ steps.list.outputs.kernels }}
       kernels-aarch64: ${{ steps.list.outputs.kernels-aarch64 }}
+      userspace: ${{ steps.list.outputs.userspace }}
     steps:
       - uses: actions/checkout@v7
 
@@ -42,7 +49,7 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
 
-      - name: List the kernels
+      - name: List the kernels and the user space checks
         id: list
         run: |
           attrs() {
@@ -85,12 +92,59 @@ jobs:
             exit 1
           fi
 
+          # The checks of the user space job: the compliant configurations
+          # and the fuzz harnesses. A configuration added to the flake is
+          # run without a change here.
+          userspace=$(jq -c '[ .[] | select(test("^(config|fuzz)_")) ]' \
+                         <<<"$checks")
+          missing=$(jq -rn --argjson u "$userspace" '
+            ["config_sp80090c", "config_fips140", "config_ntg1",
+             "config_ntg1-jent", "config_drg3", "config_drg3-ntg1",
+             "config_drg3-ntg1-jent", "config_drg4",
+             "config_rejected", "fuzz_replay"]
+            - $u | join(" ")')
+          if [ -n "$missing" ]; then
+            echo "::error::missing checks: $missing"
+            exit 1
+          fi
+
           echo "x86_64-linux kernels: $(jq -r 'join(" ")' <<<"$kernels")"
           echo "aarch64-linux kernels: $(jq -r 'join(" ")' <<<"$kernels_aarch64")"
+          echo "x86_64-linux user space checks: $(jq -r 'join(" ")' <<<"$userspace")"
           {
             echo "kernels=$kernels"
             echo "kernels-aarch64=$kernels_aarch64"
+            echo "userspace=$userspace"
           } >> "$GITHUB_OUTPUT"
+
+  # A compliant configuration is a check of its own in the flake, so that it
+  # is also run locally: nix build .#checks.x86_64-linux.config_drg4. The
+  # tests run unprivileged in the sandbox of the build: those needing root
+  # are skipped there.
+  userspace:
+    name: x86_64-linux / ${{ matrix.check }}
+    runs-on: ubuntu-26.04
+    needs: list
+    # Builds Botan and the Jitter RNG of the flake before the ESDM.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.list.outputs.userspace) }}
+    env:
+      CHECK: ${{ matrix.check }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build and test
+        run: |
+          nix build --no-link --print-build-logs \
+            ".#checks.x86_64-linux.${CHECK}"
 
   kernel:
     name: x86_64-linux / ${{ matrix.kernel }}
