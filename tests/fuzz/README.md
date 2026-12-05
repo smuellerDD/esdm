@@ -344,3 +344,9 @@ promised:
 The replay binaries run as ordinary tests (`Fuzz seeds - ...`), so the
 harnesses keep compiling and their seeds keep passing between fuzzing runs. A
 crash worth keeping should become a seed in the harness that found it.
+
+The flake builds the harnesses as fuzzers with the sanitizers and replays the
+seeds, which the workflow Nix runs as the check `fuzz_replay`:
+
+    nix build .#checks.x86_64-linux.fuzz_replay
+    nix build .#esdm-fuzz && ls result/libexec/esdm-fuzz
