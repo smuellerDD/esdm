@@ -257,7 +257,8 @@ virtual machine with the patched kernel, `fips=1`, #ac("CUSE") and a software
 The workflow `test_ci.yml` covers one family of builds: test mode with
 `fips140`, which includes the build adjustments of `sp80090c`, without the
 `ais2031_*` modes, compiled with gcc, on every crypto backend; one build
-disables `fips140`, and two build the server with one of its interfaces only
+disables `fips140`, one builds the auxiliary pool with four blocks
+(`num-aux-blocks`), and two build the server with one of its interfaces only
 (`esdm-server-rpc`, `esdm-server-egd`). The checks `config_*` of the workflow
 `nix.yml` add the compliance configurations of table @tab:config-checks,
 within these limits:
