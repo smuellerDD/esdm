@@ -1,4 +1,0 @@
-- tests/kernel-seeder: the end-to-end part (start esdm-server, run the feeder,
-  check that entropy reaches the kernel) needs root and is therefore skipped in
-  an unprivileged CI run. Wire it into one of the NixOS VM checks so it is
-  actually executed somewhere.

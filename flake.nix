@@ -482,6 +482,15 @@
             fips = name == fipsKernel;
             esdm-irq = esdmCreditingKernelEs "irq";
             esdm-sched = esdmCreditingKernelEs "sched";
+
+            # tests/kernel-seeder: its end-to-end part needs root and is
+            # skipped in the sandbox of a build, so it runs here. The test
+            # needs nothing but the C library.
+            kernelSeederTester = pkgs.runCommandCC "esdm-kernel-seeder-tester" { } ''
+              mkdir -p $out/bin
+              $CC -Wall -Wextra -Werror -O2 -o $out/bin/kernel_seeder_tester \
+                ${./tests/kernel-seeder/kernel_seeder_test.c}
+            '';
           in
           pkgs.testers.nixosTest {
             name = "basic test with esdm-tool";
@@ -618,6 +627,21 @@
                   f"python3 /etc/esdm-startup-loop.py --iterations 25 "
                   f"--binary {server} --tool {tool} --stop-on-failure"
               )
+
+              # The kernel entropy feeder end to end: the test starts a
+              # server and esdm-kernel-seeder, which has to report entropy
+              # handed to the kernel and to end on SIGTERM. First through
+              # the CUSE daemon of /dev/random, as the units run it, then
+              # with the daemons stopped through the kernel's device. An
+              # exit code of 77 is the test skipping this part.
+              seeder = machine.succeed("command -v esdm-kernel-seeder").strip()
+              feed = (
+                  f"ESDM_SERVER={server} ESDM_KERNEL_SEEDER={seeder} "
+                  "${kernelSeederTester}/bin/kernel_seeder_tester"
+              )
+              print(machine.succeed(feed))
+              machine.succeed("systemctl stop esdm-linux-compat.target")
+              print(machine.succeed(feed))
             '';
           };
 
@@ -1568,12 +1592,14 @@
 
         packages =
           let
-            # The FIPS integrity self test (esdm/fips.c) attests every ESDM
-            # executable, libesdm and the libraries of the module that are
-            # loaded - the jitter RNG and the crypto backend - against a
-            # reference HMAC in .<name>.hmac next to each file, which whoever
-            # builds and installs the module provides. The key and format are
-            # those of common/fips_integrity.c (fipscheck).
+            # The FIPS integrity self test (esdm/fips.c) attests the
+            # executable of every process that loads libesdm and libesdm
+            # itself against a reference HMAC in .<name>.hmac next to each
+            # file, which whoever builds and installs the module provides.
+            # It leaves the libraries the module is built against - the
+            # jitter RNG and the crypto backend - to their own integrity
+            # tests. The key and format are those of
+            # common/fips_integrity.c (fipscheck).
             #
             # A file is checked under the name it was loaded by, so a library
             # symlink needs a reference value of its own.
