@@ -211,19 +211,11 @@ void esdm_ebpf_health_cutoffs(uint32_t osr, struct esdm_ebpf_config *cfg)
 void esdm_ebpf_fill_config(struct esdm_ebpf_es *es,
 			   struct esdm_ebpf_config *cfg)
 {
-	#ifdef ESDM_AIS2031_NTG1_SEEDING_STRATEGY
-	bool ntg1_seeding = true;
-	#else
-	bool ntg1_seeding = false;
-	#endif
 	uint32_t rate = es->entropy_rate(), osr = esdm_ebpf_osr(es);
 
-	/*
-	 * Health tests are requested in every mode an assessment is claimed
-	 * for: FIPS, SP800-90C (which FIPS implies) and NTG.1.
-	 */
+	/* Health tests in every mode claiming an assessment: FIPS, SP800-90C */
 	es->health_enabled = !!esdm_config_fips_enabled() ||
-			     !!esdm_config_sp80090c_compliant() || ntg1_seeding;
+			     !!esdm_config_sp80090c_compliant();
 
 	cfg->health_enabled = es->health_enabled;
 	esdm_ebpf_health_cutoffs(osr, cfg);

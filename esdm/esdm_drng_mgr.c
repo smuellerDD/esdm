@@ -534,13 +534,13 @@ int esdm_ntg1_compliant(void)
 DSO_PUBLIC
 int esdm_ntg1_2024_compliant(void)
 {
-	return
-#ifdef ESDM_AIS2031_NTG1_SEEDING_STRATEGY
-		true
-#else
-		false
-#endif
-		;
+	/*
+	 * A DRG.3 must be seeded by an NTG.1, not by two entropy sources of an
+	 * NTG.1 seeding strategy: that strategy only held for the _pr
+	 * interfaces and is dropped. The Jitter RNG in its NTG.1 mode is the
+	 * only NTG.1 here.
+	 */
+	return esdm_jent_ntg1();
 }
 
 DSO_PUBLIC
@@ -2492,7 +2492,7 @@ void esdm_force_fully_seeded_all_drbgs(void)
 		 * Each pass fully seeds at most one DRNG. If a pass cannot bring
 		 * its DRNG to the fully-seeded level, the available entropy is
 		 * insufficient for the configured policy (e.g. NTG.1 requires
-		 * two entropy sources but only one delivers). Stop instead of
+		 * the Jitter RNG but another source delivers). Stop instead of
 		 * spinning forever: otherwise a single, continuously refilled
 		 * source keeps esdm_es_reseed_wanted() true on the synchronous,
 		 * pre-RPC startup path, hanging daemon startup. The terminate

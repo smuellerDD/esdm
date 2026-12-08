@@ -1444,38 +1444,20 @@
           # by a kernel booted with fips=1: not in the sandbox of a build.
           fips140 = [ "-Dfips140=true" ] ++ sp80090cEntropyRates;
 
-          # NTG.1 with two entropy sources that deliver 240 bits each. The
-          # sandbox of a build has the Jitter RNG, credited with 256 bits by
-          # default, and the CPU.
-          ntg1 = [
-            "-Dais2031_ntg1=true"
-            "-Des_cpu_entropy_rate=256"
-          ];
-
           # NTG.1, the Jitter RNG in its NTG.1 mode: the worked example NTG.1
           # of the chapter
-          ntg1-jent = [
-            "-Dais2031_ntg1=true"
-            "-Des_jent_ntg1=enabled"
-          ];
+          ntg1-jent = [ "-Des_jent_ntg1=enabled" ] ++ ntg1EntropyRates;
 
           # DRG.3
           drg3 = [ "-Dais2031_drg3=true" ];
-
-          # DRG.3 seeded by the two entropy sources of NTG.1
-          drg3-ntg1 = [
-            "-Dais2031_drg3=true"
-            "-Dais2031_ntg1=true"
-            "-Des_cpu_entropy_rate=256"
-          ];
 
           # DRG.3 seeded by the Jitter RNG in its NTG.1 mode: the worked
           # example DRG.3 of the chapter
           drg3-ntg1-jent = [
             "-Dais2031_drg3=true"
-            "-Dais2031_ntg1=true"
             "-Des_jent_ntg1=enabled"
-          ];
+          ]
+          ++ ntg1EntropyRates;
 
           # DRG.4: only a physical source credited, the CPU - the worked
           # example DRG.4 of the chapter. The rates of the hwrand and the
@@ -1506,6 +1488,18 @@
           "-Des_cpu_entropy_rate=0"
           "-Des_hwrand_entropy_rate=0"
           "-Des_tpm2_entropy_rate=0"
+          "-Des_jent_kernel_entropy_rate=0"
+          "-Des_ext_entropy_rate=0"
+        ];
+
+        # The entropy rates of the NTG.1 configurations: the claim rests on
+        # the Jitter RNG alone, and the ESDM counts every credited source
+        # after the initial seeding. The other sources credited by default
+        # are therefore set to 0.
+        ntg1EntropyRates = [
+          "-Des_irq_entropy_rate=0"
+          "-Des_kernel_entropy_rate=0"
+          "-Des_cpu_entropy_rate=0"
           "-Des_jent_kernel_entropy_rate=0"
           "-Des_ext_entropy_rate=0"
         ];
@@ -2245,8 +2239,8 @@
                 ];
                 mesonFlags =
                   # nixpkgs still knows the combined 'ais2031' option, which
-                  # this tree split into 'ais2031_ntg1' and 'ais2031_drg4';
-                  # drop the flag it passes and set the successors below. Nor
+                  # this tree replaced by 'es_jent_ntg1' and 'ais2031_drg4';
+                  # drop the flag it passes and set the successor below. Nor
                   # does this tree buffer the Jitter RNG any more, and the
                   # auxiliary pool is one pool of 'num-aux-blocks' blocks.
                   (builtins.filter (
@@ -2264,7 +2258,6 @@
                   ++ [
                     "-Des_jent_osr=4"
                     "-Dbotan_drng_type=chacha20"
-                    "-Dais2031_ntg1=false"
                     "-Dais2031_drg4=false"
                     # esdm-cdev-check, the checks of the esdm_cdev kernel
                     # module, which the VM of mkEsdmCdevCheck runs
@@ -2318,25 +2311,19 @@
           });
 
 
-          # ESDM under the German AIS 20/31 3.0 (2024) regime: the NTG.1 seeding
-          # strategy and the DRG.4 reseeding limits. Both are off in the package
-          # above, so the code behind them - the two-source seeding decision of
-          # esdm_es_mgr.c and the capped reseed thresholds of esdm_drng_mgr.c -
-          # is compiled out there and cannot be covered.
+          # ESDM under the German AIS 20/31 3.0 (2024) regime: the Jitter RNG in
+          # its NTG.1 mode and the DRG.4 reseeding limits. Both are off in the
+          # package above, so the code behind them - the NTG.1 seeding decision
+          # of esdm_es_mgr.c and the capped reseed thresholds of
+          # esdm_drng_mgr.c - is not covered there.
           #
           # FIPS needs nothing here: fips140 is already set on the base package,
           # and the VM boots with fips=1 (see baseModule), so
           # /proc/sys/crypto/fips_enabled makes fips_enabled() answer true for
           # everything this runs.
           #
-          # NTG.1 wants two entropy sources delivering 240 bits each. The base
-          # package zeroes the rates of the scheduler, CPU, interrupt and
-          # hwrand sources, which leaves the jitter RNG and - through the
-          # coverage build's -Des_jent_kernel=enabled - its kernel counterpart
-          # as the two that qualify at 256 bits. Should that ever stop being
-          # enough, es_jent_ntg1 makes a 3.7.0+ jitter RNG NTG.1 conformant on
-          # its own (the jitterentropy pinned above is 3.7.1) and one source
-          # then suffices.
+          # NTG.1 wants 240 bits from a 3.7.0+ jitter RNG in its NTG.1 mode
+          # (the jitterentropy pinned above is 3.7.1).
           # The ESDM with the leancrypto crypto backend in place of Botan
           esdm-leancrypto = self.packages.${system}.esdm.overrideAttrs (prev: {
             pname = "esdm-leancrypto";
@@ -2354,7 +2341,7 @@
             mesonFlags =
               (builtins.filter (x: !lib.hasInfix "ais2031" x) prev.mesonFlags)
               ++ [
-                "-Dais2031_ntg1=true"
+                "-Des_jent_ntg1=enabled"
                 "-Dais2031_drg4=true"
               ];
           });
@@ -2771,9 +2758,8 @@
             kernel = kernels.latest;
           };
 
-          # The AIS 20/31 build on the patched kernel: NTG.1 counts entropy
-          # sources, so it wants the kernel ones present rather than disabling
-          # themselves for want of /dev/esdm_es.
+          # The AIS 20/31 build on the patched kernel, with the kernel entropy
+          # sources present.
           esdm-coverage-vm-ais2031 = coverageVmOf {
             name = "esdm AIS 20/31 coverage run as root in a VM";
             runner = self.packages.${system}.esdm-coverage-ais2031-root;

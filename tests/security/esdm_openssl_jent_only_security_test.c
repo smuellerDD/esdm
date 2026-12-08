@@ -335,26 +335,18 @@ static int esdm_openssl_jent_only_security_test(const char *provider_dir)
 		goto out;
 	}
 
-	if (esdm_sec_needs_second_source()) {
-		TEST_RUNUNTIL(
-			"credit the auxiliary pool with 256 bits plus the oversampling of the conditioning whenever it is empty and wait 100 ms until the ESDM is fully seeded, at most 900 times");
-	} else {
-		TEST_RUNUNTIL(
-			"wait 100 ms until the ESDM is fully seeded, at most 900 times");
-	}
+	TEST_RUNUNTIL(
+		"wait 100 ms until the ESDM is fully seeded, at most 900 times");
 	for (i = 0; i < ESDM_SEC_SEED_SLICES && !esdm_state_fully_seeded();
-	     i++) {
-		if (esdm_sec_needs_second_source())
-			esdm_sec_feed_aux();
+	     i++)
 		esdm_sec_sleep(0, 100 * 1000 * 1000);
-	}
 
 	TEST_REQUIRE("the ESDM is fully seeded with the Jitter RNG credited");
 	if (!TEST_CHECK(esdm_state_fully_seeded(), "%d",
 			esdm_state_fully_seeded()))
 		goto err;
 
-	/* That would be a second source once the Jitter RNG is gone */
+	/* That would be a source once the Jitter RNG is gone */
 	TEST_REQUIRE("no entropy is left in the auxiliary pool");
 	if (!TEST_CHECK(!esdm_avail_entropy_aux(), "%u",
 			esdm_avail_entropy_aux()))

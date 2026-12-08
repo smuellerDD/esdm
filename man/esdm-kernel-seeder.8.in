@@ -56,10 +56,8 @@ Log to syslog instead of standard error.
 .BR \-p ", " \-\-force\-pr
 Draw the data from the prediction\-resistance generator of the ESDM, and force
 a reseed of the kernel CRNG right after every insertion. This mode is always
-on when the ESDM was built for the AIS 20/31 NTG.1 seeding strategy (meson
+on when the ESDM was built with an NTG.1 Jitter RNG entropy source (meson
 option
-.BR ais2031_ntg1 )
-or with an NTG.1 Jitter RNG entropy source (meson option
 .BR es_jent_ntg1 ).
 .SH SIGNALS
 .TP

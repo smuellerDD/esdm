@@ -117,7 +117,7 @@ This subpackage holds the OpenSSL 3 RAND provider
 
 %build
 # No SELinux support
-%meson -Dais2031_ntg1=true -Dais2031_drg4=true -Dsp80090c=true -Dcrypto_backend=leancrypto -Dselinux=disabled -Dopenssl-rand-provider=enabled
+%meson -Des_jent_ntg1=enabled -Dais2031_drg4=true -Dsp80090c=true -Dcrypto_backend=leancrypto -Dselinux=disabled -Dopenssl-rand-provider=enabled
 %meson_build
 
 %check

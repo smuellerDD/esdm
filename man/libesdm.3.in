@@ -176,7 +176,8 @@ Whether the current configuration meets SP800\-90C.
 Whether it meets AIS 20/31 NTG.1.
 .TP
 .BI "int esdm_ntg1_2024_compliant(void);"
-Whether it meets NTG.1 as of the 2024 revision.
+Whether it meets NTG.1 as of the 2024 revision: built with the Jitter RNG in
+its NTG.1 mode.
 .SH ENTROPY POOL
 .TP
 .BI "int esdm_pool_insert_aux(const uint8_t *" inbuf ", size_t " inbuflen ", uint32_t " entropy_bits ");"

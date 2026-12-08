@@ -426,6 +426,10 @@ int esdm_ntg1_compliant(void);
  * @brief Indicator whether ESDM operates NTG.1 compliant according to
  * AIS 20/31 from 2024
  *
+ * This is the case with the Jitter RNG in its NTG.1 mode (build option
+ * es_jent_ntg1) and only then: the initial seeding of a DRNG then requires
+ * 240 bits of entropy from it.
+ *
  * @return 1 if NTG.1 compliant, 0 if not NTG.1 compliant
  */
 int esdm_ntg1_2024_compliant(void);

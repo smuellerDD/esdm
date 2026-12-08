@@ -56,7 +56,7 @@ jobs:
         build-mode: manual
 
     - name: Meson setup
-      run: meson setup build -Dtestmode=enabled -Dselinux=disabled -Dais2031_ntg1=false -Dais2031_drg4=false -Dfips140=true
+      run: meson setup build -Dtestmode=enabled -Dselinux=disabled -Dais2031_drg4=false -Dfips140=true
 
     - name: Meson compile
       run: meson compile -C build

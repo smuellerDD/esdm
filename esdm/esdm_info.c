@@ -309,7 +309,7 @@ static struct json_object *esdm_status_obj(void)
 	if (esdm_ntg1_compliant())
 		json_object_array_add(compliance,
 				      json_object_new_string("NTG.1(2011)"));
-	if (esdm_ntg1_2024_compliant() || esdm_jent_ntg1())
+	if (esdm_ntg1_2024_compliant())
 		json_object_array_add(compliance,
 				      json_object_new_string("NTG.1(2024)"));
 	json_object_object_add(root, "standards_compliance", compliance);

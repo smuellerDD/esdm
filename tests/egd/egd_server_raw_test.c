@@ -397,11 +397,10 @@ static int test_esdm_seed(void)
 	uint8_t seed[64];
 	unsigned int i, round;
 
-#ifdef ESDM_AIS2031_NTG1_SEEDING_STRATEGY
+#ifdef ESDM_JENT_NTG1
 	/*
-	 * The NTG.1 seeding strategy wants two entropy sources with 240 bits
-	 * each: the auxiliary pool alone is one. The Jitter RNG, taken out of
-	 * the picture by test_esdm_disable_es(), is the second.
+	 * NTG.1 wants 240 bits of the Jitter RNG, which test_esdm_disable_es()
+	 * took out of the picture: the auxiliary pool alone does not seed.
 	 */
 	esdm_config_es_jent_entropy_rate_set(256);
 #endif
@@ -443,7 +442,7 @@ static void test_esdm_refill(void)
  * While a DRNG still wants its seed - the DRNG of a node no request used yet -
  * entropy added to the auxiliary pool is handed to it as soon as the entropy
  * sources together hold a seed, see esdm_es_add_entropy(). A build with the
- * NTG.1 seeding strategy keeps the Jitter RNG credited, see test_esdm_seed(),
+ * NTG.1 mode keeps the Jitter RNG credited, see test_esdm_seed(),
  * which holds a seed by itself: every credit, however small, then goes into
  * the seed of the next DRNG and is not found in the pool. One DRNG is seeded
  * per pass, from a pool filled before it.

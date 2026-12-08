@@ -638,39 +638,6 @@ The following oversampling is applied:
   component.
 ''')
 
-# Option for: ESDM_AIS2031_NTG1_SEEDING_STRATEGY
-option('ais2031_ntg1', type: 'boolean', value: false,
-       description:'''German AIS 20/31 3.0 (2024) NTG.1 seeding strategy.
-
-When enabling this option, two entropy sources must
-deliver 240 bits of entropy each to consider a DRNG
-as fully seeded. Any two entropy sources can be used
-to fulfill this requirement. The 240 bits of an entropy
-source are added up over the collections of one seeding
-of a DRNG: an entropy source configured to provide less
-than 240 bits can reach them with several collections. If
-specific entropy sources shall not be capable of
-contributing to this seeding strategy, the respective
-entropy source must be configured to provide no entropy.
-
-The strategy is consistent with the requirements for
-NTG.1 compliance in German AIS 20/31 3.0 from 2024.
-
-The requirement of two entropy sources does not apply
-when the jitter RNG is operated in its own NTG.1 mode
-(option 'es_jent_ntg1' together with jitterentropy 3.7.0
-or later). Such a jitter RNG is NTG.1 conformant on its
-own and therefore seeds a DRNG without a second entropy
-source; 240 bits of entropy from it are then sufficient.
-
-Compliance with German AIS 20/31 from 2011 is always
-present when using /dev/random with the flag O_SYNC or
-getrandom(2) with GRND_RANDOM.
-
-The DRG.4 reseeding limits of the same standard are
-configured independently with the option 'ais2031_drg4'.
-''')
-
 option('ais2031_drg3', type: 'boolean', value: false,
        description:'''German AIS 20/31 3.0 (2024) DRG.3 class.
 
@@ -706,8 +673,9 @@ quarters of that at the latest.
 Smaller values configured through 'drng_reseed_threshold_bits'
 and 'drng_max_reseed_bits' are kept as they are.
 
-The NTG.1 seeding strategy of the same standard is configured
-independently with the option 'ais2031_ntg1'.
+NTG.1 of the same standard has nothing to do with DRG.4: a DRG.4
+cannot be reached with an NTG.1 seed. Its option 'es_jent_ntg1' can
+be combined with this one, if desired, for the reseeding limits.
 
 Mutually exclusive with 'ais2031_drg3'.
 ''')

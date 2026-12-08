@@ -37,32 +37,6 @@
 
 #if defined(ESDM_TESTMODE) && defined(ESDM_ES_JENT)
 
-/* NTG.1 seeding wants a second source - see esdm_fully_seeded() */
-static inline bool esdm_sec_needs_second_source(void)
-{
-	return esdm_ntg1_2024_compliant() && !esdm_jent_ntg1();
-}
-
-/*
- * One seed's worth plus the oversampling of the conditioning, so the auxiliary
- * pool counts as a source. Only into an empty pool, so that nothing is left
- * once the initial seeding collected it.
- */
-static inline void esdm_sec_feed_aux(void)
-{
-	uint8_t seed[2 * ESDM_DRNG_SECURITY_STRENGTH_BYTES];
-	size_t i;
-
-	if (esdm_avail_entropy_aux())
-		return;
-
-	for (i = 0; i < sizeof(seed); i++)
-		seed[i] = (uint8_t)i;
-	esdm_pool_insert_aux(seed, sizeof(seed),
-			     ESDM_DRNG_SECURITY_STRENGTH_BITS +
-				     esdm_compress_osr());
-}
-
 /* The counters of the DRNG serving ordinary requests */
 struct esdm_sec_counters {
 	unsigned int instances;

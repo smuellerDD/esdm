@@ -231,12 +231,12 @@ if get_option('esdm-server').enabled()
 		timeout: 300,
 		suite: 'core')
 
-	test('ESDM NTG.1 seeding strategy', esdm_ntg1_seeding_test,
+	test('ESDM NTG.1 seeding by the Jitter RNG', esdm_ntg1_seeding_test,
 		suite: 'core')
 
-	# Skips unless the build has the NTG.1 seeding strategy, the test mode
-	# and the Jitter RNG.
-	test('ESDM NTG.1 seeding with one entropy source that delivers',
+	# Skips unless the build has the test mode and the Jitter RNG in its
+	# NTG.1 mode.
+	test('ESDM NTG.1 seeding with another entropy source that delivers',
 		esdm_ntg1_one_source_test, timeout: 120, suite: 'core')
 
 	test('ESDM asynchronous reseed worker', esdm_reseed_worker_test,

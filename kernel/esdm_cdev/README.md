@@ -72,7 +72,7 @@ All three devices are world readable and writable, as the kernel's are.
 * `/dev/esdm_pr` always reads from the prediction resistance DRNG, as the other
   two do with `O_SYNC`: for readers that cannot open with `O_SYNC`, such as the
   virtio-rng backends of QEMU (`rng-random`) and Cloud Hypervisor (`--rng`),
-  which so feed a guest with the NTG.1 output of an `ais2031_ntg1` build. A
+  which so feed a guest with the NTG.1 output of an `es_jent_ntg1` build. A
   blocking read waits for the rest, also while the ESDM cannot be reached. A
   read with `O_NONBLOCK` returns data or `EAGAIN` and no other error, as QEMU
   aborts on any other; `poll()` reports the device readable once the ESDM is

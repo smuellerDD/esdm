@@ -346,7 +346,7 @@ static unsigned int esdm_jent_flags(void)
 	unsigned int flags = 0;
 
 	if (esdm_config_sp80090c_compliant() || esdm_config_fips_enabled() ||
-	    esdm_ntg1_2024_compliant()) {
+	    esdm_jent_ntg1()) {
 		flags |= JENT_FORCE_FIPS;
 	}
 
@@ -490,7 +490,7 @@ static void esdm_jent_es_state_json(char *buf, size_t buflen)
 {
 	struct json_object *obj = json_object_new_object();
 	bool sp80090b = esdm_es_oversampling() || esdm_config_fips_enabled() ||
-			esdm_ntg1_2024_compliant() || esdm_jent_ntg1();
+			esdm_jent_ntg1();
 	char compliance[32];
 
 	if (obj) {

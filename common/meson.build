@@ -46,7 +46,6 @@ sp80090c = get_option('sp80090c') or get_option('ais2031_drg3') or \
 	   get_option('ais2031_drg4') or get_option('fips140')
 
 conf_data.set('ESDM_OVERSAMPLE_ENTROPY_SOURCES', sp80090c)
-conf_data.set('ESDM_AIS2031_NTG1_SEEDING_STRATEGY', get_option('ais2031_ntg1'))
 conf_data.set('ESDM_AIS2031_DRG3', get_option('ais2031_drg3'))
 conf_data.set('ESDM_AIS2031_DRG4', get_option('ais2031_drg4'))
 if sp80090c
