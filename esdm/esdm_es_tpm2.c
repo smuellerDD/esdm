@@ -47,9 +47,10 @@
  * process (CreatePrimary: seconds to minutes) or, for good, a hung vTPM - and
  * the TPM is read on the seeding path under the pool and DRNG locks. So a
  * reader thread (esdm_es_reader.h) reads it, waited for until a deadline only.
- * On a timeout or error the source fails: no entropy, no reads for seeding;
- * the ES monitor probes it every ESDM_ES_TPM2_PROBE_INTERVAL_SEC at most until
- * a probe delivers.
+ * On a timeout or error the source fails: no entropy, and no reads but probes
+ * until one delivers. The ES monitor probes every
+ * ESDM_ES_TPM2_PROBE_INTERVAL_SEC at most; a seeding does once no read was
+ * tried for that long, so without a monitor.
  *
  * The thread waits in the kernel uninterruptibly meanwhile, and a setuid() of
  * the privilege drop, which signals every thread, waits for it. No mode of
@@ -72,6 +73,9 @@ static atomic_bool tpm2_selftest_failed = false;
 
 /* Monotonic ns: the next probe of a failing TPM */
 static _Atomic uint64_t tpm2_probe_at = 0;
+
+/* Monotonic ns: when a seeding may probe, set by every failing read */
+static _Atomic uint64_t tpm2_retry_at = 0;
 
 /* session type */
 typedef uint16_t TPM2_ST;
@@ -389,6 +393,10 @@ static int esdm_es_tpm2_read(uint8_t *buf, size_t len, uint64_t deadline_ns,
 	if (ret == -EBUSY)
 		return ret;
 	if (ret) {
+		atomic_store(&tpm2_retry_at,
+			     esdm_monotonic_now_ns() +
+				     ESDM_ES_TPM2_PROBE_INTERVAL_SEC *
+					     1000000000ULL);
 		if (!atomic_exchange(&tpm2_read_failed, true))
 			esdm_logger(
 				LOGGER_WARN, LOGGER_C_ES,
@@ -466,16 +474,36 @@ static uint32_t esdm_es_tpm2_poolsize(void)
 	return esdm_es_tpm2_entropylevel(esdm_security_strength());
 }
 
+/* May a seeding probe the failing TPM? */
+static bool esdm_es_tpm2_retry_due(void)
+{
+	return atomic_load(&tpm2_present) && atomic_load(&tpm2_read_failed) &&
+	       esdm_monotonic_now_ns() >= atomic_load(&tpm2_retry_at);
+}
+
+/* One seeding takes the probe that is due */
+static bool esdm_es_tpm2_retry_claim(void)
+{
+	uint64_t now = esdm_monotonic_now_ns();
+	uint64_t at = atomic_load(&tpm2_retry_at);
+
+	return now >= at &&
+	       atomic_compare_exchange_strong(
+		       &tpm2_retry_at, &at,
+		       now + ESDM_ES_TPM2_PROBE_INTERVAL_SEC * 1000000000ULL);
+}
+
 /*
- * A failing TPM is left to the ES monitor's probes. One credited with nothing
- * is not waited for: it serves one command at a time, so seedings would queue
- * for data adding no entropy.
+ * A failing TPM is left to the ES monitor's probes, and read here only when
+ * none was made for the probe interval. One credited with nothing is not
+ * waited for: it serves one command at a time, so seedings would queue for
+ * data adding no entropy.
  */
 static void esdm_es_tpm2_get(struct entropy_es *eb_es, uint32_t requested_bits)
 {
 	eb_es->e_bits = 0;
 
-	if (atomic_load(&tpm2_read_failed) ||
+	if ((atomic_load(&tpm2_read_failed) && !esdm_es_tpm2_retry_claim()) ||
 	    esdm_es_tpm2_read(eb_es->e, requested_bits >> 3,
 			      esdm_es_tpm2_deadline(),
 			      !!esdm_config_es_tpm2_entropy_rate()))
@@ -602,4 +630,5 @@ struct esdm_es_cb esdm_es_tpm2 = {
 	.reset = NULL,
 	.active = esdm_es_tpm2_active,
 	.selftest = esdm_es_tpm2_selftest,
+	.read_failed = esdm_es_tpm2_retry_due,
 };

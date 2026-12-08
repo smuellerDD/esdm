@@ -53,8 +53,9 @@
  * keeps that thread out of the driver's uninterruptible wait for data, which
  * would stall the setuid() of the privilege drop: it signals every thread.
  * A read finding no data is retried until the deadline. On a timeout or error
- * the source fails: no entropy, no reads for seeding; the ES monitor probes it
- * every ESDM_ES_HWRAND_PROBE_INTERVAL_SEC at most until a probe delivers.
+ * the source fails: no entropy, and no reads but probes until one delivers.
+ * The ES monitor probes every ESDM_ES_HWRAND_PROBE_INTERVAL_SEC at most; a
+ * seeding does once no read was tried for that long, so without a monitor.
  */
 #define ESDM_ES_HWRAND_READ_TIMEOUT_MS 2000
 #define ESDM_ES_HWRAND_PROBE_INTERVAL_SEC 10
@@ -74,6 +75,9 @@ static atomic_bool esdm_hwrand_read_failed = false;
 
 /* Monotonic ns: the next probe of a failing device */
 static _Atomic uint64_t esdm_hwrand_probe_at = 0;
+
+/* Monotonic ns: when a seeding may probe, set by every failing read */
+static _Atomic uint64_t esdm_hwrand_retry_at = 0;
 
 #ifdef ESDM_TESTMODE
 static const char *esdm_hwrand_path = ESDM_ES_HWRAND_IF;
@@ -155,6 +159,10 @@ static int esdm_hwrand_read(uint8_t *buf, size_t len, bool wait)
 	if (ret == -EBUSY)
 		return ret;
 	if (ret) {
+		atomic_store(&esdm_hwrand_retry_at,
+			     esdm_monotonic_now_ns() +
+				     ESDM_ES_HWRAND_PROBE_INTERVAL_SEC *
+					     1000000000ULL);
 		if (!atomic_exchange(&esdm_hwrand_read_failed, true))
 			esdm_logger(
 				LOGGER_WARN, LOGGER_C_ES,
@@ -211,15 +219,37 @@ static uint32_t esdm_hwrand_poolsize(void)
 	return esdm_hwrand_entropylevel(esdm_security_strength());
 }
 
+/* May a seeding probe the failing device? */
+static bool esdm_hwrand_retry_due(void)
+{
+	return atomic_load(&esdm_hwrand_present) &&
+	       atomic_load(&esdm_hwrand_read_failed) &&
+	       esdm_monotonic_now_ns() >= atomic_load(&esdm_hwrand_retry_at);
+}
+
+/* One seeding takes the probe that is due */
+static bool esdm_hwrand_retry_claim(void)
+{
+	uint64_t now = esdm_monotonic_now_ns();
+	uint64_t at = atomic_load(&esdm_hwrand_retry_at);
+
+	return now >= at &&
+	       atomic_compare_exchange_strong(
+		       &esdm_hwrand_retry_at, &at,
+		       now + ESDM_ES_HWRAND_PROBE_INTERVAL_SEC * 1000000000ULL);
+}
+
 /*
- * A failing device is left to the ES monitor's probes. One credited with
- * nothing is not waited for, or seedings would queue for no entropy.
+ * A failing device is left to the ES monitor's probes, and read here only
+ * when none was made for the probe interval. One credited with nothing is
+ * not waited for, or seedings would queue for no entropy.
  */
 static void esdm_hwrand_get(struct entropy_es *eb_es, uint32_t requested_bits)
 {
 	eb_es->e_bits = 0;
 
-	if (atomic_load(&esdm_hwrand_read_failed) ||
+	if ((atomic_load(&esdm_hwrand_read_failed) &&
+	     !esdm_hwrand_retry_claim()) ||
 	    esdm_hwrand_read(eb_es->e, requested_bits >> 3,
 			     !!esdm_config_es_hwrand_entropy_rate()))
 		return;
@@ -306,4 +336,5 @@ struct esdm_es_cb esdm_es_hwrand = {
 	.reset = NULL,
 	.active = esdm_hwrand_active,
 	.selftest = esdm_hwrand_selftest,
+	.read_failed = esdm_hwrand_retry_due,
 };

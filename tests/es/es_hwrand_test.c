@@ -220,6 +220,80 @@ out:
 	rmdir(dir);
 	return ret;
 }
+
+/* ESDM_ES_HWRAND_PROBE_INTERVAL_SEC and a margin */
+#define ES_HWRAND_PROBE_WAIT_US 10500000
+
+/*
+ * Without an ES monitor - libesdm without esdm_init_monitor() - a seeding
+ * probes the failed device once the probe interval passed without a read.
+ */
+static int es_hwrand_no_monitor(void)
+{
+	const struct esdm_es_cb *es = esdm_es[ES_IDX];
+	char dir[] = "/tmp/esdm-hwrand-test-XXXXXX", path[sizeof(dir) + 8];
+	struct entropy_es eb_es;
+	uint8_t data[32];
+	int ret = 0, wfd;
+
+	memset(data, 0x5a, sizeof(data));
+
+	if (!mkdtemp(dir)) {
+		printf("ES %s - fail: no directory for the FIFO\n", ES_NAME);
+		return 1;
+	}
+	snprintf(path, sizeof(path), "%s/fifo", dir);
+	if (mkfifo(path, 0600) ||
+	    (wfd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC)) < 0) {
+		printf("ES %s - fail: no FIFO\n", ES_NAME);
+		rmdir(dir);
+		return 1;
+	}
+
+	esdm_config_es_hwrand_entropy_rate_set(
+		ESDM_DRNG_SECURITY_STRENGTH_BITS);
+	esdm_hwrand_test_set_path(path);
+	es->init();
+
+	/* The read times out: the device fails */
+	memset(&eb_es, 0, sizeof(eb_es));
+	es->get_ent(&eb_es, ESDM_DRNG_SECURITY_STRENGTH_BITS);
+	if (eb_es.e_bits || es->max_entropy() || es->read_failed()) {
+		printf("ES %s - fail: stalled device: %u bits, probe due %d\n",
+		       ES_NAME, eb_es.e_bits, es->read_failed());
+		ret++;
+	}
+
+	/* After the timed out read gave up, so that the probe gets the data */
+	if (write(wfd, data, sizeof(data)) != sizeof(data))
+		ret++;
+	usleep(ES_HWRAND_PROBE_WAIT_US);
+
+	if (!es->read_failed()) {
+		printf("ES %s - fail: no probe due after the interval\n",
+		       ES_NAME);
+		ret++;
+	}
+	memset(&eb_es, 0, sizeof(eb_es));
+	es->get_ent(&eb_es, ESDM_DRNG_SECURITY_STRENGTH_BITS);
+	if (eb_es.e_bits != ESDM_DRNG_SECURITY_STRENGTH_BITS ||
+	    memcmp(eb_es.e, data, sizeof(data)) || es->read_failed()) {
+		printf("ES %s - fail: device not recovered by a seeding: %u bits\n",
+		       ES_NAME, eb_es.e_bits);
+		ret++;
+	}
+
+	if (!ret)
+		printf("ES %s - pass: recovered by a seeding without the monitor\n",
+		       ES_NAME);
+
+	es->fini();
+	esdm_hwrand_test_set_path(NULL);
+	close(wfd);
+	unlink(path);
+	rmdir(dir);
+	return ret;
+}
 #endif
 
 int main(int argc, char *argv[])
@@ -245,6 +319,7 @@ int main(int argc, char *argv[])
 
 #ifdef ESDM_TESTMODE
 	ret += es_hwrand_stalled();
+	ret += es_hwrand_no_monitor();
 #endif
 
 	return ret;
