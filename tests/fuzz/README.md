@@ -77,10 +77,12 @@ later is what the state machine has to survive.
 
 The protocol has two parsers at a trust boundary, and a harness for each. Both
 compile the same checks (`es-ext/esdm_es_ext_proto.h`,
-`es-ext/esdm_es_ext_json.h`), which `es_ext_protocol_fuzz` calls directly.
+`es-ext/esdm_es_ext_json.h`), which `es_ext_protocol_fuzz` calls directly - a
+response through the methods of the client of the ESDM
+(`es-ext/esdm_es_ext_*_c.c`), which hold it to its request.
 
 `es_ext_request_fuzz` serves a source of the harness with the provider server
-of `es-ext/esdm_es_ext_server.c`, in a thread as a provider program does, and
+of `es-ext/server/esdm_es_ext_server.c`, in a thread as a provider program does, and
 is its clients. An input sends its messages on ten connections, two more than
 the server has slots for, so a client taking the slot of another one is part of
 it. The first byte picks what the source behind the server does - failing,

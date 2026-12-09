@@ -10,7 +10,8 @@
  * the ESDM status, and the name a source declares, which is shown in it.
  *
  * Beyond crashes it holds the decoders to what they promise their callers: a
- * request or response taken has the values the protocol allows and is one the
+ * request or response taken - the latter by the client of the ESDM, answered
+ * from memory - has the values the protocol allows and is one the
  * encoder writes back unchanged, a status taken stays one once it is rendered,
  * and neither a status nor a name carries what steers the terminal of whoever
  * reads the ESDM status.
@@ -40,8 +41,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "es_ext_fuzz.h"
 #include "esdm_es_ext_json.h"
-#include "esdm_es_ext_proto.h"
 #include "fuzz.h"
 
 /* What the input asks the harness to do with the bytes behind the selector */
@@ -59,10 +60,10 @@ enum fuzz_proto_mode {
 
 /* The types a response is asked for */
 static const uint16_t fuzz_types[] = {
-	ESDM_ES_EXT_PROTO_GET_ENTROPY,
-	ESDM_ES_EXT_PROTO_SELFTEST,
-	ESDM_ES_EXT_PROTO_STATUS,
-	ESDM_ES_EXT_PROTO_INFO,
+	FUZZ_ES_EXT_GET_ENTROPY,
+	FUZZ_ES_EXT_SELFTEST,
+	FUZZ_ES_EXT_STATUS,
+	FUZZ_ES_EXT_INFO,
 };
 #define FUZZ_TYPES (sizeof(fuzz_types) / sizeof(fuzz_types[0]))
 
@@ -76,10 +77,10 @@ static const uint16_t fuzz_types[] = {
 static void fuzz_length_bounds(uint16_t type, uint32_t *min, uint32_t *max)
 {
 	*min = *max = 0;
-	if (type == ESDM_ES_EXT_PROTO_GET_ENTROPY) {
+	if (type == FUZZ_ES_EXT_GET_ENTROPY) {
 		*min = 1;
 		*max = ESDM_ES_EXT_PROTO_MAX_DATA;
-	} else if (type == ESDM_ES_EXT_PROTO_STATUS) {
+	} else if (type == FUZZ_ES_EXT_STATUS) {
 		*min = 1;
 		*max = ESDM_ES_EXT_PROTO_STATUS_MAX;
 	}
@@ -96,12 +97,12 @@ static void fuzz_request(const uint8_t *data, size_t size)
 	uint16_t type = UINT16_MAX, type2 = 0;
 	size_t len;
 
-	if (esdm_es_ext_proto_req_unpack(data, size, &type, &length))
+	if (fuzz_es_ext_req_parse(data, size, &type, &length))
 		return;
 
-	if (type != ESDM_ES_EXT_PROTO_GET_ENTROPY &&
-	    type != ESDM_ES_EXT_PROTO_SELFTEST &&
-	    type != ESDM_ES_EXT_PROTO_STATUS && type != ESDM_ES_EXT_PROTO_INFO)
+	if (type != FUZZ_ES_EXT_GET_ENTROPY &&
+	    type != FUZZ_ES_EXT_SELFTEST &&
+	    type != FUZZ_ES_EXT_STATUS && type != FUZZ_ES_EXT_INFO)
 		fuzz_fail("a request of the unknown type %u was accepted\n",
 			  type);
 
@@ -111,25 +112,58 @@ static void fuzz_request(const uint8_t *data, size_t size)
 			"a request of type %u for %u bytes was accepted, allowed are %u to %u\n",
 			type, length, min, max);
 
-	len = esdm_es_ext_proto_req_pack(packed, sizeof(packed), type, length);
+	len = fuzz_es_ext_req_pack(packed, sizeof(packed), type, length);
 	if (!len)
 		fuzz_fail(
 			"the encoder cannot write the request the decoder accepted: type %u, %u bytes\n",
 			type, length);
-	if (esdm_es_ext_proto_req_unpack(packed, len, &type2, &length2) ||
+	if (fuzz_es_ext_req_parse(packed, len, &type2, &length2) ||
 	    type2 != type || length2 != length)
 		fuzz_fail(
 			"a request changed over an encode/decode round trip\n");
 }
 
+/* Encode @rsp, the answer to a request of @type, as a provider does */
+static size_t fuzz_rsp_pack(uint8_t *out, size_t outlen, uint16_t type,
+			    const struct fuzz_es_ext_rsp *rsp)
+{
+	EsdmEsExt__GetEntropyResponse get =
+		ESDM_ES_EXT__GET_ENTROPY_RESPONSE__INIT;
+	EsdmEsExt__SelftestResponse selftest =
+		ESDM_ES_EXT__SELFTEST_RESPONSE__INIT;
+	EsdmEsExt__StatusResponse status = ESDM_ES_EXT__STATUS_RESPONSE__INIT;
+	EsdmEsExt__InfoResponse info = ESDM_ES_EXT__INFO_RESPONSE__INIT;
+	const ProtobufCMessage *answer = &selftest.base;
+
+	if (rsp->status) {
+		answer = NULL;
+	} else if (type == FUZZ_ES_EXT_GET_ENTROPY) {
+		get.data.data = (uint8_t *)rsp->data;
+		get.data.len = rsp->datalen;
+		get.entropy_bits = rsp->entropy_bits;
+		answer = &get.base;
+	} else if (type == FUZZ_ES_EXT_STATUS) {
+		status.json.data = (uint8_t *)rsp->data;
+		status.json.len = rsp->datalen;
+		answer = &status.base;
+	} else if (type == FUZZ_ES_EXT_INFO) {
+		info.entropy_rate = rsp->rate;
+		info.name.data = (uint8_t *)rsp->name;
+		info.name.len = rsp->namelen;
+		answer = &info.base;
+	}
+
+	return esdm_es_ext_proto_answer_pack(out, outlen, rsp->status, answer);
+}
+
 /*
  * A response as the ESDM takes it off its socket, to the request the first
  * three bytes name: its type, and the bytes asked for - within the bounds the
- * ESDM asks in, as the decoder sizes its checks by them.
+ * ESDM asks in, as its client sizes its checks by them.
  */
 static void fuzz_response(const uint8_t *data, size_t size)
 {
-	static struct esdm_es_ext_proto_rsp rsp, rsp2;
+	static struct fuzz_es_ext_rsp rsp, rsp2, none;
 	static uint8_t packed[ESDM_ES_EXT_PROTO_MSG_MAX];
 	uint32_t length, min, max;
 	uint16_t type;
@@ -145,15 +179,14 @@ static void fuzz_response(const uint8_t *data, size_t size)
 	data += 3;
 	size -= 3;
 
-	/* What a rejected response leaves behind must not pass for one */
-	memset(&rsp, 0xa5, sizeof(rsp));
-	if (esdm_es_ext_proto_rsp_unpack(data, size, type, length, &rsp))
+	/* Nothing is taken from a rejected response, nor from an errno */
+	memset(&rsp, 0, sizeof(rsp));
+	if (fuzz_es_ext_rsp_take(data, size, type, length, &rsp)) {
+		if (memcmp(&rsp, &none, sizeof(rsp)))
+			fuzz_fail("a rejected response was taken from\n");
 		return;
+	}
 
-	if (rsp.type != type)
-		fuzz_fail(
-			"a response of type %u was taken for one of type %u\n",
-			rsp.type, type);
 	if (rsp.status > 0 || rsp.status < -ESDM_ES_EXT_PROTO_MAX_ERRNO)
 		fuzz_fail("a response with the status %d was accepted\n",
 			  rsp.status);
@@ -161,51 +194,45 @@ static void fuzz_response(const uint8_t *data, size_t size)
 		fuzz_fail(
 			"a response of %zu bytes of data and %zu bytes of name was accepted\n",
 			rsp.datalen, rsp.namelen);
-	if (rsp.status && (rsp.datalen || rsp.namelen || rsp.entropy_bits))
-		fuzz_fail(
-			"a response with the status %d carries %zu bytes of data, %zu bytes of name and %u bits of entropy\n",
-			rsp.status, rsp.datalen, rsp.namelen, rsp.entropy_bits);
-	if (type != ESDM_ES_EXT_PROTO_INFO && rsp.namelen)
-		fuzz_fail("a response of type %u carries a name\n", type);
+	if (rsp.status) {
+		rsp2 = none;
+		rsp2.status = rsp.status;
+		if (memcmp(&rsp, &rsp2, sizeof(rsp)))
+			fuzz_fail(
+				"a response with the status %d carries %zu bytes of data, %zu bytes of name and %u bits of entropy\n",
+				rsp.status, rsp.datalen, rsp.namelen,
+				rsp.entropy_bits);
+	}
 
-	if (!rsp.status && type == ESDM_ES_EXT_PROTO_GET_ENTROPY &&
+	if (!rsp.status && type == FUZZ_ES_EXT_GET_ENTROPY &&
 	    (rsp.datalen != length || rsp.entropy_bits > length * 8))
 		fuzz_fail(
 			"%u bytes were asked for, %zu bytes with %u bits of entropy were accepted\n",
 			length, rsp.datalen, rsp.entropy_bits);
-	if (type != ESDM_ES_EXT_PROTO_GET_ENTROPY && rsp.entropy_bits)
-		fuzz_fail("a response of type %u claims %u bits of entropy\n",
-			  type, rsp.entropy_bits);
-	if (!rsp.status && type == ESDM_ES_EXT_PROTO_STATUS &&
+	if (!rsp.status && type == FUZZ_ES_EXT_STATUS &&
 	    (!rsp.datalen || rsp.datalen > length))
 		fuzz_fail(
 			"a status of up to %u bytes was asked for, one of %zu bytes was accepted\n",
 			length, rsp.datalen);
-	if (type != ESDM_ES_EXT_PROTO_GET_ENTROPY &&
-	    type != ESDM_ES_EXT_PROTO_STATUS && rsp.datalen)
-		fuzz_fail("a response of type %u carries %zu bytes of data\n",
-			  type, rsp.datalen);
 
 	/* An accepted response is one a provider can have written */
-	len = esdm_es_ext_proto_rsp_pack(packed, sizeof(packed), &rsp);
+	len = fuzz_rsp_pack(packed, sizeof(packed), type, &rsp);
 	if (!len)
 		fuzz_fail(
 			"the encoder cannot write the response the decoder accepted: type %u, %zu bytes of data\n",
 			type, rsp.datalen);
 
-	memset(&rsp2, 0x5a, sizeof(rsp2));
-	if (esdm_es_ext_proto_rsp_unpack(packed, len, type, length, &rsp2))
+	memset(&rsp2, 0, sizeof(rsp2));
+	if (fuzz_es_ext_rsp_take(packed, len, type, length, &rsp2))
 		fuzz_fail(
 			"the decoder rejects what the encoder wrote from it\n");
 
-	/* The rate is written for INFO only, and nothing next to an errno */
-	if (rsp2.type != rsp.type || rsp2.status != rsp.status ||
+	if (rsp2.status != rsp.status ||
 	    rsp2.entropy_bits != rsp.entropy_bits ||
 	    rsp2.datalen != rsp.datalen || rsp2.namelen != rsp.namelen ||
 	    (rsp.datalen && memcmp(rsp2.data, rsp.data, rsp.datalen)) ||
 	    (rsp.namelen && memcmp(rsp2.name, rsp.name, rsp.namelen)) ||
-	    (!rsp.status && type == ESDM_ES_EXT_PROTO_INFO &&
-	     rsp2.rate != rsp.rate))
+	    rsp2.rate != rsp.rate)
 		fuzz_fail(
 			"a response changed over an encode/decode round trip\n");
 }
@@ -368,7 +395,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 /*
  * Every message of the protocol as its encoder writes it, so the fuzzer
- * starts behind the version and type checks, a status as libesdm_es_ext
+ * starts behind the version and message checks, a status as libesdm_es_ext
  * reports it, and the names and texts at the edges of what is let through.
  */
 #define FUZZ_MAX_SEEDS 24
@@ -404,7 +431,7 @@ static void fuzz_seed_add(const char *name, uint8_t selector,
 static void fuzz_seed_request(const char *name, uint16_t type, uint32_t length)
 {
 	uint8_t msg[ESDM_ES_EXT_PROTO_REQ_MAX];
-	size_t len = esdm_es_ext_proto_req_pack(msg, sizeof(msg), type, length);
+	size_t len = fuzz_es_ext_req_pack(msg, sizeof(msg), type, length);
 
 	if (len)
 		fuzz_seed_add(name, fuzz_proto_request, NULL, 0, msg, len);
@@ -412,13 +439,13 @@ static void fuzz_seed_request(const char *name, uint16_t type, uint32_t length)
 
 /* A response to a request of the type fuzz_types[@type] for @length bytes */
 static void fuzz_seed_response(const char *name, uint8_t type, uint32_t length,
-			       const EsExtResponse *msg)
+			       const EsdmEsExt__Response *msg)
 {
 	static uint8_t packed[ESDM_ES_EXT_PROTO_MSG_MAX];
 	uint32_t min, max;
 	uint8_t head[3];
 
-	if (es_ext_response__get_packed_size(msg) > sizeof(packed))
+	if (esdm_es_ext__response__get_packed_size(msg) > sizeof(packed))
 		return;
 
 	/* The length as fuzz_response() takes it: an offset into the bounds */
@@ -427,7 +454,7 @@ static void fuzz_seed_response(const char *name, uint8_t type, uint32_t length,
 	head[1] = (uint8_t)((length - min) >> 8);
 	head[2] = (uint8_t)(length - min);
 	fuzz_seed_add(name, fuzz_proto_response, head, sizeof(head), packed,
-		      es_ext_response__pack(msg, packed));
+		      esdm_es_ext__response__pack(msg, packed));
 }
 
 const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
@@ -456,7 +483,13 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	static const char text_dirty[] =
 		"Reader \x1b[31m 0\xc2\x9b\xc0\xaf \xf0\x9f\x94\x92";
 	static uint8_t entropy[ESDM_ES_EXT_PROTO_MAX_DATA];
-	EsExtResponse msg = ES_EXT_RESPONSE__INIT;
+	EsdmEsExt__Response msg = ESDM_ES_EXT__RESPONSE__INIT;
+	EsdmEsExt__GetEntropyResponse get =
+		ESDM_ES_EXT__GET_ENTROPY_RESPONSE__INIT;
+	EsdmEsExt__SelftestResponse selftest =
+		ESDM_ES_EXT__SELFTEST_RESPONSE__INIT;
+	EsdmEsExt__StatusResponse stat = ESDM_ES_EXT__STATUS_RESPONSE__INIT;
+	EsdmEsExt__InfoResponse info = ESDM_ES_EXT__INFO_RESPONSE__INIT;
 	unsigned int i;
 
 	if (fuzz_num_seeds) {
@@ -467,57 +500,61 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	for (i = 0; i < sizeof(entropy); i++)
 		entropy[i] = (uint8_t)i;
 
-	fuzz_seed_request("request-get-entropy", ESDM_ES_EXT_PROTO_GET_ENTROPY,
+	fuzz_seed_request("request-get-entropy", FUZZ_ES_EXT_GET_ENTROPY,
 			  32);
 	fuzz_seed_request("request-get-entropy-largest",
-			  ESDM_ES_EXT_PROTO_GET_ENTROPY,
+			  FUZZ_ES_EXT_GET_ENTROPY,
 			  ESDM_ES_EXT_PROTO_MAX_DATA);
-	fuzz_seed_request("request-selftest", ESDM_ES_EXT_PROTO_SELFTEST, 0);
-	fuzz_seed_request("request-status", ESDM_ES_EXT_PROTO_STATUS,
+	fuzz_seed_request("request-selftest", FUZZ_ES_EXT_SELFTEST, 0);
+	fuzz_seed_request("request-status", FUZZ_ES_EXT_STATUS,
 			  ESDM_ES_EXT_PROTO_STATUS_MAX);
-	fuzz_seed_request("request-info", ESDM_ES_EXT_PROTO_INFO, 0);
+	fuzz_seed_request("request-info", FUZZ_ES_EXT_INFO, 0);
 
 	msg.version = ESDM_ES_EXT_PROTO_VERSION;
 
 	/* 32 bytes with full entropy */
-	msg.type = ES_EXT_TYPE__ES_EXT_GET_ENTROPY;
-	msg.entropy_bits = 256;
-	msg.data.data = entropy;
-	msg.data.len = 32;
+	get.entropy_bits = 256;
+	get.data.data = entropy;
+	get.data.len = 32;
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_GET_ENTROPY;
+	msg.get_entropy = &get;
 	fuzz_seed_response("response-get-entropy", 0, 32, &msg);
 
 	/* The largest block, credited with nothing */
-	msg.entropy_bits = 0;
-	msg.data.len = ESDM_ES_EXT_PROTO_MAX_DATA;
+	get.entropy_bits = 0;
+	get.data.len = ESDM_ES_EXT_PROTO_MAX_DATA;
 	fuzz_seed_response("response-get-entropy-largest", 0,
 			   ESDM_ES_EXT_PROTO_MAX_DATA, &msg);
 
 	/* One bit more than the data holds, which is refused */
-	msg.entropy_bits = 257;
-	msg.data.len = 32;
+	get.entropy_bits = 257;
+	get.data.len = 32;
 	fuzz_seed_response("response-get-entropy-overclaimed", 0, 32, &msg);
 
-	/* A source failing: the errno and nothing else */
-	msg.entropy_bits = 0;
-	msg.data.len = 0;
-	msg.status = -EIO;
+	/* A source failing: the errno in place of the answer */
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_ERROR;
+	msg.error = -EIO;
 	fuzz_seed_response("response-get-entropy-errno", 0, 32, &msg);
 
-	msg.type = ES_EXT_TYPE__ES_EXT_SELFTEST;
-	msg.status = 0;
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_SELFTEST;
+	msg.selftest = &selftest;
 	fuzz_seed_response("response-selftest", 1, 0, &msg);
 
-	msg.type = ES_EXT_TYPE__ES_EXT_STATUS;
-	msg.data.data = (uint8_t *)status;
-	msg.data.len = sizeof(status) - 1;
+	/* The answer to another request, which is refused */
+	fuzz_seed_response("response-get-entropy-selftest", 0, 32, &msg);
+
+	stat.json.data = (uint8_t *)status;
+	stat.json.len = sizeof(status) - 1;
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_STATUS;
+	msg.status = &stat;
 	fuzz_seed_response("response-status", 2, ESDM_ES_EXT_PROTO_STATUS_MAX,
 			   &msg);
 
-	msg.type = ES_EXT_TYPE__ES_EXT_INFO;
-	msg.data.len = 0;
-	msg.rate = ESDM_ES_EXT_ENTROPY_RATE_MAX;
-	msg.name.data = (uint8_t *)name;
-	msg.name.len = sizeof(name) - 1;
+	info.entropy_rate = ESDM_ES_EXT_ENTROPY_RATE_MAX;
+	info.name.data = (uint8_t *)name;
+	info.name.len = sizeof(name) - 1;
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_INFO;
+	msg.info = &info;
 	fuzz_seed_response("response-info", 3, 0, &msg);
 
 	fuzz_seed_add("status-provider", fuzz_proto_status | FUZZ_STATUS_ESDM,

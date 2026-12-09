@@ -1,47 +1,82 @@
-/*
- * The external entropy source protocol between the ESDM and libesdm_es_ext,
- * see esdm_es_ext.h: one message per datagram of a SOCK_SEQPACKET socket, the
- * ESDM sends a request, the provider answers it. The C code checks the values.
- *
- * Generated with protoc-c: protoc-c --c_out=.. es_ext.proto
- */
+// The external entropy source protocol between the ESDM and libesdm_es_ext,
+// see esdm_es_ext.h: one message per datagram of a SOCK_SEQPACKET socket, the
+// ESDM sends a Request, the provider answers it with a Response. The C code
+// checks the values.
+//
+// Generated with protoc-c: protoc-c --c_out=. es_ext.proto
 syntax = "proto3";
 
-enum EsExtType {
-	ES_EXT_TYPE_NONE = 0;
-	ES_EXT_GET_ENTROPY = 1;
-	ES_EXT_SELFTEST = 2;
-	ES_EXT_STATUS = 4;
-	ES_EXT_INFO = 5;
+package esdm_es_ext;
+
+message GetEntropyRequest {
+	// Bytes asked for: 1 to ESDM_ES_EXT_PROTO_MAX_DATA
+	uint32 length = 1;
 }
 
-/*
- * @version ESDM_ES_EXT_PROTO_VERSION
- * @length Bytes asked for: 1 to ESDM_ES_EXT_PROTO_MAX_DATA for GET_ENTROPY,
- *	   1 to ESDM_ES_EXT_PROTO_STATUS_MAX for STATUS, else 0
- */
-message EsExtRequest {
-	uint32 version = 1;
-	EsExtType type = 2;
-	uint32 length = 3;
+message GetEntropyResponse {
+	// The bytes asked for
+	bytes data = 1;
+	// Their entropy, at most 8 bits per byte
+	uint32 entropy_bits = 2;
 }
 
-/*
- * @version ESDM_ES_EXT_PROTO_VERSION
- * @type The type of the request
- * @status 0 or a negative errno; other than 0 without anything below
- * @entropy_bits GET_ENTROPY: the entropy of the data, at most 8 * length
- * @data GET_ENTROPY: the length bytes asked for; STATUS: a JSON object of 1
- *	 to length bytes
- * @rate INFO: the entropy rate declared, ESDM_ES_EXT_PROTO_RATE_NONE for none
- * @name INFO: the name declared, 0 to ESDM_ES_EXT_NAME_MAX bytes of UTF-8
- */
-message EsExtResponse {
+message SelftestRequest {
+}
+
+message SelftestResponse {
+}
+
+message StatusRequest {
+	// Largest status taken: 1 to ESDM_ES_EXT_PROTO_STATUS_MAX bytes
+	uint32 max_length = 1;
+}
+
+message StatusResponse {
+	// A JSON object of 1 to max_length bytes
+	bytes json = 1;
+}
+
+message InfoRequest {
+}
+
+message InfoResponse {
+	// The entropy rate declared, ESDM_ES_EXT_PROTO_RATE_NONE for none
+	uint32 entropy_rate = 1;
+	// The name declared: 0 to ESDM_ES_EXT_NAME_MAX bytes of UTF-8
+	bytes name = 2;
+}
+
+// What a provider serves. The socket carries no RPC framing: a call is the
+// Request with the message of the method, its answer the Response with the
+// message the method returns or with an error.
+service EntropySource {
+	rpc GetEntropy(GetEntropyRequest) returns (GetEntropyResponse);
+	rpc Selftest(SelftestRequest) returns (SelftestResponse);
+	rpc Status(StatusRequest) returns (StatusResponse);
+	rpc Info(InfoRequest) returns (InfoResponse);
+}
+
+message Request {
+	// ESDM_ES_EXT_PROTO_VERSION
 	uint32 version = 1;
-	EsExtType type = 2;
-	sint32 status = 3;
-	uint32 entropy_bits = 4;
-	bytes data = 5;
-	uint32 rate = 6;
-	bytes name = 7;
+	oneof request {
+		GetEntropyRequest get_entropy = 2;
+		SelftestRequest selftest = 3;
+		StatusRequest status = 4;
+		InfoRequest info = 5;
+	}
+}
+
+message Response {
+	// ESDM_ES_EXT_PROTO_VERSION
+	uint32 version = 1;
+	// The answer to the request of the same name, or its failure
+	oneof response {
+		// A negative errno
+		sint32 error = 2;
+		GetEntropyResponse get_entropy = 3;
+		SelftestResponse selftest = 4;
+		StatusResponse status = 5;
+		InfoResponse info = 6;
+	}
 }

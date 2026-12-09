@@ -2,8 +2,7 @@
 # esdm_es_ext.h. It depends on the ESDM logger, json-c and protobuf-c only.
 es_ext_lib_src = files([
 	'esdm_es_ext_provider.c',
-	'esdm_es_ext_server.c',
-]) + es_ext_proto_src
+]) + es_ext_server_src + es_ext_proto_src
 
 # Exports restricted to the API, see version.lds
 esdm_es_ext_version_lds = meson.current_source_dir() / 'version.lds'

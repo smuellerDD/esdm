@@ -75,7 +75,7 @@ static inline unsigned int pk_log_count(const char *what)
 }
 
 #define test_ask(type, length)                                                 \
-	es_ext_test_client_ask(&test_client, ESDM_ES_EXT_PROTO_##type, length)
+	es_ext_test_client_ask(&test_client, ES_EXT_TEST_CALL_##type, length)
 
 static void test_info(const char *name, uint32_t rate)
 {

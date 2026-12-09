@@ -8,7 +8,7 @@
  * noise source: a token with its PIN, a smart card.
  *
  * Those bytes are the input here. The harness serves a source of its own with
- * the provider server of es-ext/esdm_es_ext_server.c, in a thread as a
+ * the provider server of es-ext/server/esdm_es_ext_server.c, in a thread as a
  * provider program does, and is the client: an input is a sequence of
  * messages, each sent on one of a few connections - more than the server has
  * slots for, so that taking a slot from another client is part of it.
@@ -53,8 +53,8 @@
 #include <unistd.h>
 
 #include "esdm_es_ext.h"
+#include "es_ext_fuzz.h"
 #include "esdm_es_ext_json.h"
-#include "esdm_es_ext_proto.h"
 #include "esdm_logger.h"
 #include "esdm_ppoll.h"
 #include "fuzz.h"
@@ -260,7 +260,7 @@ static bool fuzz_conn_open(unsigned int i)
 }
 
 /* The answer to a STATUS: what the ESDM shows as the status of the provider */
-static void fuzz_check_status(const struct esdm_es_ext_proto_rsp *rsp)
+static void fuzz_check_status(const struct fuzz_es_ext_rsp *rsp)
 {
 	struct json_object *obj, *server, *plugin;
 	unsigned int status = atomic_load(&fuzz_status);
@@ -290,7 +290,7 @@ static void fuzz_check_status(const struct esdm_es_ext_proto_rsp *rsp)
 
 /* The answer @rsp to the request of @type for @length bytes */
 static void fuzz_check_answer(uint16_t type, uint32_t length,
-			      const struct esdm_es_ext_proto_rsp *rsp)
+			      const struct fuzz_es_ext_rsp *rsp)
 {
 	unsigned int get = atomic_load(&fuzz_get);
 	unsigned int selftest = atomic_load(&fuzz_selftest);
@@ -299,7 +299,7 @@ static void fuzz_check_answer(uint16_t type, uint32_t length,
 	size_t i;
 
 	switch (type) {
-	case ESDM_ES_EXT_PROTO_GET_ENTROPY:
+	case FUZZ_ES_EXT_GET_ENTROPY:
 		if (get == fuzz_get_full)
 			bits = length * 8;
 		else if (get == fuzz_get_overclaimed)
@@ -320,7 +320,7 @@ static void fuzz_check_answer(uint16_t type, uint32_t length,
 		}
 		break;
 
-	case ESDM_ES_EXT_PROTO_SELFTEST:
+	case FUZZ_ES_EXT_SELFTEST:
 		if (selftest == fuzz_selftest_errno)
 			expected = -EFAULT;
 		else if (selftest == fuzz_selftest_no_errno)
@@ -331,7 +331,7 @@ static void fuzz_check_answer(uint16_t type, uint32_t length,
 				selftest, rsp->status);
 		break;
 
-	case ESDM_ES_EXT_PROTO_STATUS:
+	case FUZZ_ES_EXT_STATUS:
 		/* Only one too large for the bytes asked for is refused */
 		if (rsp->status && rsp->status != -EMSGSIZE)
 			fuzz_fail("STATUS answered with status %d\n",
@@ -340,7 +340,7 @@ static void fuzz_check_answer(uint16_t type, uint32_t length,
 			fuzz_check_status(rsp);
 		break;
 
-	case ESDM_ES_EXT_PROTO_INFO:
+	case FUZZ_ES_EXT_INFO:
 		if (rsp->status || rsp->rate != FUZZ_RATE ||
 		    rsp->namelen != sizeof(FUZZ_NAME) - 1 ||
 		    memcmp(rsp->name, FUZZ_NAME, rsp->namelen))
@@ -359,7 +359,7 @@ static void fuzz_check_answer(uint16_t type, uint32_t length,
 static void fuzz_send(unsigned int i, const uint8_t *msg, size_t len)
 {
 	static uint8_t answer[ESDM_ES_EXT_PROTO_MSG_MAX + 1];
-	static struct esdm_es_ext_proto_rsp rsp;
+	static struct fuzz_es_ext_rsp rsp;
 	struct pollfd pfd = { .events = POLLIN };
 	uint32_t length = 0;
 	uint16_t type = 0;
@@ -372,7 +372,7 @@ static void fuzz_send(unsigned int i, const uint8_t *msg, size_t len)
 
 	/* What the server has to take for a request, as it is told apart */
 	request = len && len <= ESDM_ES_EXT_PROTO_REQ_MAX &&
-		  !esdm_es_ext_proto_req_unpack(msg, len, &type, &length);
+		  !fuzz_es_ext_req_parse(msg, len, &type, &length);
 
 	/* Refused once the server took the slot for another client */
 	if (send(fuzz_conns[i], msg, len, MSG_NOSIGNAL) != (ssize_t)len) {
@@ -408,8 +408,9 @@ static void fuzz_send(unsigned int i, const uint8_t *msg, size_t len)
 		fuzz_fail(
 			"a message of %zu bytes that is no request was answered\n",
 			len);
+	memset(&rsp, 0, sizeof(rsp));
 	if ((size_t)n > ESDM_ES_EXT_PROTO_MSG_MAX ||
-	    esdm_es_ext_proto_rsp_unpack(answer, (size_t)n, type, length, &rsp))
+	    fuzz_es_ext_rsp_take(answer, (size_t)n, type, length, &rsp))
 		fuzz_fail(
 			"the answer of %zd bytes to a request of type %u for %u bytes is none the ESDM takes\n",
 			n, type, length);
@@ -591,7 +592,7 @@ static void fuzz_seed_request(uint8_t conn, uint16_t type, uint32_t length)
 	uint8_t msg[ESDM_ES_EXT_PROTO_REQ_MAX];
 
 	fuzz_seed_msg(conn, msg,
-		      esdm_es_ext_proto_req_pack(msg, sizeof(msg), type,
+		      fuzz_es_ext_req_pack(msg, sizeof(msg), type,
 						 length));
 }
 
@@ -599,7 +600,10 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 {
 	uint8_t source = fuzz_source_byte(fuzz_get_full, fuzz_selftest_passed,
 					  fuzz_status_object);
-	EsExtRequest req = ES_EXT_REQUEST__INIT;
+	EsdmEsExt__Request req = ESDM_ES_EXT__REQUEST__INIT;
+	EsdmEsExt__GetEntropyRequest get =
+		ESDM_ES_EXT__GET_ENTROPY_REQUEST__INIT;
+	EsdmEsExt__InfoRequest info = ESDM_ES_EXT__INFO_REQUEST__INIT;
 	uint8_t msg[64];
 	uint8_t conn;
 
@@ -609,42 +613,42 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	}
 
 	fuzz_seed_start("get-entropy", source);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_GET_ENTROPY, 32);
+	fuzz_seed_request(0, FUZZ_ES_EXT_GET_ENTROPY, 32);
 
 	fuzz_seed_start("get-entropy-largest", source);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_GET_ENTROPY,
+	fuzz_seed_request(0, FUZZ_ES_EXT_GET_ENTROPY,
 			  ESDM_ES_EXT_PROTO_MAX_DATA);
 
 	fuzz_seed_start("selftest", source);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_SELFTEST, 0);
+	fuzz_seed_request(0, FUZZ_ES_EXT_SELFTEST, 0);
 
 	fuzz_seed_start("status", source);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_STATUS,
+	fuzz_seed_request(0, FUZZ_ES_EXT_STATUS,
 			  ESDM_ES_EXT_PROTO_STATUS_MAX);
 
 	/* Too few bytes for the status of the server: -EMSGSIZE */
 	fuzz_seed_start("status-one-byte", source);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_STATUS, 1);
+	fuzz_seed_request(0, FUZZ_ES_EXT_STATUS, 1);
 
 	fuzz_seed_start("info", source);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_INFO, 0);
+	fuzz_seed_request(0, FUZZ_ES_EXT_INFO, 0);
 
 	/* What the ESDM asks on a new connection, and then for a seed */
 	fuzz_seed_start("esdm-connection", source);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_INFO, 0);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_SELFTEST, 0);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_STATUS,
+	fuzz_seed_request(0, FUZZ_ES_EXT_INFO, 0);
+	fuzz_seed_request(0, FUZZ_ES_EXT_SELFTEST, 0);
+	fuzz_seed_request(0, FUZZ_ES_EXT_STATUS,
 			  ESDM_ES_EXT_PROTO_STATUS_MAX);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_GET_ENTROPY, 48);
+	fuzz_seed_request(0, FUZZ_ES_EXT_GET_ENTROPY, 48);
 
 	/* A source claiming more than it delivers, failing its self test */
 	fuzz_seed_start("source-overclaiming",
 			fuzz_source_byte(fuzz_get_overclaimed,
 					 fuzz_selftest_errno,
 					 fuzz_status_largest));
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_GET_ENTROPY, 32);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_SELFTEST, 0);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_STATUS,
+	fuzz_seed_request(0, FUZZ_ES_EXT_GET_ENTROPY, 32);
+	fuzz_seed_request(0, FUZZ_ES_EXT_SELFTEST, 0);
+	fuzz_seed_request(0, FUZZ_ES_EXT_STATUS,
 			  ESDM_ES_EXT_PROTO_STATUS_MAX);
 
 	/* One returning what is no errno, its status not terminated */
@@ -652,31 +656,38 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 			fuzz_source_byte(fuzz_get_no_errno,
 					 fuzz_selftest_no_errno,
 					 fuzz_status_unterminated));
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_GET_ENTROPY, 32);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_SELFTEST, 0);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_STATUS,
+	fuzz_seed_request(0, FUZZ_ES_EXT_GET_ENTROPY, 32);
+	fuzz_seed_request(0, FUZZ_ES_EXT_SELFTEST, 0);
+	fuzz_seed_request(0, FUZZ_ES_EXT_STATUS,
 			  ESDM_ES_EXT_PROTO_STATUS_MAX);
 
 	fuzz_seed_start("source-failing",
 			fuzz_source_byte(fuzz_get_errno, fuzz_selftest_passed,
 					 fuzz_status_errno));
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_GET_ENTROPY, 32);
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_STATUS,
+	fuzz_seed_request(0, FUZZ_ES_EXT_GET_ENTROPY, 32);
+	fuzz_seed_request(0, FUZZ_ES_EXT_STATUS,
 			  ESDM_ES_EXT_PROTO_STATUS_MAX);
 
 	/* Another version of the protocol, which ends the connection */
 	req.version = ESDM_ES_EXT_PROTO_VERSION + 1;
-	req.type = ES_EXT_TYPE__ES_EXT_INFO;
+	req.request_case = ESDM_ES_EXT__REQUEST__REQUEST_INFO;
+	req.info = &info;
 	fuzz_seed_start("request-other-version", source);
-	fuzz_seed_msg(0, msg, es_ext_request__pack(&req, msg));
-	fuzz_seed_request(0, ESDM_ES_EXT_PROTO_INFO, 0);
+	fuzz_seed_msg(0, msg, esdm_es_ext__request__pack(&req, msg));
+	fuzz_seed_request(0, FUZZ_ES_EXT_INFO, 0);
 
 	/* More bytes than a block holds */
 	req.version = ESDM_ES_EXT_PROTO_VERSION;
-	req.type = ES_EXT_TYPE__ES_EXT_GET_ENTROPY;
-	req.length = ESDM_ES_EXT_PROTO_MAX_DATA + 1;
+	get.length = ESDM_ES_EXT_PROTO_MAX_DATA + 1;
+	req.request_case = ESDM_ES_EXT__REQUEST__REQUEST_GET_ENTROPY;
+	req.get_entropy = &get;
 	fuzz_seed_start("request-too-many-bytes", source);
-	fuzz_seed_msg(0, msg, es_ext_request__pack(&req, msg));
+	fuzz_seed_msg(0, msg, esdm_es_ext__request__pack(&req, msg));
+
+	/* The version and nothing asked */
+	req.request_case = ESDM_ES_EXT__REQUEST__REQUEST__NOT_SET;
+	fuzz_seed_start("request-none", source);
+	fuzz_seed_msg(0, msg, esdm_es_ext__request__pack(&req, msg));
 
 	/* A message longer than any request, and an empty one */
 	memset(msg, 0, sizeof(msg));
@@ -687,9 +698,9 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	/* More clients than slots: the one connected last makes room */
 	fuzz_seed_start("clients-beyond-slots", source);
 	for (conn = 0; conn < FUZZ_CONNS; conn++)
-		fuzz_seed_request(conn, ESDM_ES_EXT_PROTO_INFO, 0);
+		fuzz_seed_request(conn, FUZZ_ES_EXT_INFO, 0);
 	for (conn = 0; conn < FUZZ_CONNS; conn++)
-		fuzz_seed_request(conn, ESDM_ES_EXT_PROTO_SELFTEST, 0);
+		fuzz_seed_request(conn, FUZZ_ES_EXT_SELFTEST, 0);
 
 	*num = fuzz_num_seeds;
 

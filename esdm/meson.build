@@ -85,7 +85,8 @@ if get_option('es_hwrand').enabled() or get_option('es_tpm2').enabled()
 endif
 
 if get_option('es_ext').enabled()
-	esdm_src += files('esdm_es_extsock.c') + es_ext_proto_src
+	esdm_src += files('esdm_es_extsock.c') + es_ext_client_src
+	esdm_src += es_ext_proto_src
 endif
 
 if get_option('es_jent_kernel').enabled()

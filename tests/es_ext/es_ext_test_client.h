@@ -18,8 +18,9 @@
  */
 
 /*
- * A client of the external entropy source protocol for the tests, speaking
- * to a provider as the ESDM does - see esdm_es_ext.h.
+ * A client of the external entropy source protocol for the tests: the one of
+ * the ESDM, esdm_es_ext_client.h, on a connection of its own. Sources of the
+ * test: es_ext_client_src.
  */
 
 #ifndef _ES_EXT_TEST_CLIENT_H
@@ -33,20 +34,32 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "esdm_es_ext_client.h"
 #include "esdm_es_ext_json.h"
 
-/* A byte more than the largest answer, to tell a longer one */
-#define ES_EXT_TEST_CLIENT_RSP_MAX (ESDM_ES_EXT_PROTO_MSG_MAX + 1)
+/* How long an answer may take */
+#define ES_EXT_TEST_CLIENT_TIMEOUT_MS 5000
+
+/* The methods es_ext_test_client_ask() calls */
+enum es_ext_test_call {
+	ES_EXT_TEST_CALL_GET_ENTROPY,
+	ES_EXT_TEST_CALL_SELFTEST,
+	ES_EXT_TEST_CALL_STATUS,
+	ES_EXT_TEST_CALL_INFO,
+};
 
 /* The connection, and the answer es_ext_test_client_ask() got last */
 struct es_ext_test_client {
 	int fd;
-	uint8_t rsp[ES_EXT_TEST_CLIENT_RSP_MAX];
-	struct esdm_es_ext_proto_rsp ans;
+	struct esdm_es_ext_client client;
 	int32_t status;
 	uint32_t bits;
 	const uint8_t *data;
 	size_t datalen;
+	uint8_t buf[ESDM_ES_EXT_PROTO_MAX_RSP_DATA];
+	char name[ESDM_ES_EXT_NAME_MAX];
+	size_t namelen;
+	uint32_t rate;
 };
 
 static inline void es_ext_test_client_close(struct es_ext_test_client *c)
@@ -61,7 +74,7 @@ static inline int es_ext_test_client_open(struct es_ext_test_client *c,
 					  const char *path)
 {
 	struct sockaddr_un addr = { .sun_family = AF_UNIX };
-	/* How long an answer may take */
+	/* For what a test receives itself: the client has its own timeout */
 	struct timeval tv = { .tv_sec = 5 };
 	int ret = 0;
 
@@ -78,48 +91,82 @@ static inline int es_ext_test_client_open(struct es_ext_test_client *c,
 }
 
 /*
- * Send a request of @type for @length bytes and receive the answer into @rsp
- * of @rsplen bytes
- *
- * @return the size of the answer, 0 if the provider closed the connection, a
- *	   negative errno
+ * A request of @call for @length, whatever its values - for what the client
+ * does not send: its size, 0 if it does not fit
  */
-static inline ssize_t es_ext_test_client_request(struct es_ext_test_client *c,
-						 uint16_t type, uint32_t length,
-						 uint8_t *rsp, size_t rsplen)
+static inline size_t es_ext_test_client_pack(uint8_t *req, size_t size,
+					     enum es_ext_test_call call,
+					     uint32_t length)
 {
-	uint8_t req[ESDM_ES_EXT_PROTO_REQ_MAX];
-	size_t reqlen =
-		esdm_es_ext_proto_req_pack(req, sizeof(req), type, length);
-	ssize_t n;
+	EsdmEsExt__GetEntropyRequest get =
+		ESDM_ES_EXT__GET_ENTROPY_REQUEST__INIT;
+	EsdmEsExt__SelftestRequest selftest =
+		ESDM_ES_EXT__SELFTEST_REQUEST__INIT;
+	EsdmEsExt__StatusRequest status = ESDM_ES_EXT__STATUS_REQUEST__INIT;
+	EsdmEsExt__InfoRequest info = ESDM_ES_EXT__INFO_REQUEST__INIT;
 
-	if (!reqlen ||
-	    send(c->fd, req, reqlen, MSG_NOSIGNAL) != (ssize_t)reqlen)
-		return -EIO;
-	n = recv(c->fd, rsp, rsplen, 0);
-	return n < 0 ? -errno : n;
+	get.length = status.max_length = length;
+	return esdm_es_ext_proto_call_pack(
+		req, size,
+		call == ES_EXT_TEST_CALL_GET_ENTROPY ? &get.base :
+		call == ES_EXT_TEST_CALL_SELFTEST	? &selftest.base :
+		call == ES_EXT_TEST_CALL_STATUS	? &status.base :
+						  &info.base);
 }
 
 /*
- * Ask for @type of @length bytes, the answer decoded into @c: its status, 1
- * for no valid answer - none, or the connection closed
+ * Call @call for @length bytes: the status of the answer, 1 for no valid
+ * answer - nothing is taken from it then, nor with an errno for a status
  */
 static inline int es_ext_test_client_ask(struct es_ext_test_client *c,
-					 uint16_t type, uint32_t length)
+					 enum es_ext_test_call call,
+					 uint32_t length)
 {
-	ssize_t n = es_ext_test_client_request(c, type, length, c->rsp,
-					       sizeof(c->rsp));
+	struct esdm_es_ext_client init = ESDM_ES_EXT_CLIENT_INIT;
+	size_t len = 0;
+	int ret = -EINVAL;
 
+	c->client = init;
+	c->client.fd = c->fd;
+	c->client.timeout_ms = ES_EXT_TEST_CLIENT_TIMEOUT_MS;
 	c->data = NULL;
 	c->datalen = 0;
 	c->bits = 0;
-	if (n <= 0 || esdm_es_ext_proto_rsp_unpack(c->rsp, (size_t)n, type,
-						   length, &c->ans))
+	c->namelen = 0;
+
+	switch (call) {
+	case ES_EXT_TEST_CALL_GET_ENTROPY:
+		/* More than the buffer holds is what no ESDM asks for */
+		if (length > sizeof(c->buf))
+			break;
+		len = length;
+		ret = esdm_es_ext_call_get_entropy(&c->client, c->buf, length,
+						   &c->bits);
+		break;
+	case ES_EXT_TEST_CALL_SELFTEST:
+		ret = esdm_es_ext_call_selftest(&c->client);
+		break;
+	case ES_EXT_TEST_CALL_STATUS:
+		if (length > sizeof(c->buf))
+			break;
+		ret = esdm_es_ext_call_status(&c->client, c->buf, length,
+					      &len);
+		break;
+	case ES_EXT_TEST_CALL_INFO:
+		ret = esdm_es_ext_call_info(&c->client, c->name, &c->namelen,
+					    &c->rate);
+		break;
+	default:
+		break;
+	}
+	if (ret)
 		return 1;
-	c->status = c->ans.status;
-	c->bits = c->ans.entropy_bits;
-	c->data = c->ans.datalen ? c->ans.data : NULL;
-	c->datalen = c->ans.datalen;
+
+	c->status = c->client.error;
+	if (!c->status && len) {
+		c->data = c->buf;
+		c->datalen = len;
+	}
 	return c->status;
 }
 
@@ -128,12 +175,12 @@ static inline int es_ext_test_client_info(struct es_ext_test_client *c,
 					  char *name, size_t size,
 					  uint32_t *rate)
 {
-	if (es_ext_test_client_ask(c, ESDM_ES_EXT_PROTO_INFO, 0) ||
-	    c->ans.namelen >= size)
+	if (es_ext_test_client_ask(c, ES_EXT_TEST_CALL_INFO, 0) ||
+	    c->namelen >= size)
 		return -1;
-	*rate = c->ans.rate;
-	memcpy(name, c->ans.name, c->ans.namelen);
-	name[c->ans.namelen] = '\0';
+	*rate = c->rate;
+	memcpy(name, c->name, c->namelen);
+	name[c->namelen] = '\0';
 	return 0;
 }
 
@@ -141,7 +188,7 @@ static inline int es_ext_test_client_info(struct es_ext_test_client *c,
 static inline struct json_object *
 es_ext_test_client_status(struct es_ext_test_client *c, uint32_t length)
 {
-	if (es_ext_test_client_ask(c, ESDM_ES_EXT_PROTO_STATUS, length))
+	if (es_ext_test_client_ask(c, ES_EXT_TEST_CALL_STATUS, length))
 		return NULL;
 	return esdm_es_ext_json_object((const char *)c->data, c->datalen,
 				       ESDM_ES_EXT_PROTO_STATUS_MAX,

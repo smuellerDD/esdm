@@ -20,7 +20,8 @@
 /*
  * The provider server: one thread polling the listening socket and its
  * clients, serving one request at a time - all the callbacks allow, and all
- * the ESDM needs, sending one request at a time.
+ * the ESDM needs, sending one request at a time. A request is a call of a
+ * method of the service EntropySource: esdm_es_ext_*_s.c, one file each.
  */
 
 #define _GNU_SOURCE
@@ -41,52 +42,13 @@
 
 #include "config.h"
 #include "esdm_es_ext.h"
-#include "esdm_es_ext_json.h"
+#include "esdm_es_ext_proto.h"
+#include "esdm_es_ext_server.h"
 #include "esdm_logger.h"
 #include "helper.h"
 #include "memset_secure.h"
 #include "visibility.h"
 #include "esdm_ppoll.h"
-
-struct esdm_es_ext_server {
-	const struct esdm_es_ext_plugin *plugin;
-	void *ctx;
-	bool initialized;
-
-	/* What INFO declares: the name, empty for none, and the rates */
-	char name[ESDM_ES_EXT_NAME_MAX + 1];
-	uint32_t rate;
-	uint32_t plugin_rate;
-
-	/* For STATUS: self test verdict - 1 none yet - and monotonic ns */
-	uint64_t requests;
-	int selftest;
-	uint64_t started;
-
-	int listen_fd;
-	int stop_pipe[2];
-	int clients[ESDM_ES_EXT_MAX_CLIENTS];
-	/* Accepted, monotonic ns */
-	uint64_t client_accepted[ESDM_ES_EXT_MAX_CLIENTS];
-	/* Of root, or of a process of root before - see accept_one() */
-	bool client_root[ESDM_ES_EXT_MAX_CLIENTS];
-	pid_t root_pids[ESDM_ES_EXT_MAX_CLIENTS];
-	unsigned int root_pids_next;
-
-	uid_t allowed_uids[ESDM_ES_EXT_MAX_CLIENT_UIDS];
-	unsigned int allowed_uids_num;
-
-	/*
-	 * The socket file created, so that only that one is removed - by its
-	 * name in its directory, opened once: what is checked and unlinked
-	 * cannot be moved to another directory in between. The bind takes the
-	 * path, so that it shows; one bound elsewhere is not removed.
-	 */
-	int dir_fd;
-	char *file;
-	dev_t dev;
-	ino_t ino;
-};
 
 static void esdm_es_ext_server_close(struct esdm_es_ext_server *server,
 				     unsigned int i)
@@ -229,142 +191,46 @@ static void esdm_es_ext_server_accept(struct esdm_es_ext_server *server)
 	}
 }
 
-/* The self test verdict: 1 for none yet, 0 or a negative errno */
-static const char *esdm_es_ext_server_selftest_name(int selftest)
+/* A request in progress: whose, and whether its answer was sent */
+struct esdm_es_ext_server_call {
+	struct esdm_es_ext_server *server;
+	unsigned int client;
+	bool sent;
+};
+
+/* The closure of every method: send @answer, or without one the error */
+static void esdm_es_ext_server_answer(const ProtobufCMessage *answer,
+				      void *data)
 {
-	if (selftest > 0)
-		return "none";
-	return selftest ? "failed" : "passed";
-}
+	struct esdm_es_ext_server_call *call = data;
+	struct esdm_es_ext_server *server = call->server;
+	uint8_t msg[ESDM_ES_EXT_PROTO_MSG_MAX];
+	/* The client reads one answer per request: it fits its queue */
+	size_t msglen = esdm_es_ext_proto_answer_pack(
+		msg, sizeof(msg), server->error ? server->error : -EIO, answer);
 
-/* The status of the source, NULL for none or one that is no valid status */
-static struct json_object *
-esdm_es_ext_server_plugin_status(struct esdm_es_ext_server *server)
-{
-	char text[ESDM_ES_EXT_STATUS_MAX + 1] = { 0 };
-
-	if (!server->plugin->status_json ||
-	    esdm_es_ext_errno(server->plugin->status_json(server->ctx, text,
-							  sizeof(text))))
-		return NULL;
-
-	return esdm_es_ext_json_object(text, strnlen(text, sizeof(text)),
-				       ESDM_ES_EXT_STATUS_MAX,
-				       ESDM_ES_EXT_STATUS_MAX_DEPTH);
-}
-
-static uint32_t esdm_es_ext_server_rate(const struct esdm_es_ext_server *server)
-{
-	return server->rate != ESDM_ES_EXT_PROTO_RATE_NONE ?
-		       server->rate :
-		       server->plugin_rate;
-}
-
-/*
- * Answer STATUS for at most @length bytes into @data: the fields of the
- * server and the status of the source, which is left out (null) if both do
- * not fit - half a JSON object is none.
- */
-static int esdm_es_ext_server_status(struct esdm_es_ext_server *server,
-				     uint8_t *data, uint32_t length,
-				     uint32_t *datalen)
-{
-	struct json_object *root = json_object_new_object();
-	struct json_object *obj = json_object_new_object();
-	uint32_t rate = esdm_es_ext_server_rate(server);
-	unsigned int i, clients = 0;
-	const char *text;
-	size_t len;
-	int ret = -EMSGSIZE;
-
-	if (!root || !obj) {
-		json_object_put(root);
-		json_object_put(obj);
-		return -ENOMEM;
-	}
-
-	for (i = 0; i < ESDM_ES_EXT_MAX_CLIENTS; i++)
-		clients += server->clients[i] >= 0;
-
-	json_object_object_add(obj, "version", json_object_new_string(VERSION));
-	json_object_object_add(obj, "plugin_api",
-			       json_object_new_int64(server->plugin->version));
-	json_object_object_add(
-		obj, "name",
-		server->name[0] ? json_object_new_string(server->name) : NULL);
-	json_object_object_add(obj, "entropy_rate",
-			       rate != ESDM_ES_EXT_PROTO_RATE_NONE ?
-				       json_object_new_int64(rate) :
-				       NULL);
-	json_object_object_add(obj, "clients", json_object_new_int64(clients));
-	json_object_object_add(obj, "client_slots",
-			       json_object_new_int64(ESDM_ES_EXT_MAX_CLIENTS));
-	json_object_object_add(
-		obj, "requests",
-		json_object_new_int64((int64_t)server->requests));
-	json_object_object_add(
-		obj, "selftest",
-		json_object_new_string(
-			esdm_es_ext_server_selftest_name(server->selftest)));
-	json_object_object_add(
-		obj, "uptime_seconds",
-		json_object_new_int64(
-			(int64_t)((esdm_monotonic_now_ns() - server->started) /
-				  1000000000ULL)));
-	json_object_object_add(root, "server", obj);
-	json_object_object_add(root, "plugin",
-			       esdm_es_ext_server_plugin_status(server));
-
-	for (i = 0; i < 2 && ret; i++) {
-		text = json_object_to_json_string_ext(
-			root, JSON_C_TO_STRING_PLAIN |
-				      JSON_C_TO_STRING_NOSLASHESCAPE);
-		len = text ? strlen(text) : SIZE_MAX;
-		if (len <= length) {
-			memcpy(data, text, len);
-			*datalen = (uint32_t)len;
-			ret = 0;
-		}
-		json_object_object_add(root, "plugin", NULL);
-	}
-
-	json_object_put(root);
-	return ret;
-}
-
-/*
- * Ask the source for @buflen bytes. Its claim must not exceed the data: a
- * source that cannot count its bits is not believed on them either.
- */
-static int esdm_es_ext_server_get(struct esdm_es_ext_server *server,
-				  uint8_t *buf, uint32_t buflen,
-				  uint32_t *entropy_bits)
-{
-	int ret;
-
-	/* A source writing less than asked hands out zeros, not the stack */
-	memset(buf, 0, buflen);
-	ret = server->plugin->get_entropy(server->ctx, buf, buflen,
-					  entropy_bits);
-
-	if (!ret && *entropy_bits > buflen * 8)
-		ret = -EINVAL;
-	return esdm_es_ext_errno(ret);
+	call->sent = msglen && send(server->clients[call->client], msg, msglen,
+				    MSG_DONTWAIT | MSG_NOSIGNAL) ==
+					   (ssize_t)msglen;
+	memset_secure(msg, 0, sizeof(msg));
 }
 
 /* Serve the request of client @i, disconnecting it on an error */
 static void esdm_es_ext_server_serve(struct esdm_es_ext_server *server,
 				     unsigned int i)
 {
+	const ProtobufCServiceDescriptor *desc =
+		&esdm_es_ext__entropy_source__descriptor;
+	struct esdm_es_ext_server_call call = { .server = server,
+						.client = i };
 	/* One byte more than a request, to tell a longer message */
 	uint8_t req[ESDM_ES_EXT_PROTO_REQ_MAX + 1];
-	uint8_t msg[ESDM_ES_EXT_PROTO_MSG_MAX];
-	struct esdm_es_ext_proto_rsp rsp = { 0 };
-	uint32_t length, datalen = 0;
-	uint16_t type;
-	size_t msglen;
+	_Alignas(16) uint8_t buf[ESDM_ES_EXT_PROTO_REQ_MEM];
+	struct esdm_es_ext_proto_mem mem = { .buf = buf, .len = sizeof(buf) };
+	const ProtobufCMethodDescriptor *method = NULL;
+	const ProtobufCMessage *input = NULL;
+	const EsdmEsExt__Request *request;
 	ssize_t n;
-	bool ret = false;
 
 	/* MSG_TRUNC: the size of a longer message, which is no request */
 	n = recv(server->clients[i], req, sizeof(req),
@@ -372,53 +238,54 @@ static void esdm_es_ext_server_serve(struct esdm_es_ext_server *server,
 	if (n < 0 &&
 	    (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
 		return;
-	if (n <= 0 || (size_t)n > ESDM_ES_EXT_PROTO_REQ_MAX ||
-	    esdm_es_ext_proto_req_unpack(req, (size_t)n, &type, &length)) {
+	request = n > 0 && (size_t)n <= ESDM_ES_EXT_PROTO_REQ_MAX ?
+			  esdm_es_ext_proto_req_parse(&mem, req, (size_t)n) :
+			  NULL;
+
+	switch (request ? request->request_case :
+			  ESDM_ES_EXT__REQUEST__REQUEST__NOT_SET) {
+	case ESDM_ES_EXT__REQUEST__REQUEST_GET_ENTROPY:
+		method = protobuf_c_service_descriptor_get_method_by_name(
+			desc, "GetEntropy");
+		input = &request->get_entropy->base;
+		break;
+	case ESDM_ES_EXT__REQUEST__REQUEST_SELFTEST:
+		method = protobuf_c_service_descriptor_get_method_by_name(
+			desc, "Selftest");
+		input = &request->selftest->base;
+		break;
+	case ESDM_ES_EXT__REQUEST__REQUEST_STATUS:
+		method = protobuf_c_service_descriptor_get_method_by_name(
+			desc, "Status");
+		input = &request->status->base;
+		break;
+	case ESDM_ES_EXT__REQUEST__REQUEST_INFO:
+		method = protobuf_c_service_descriptor_get_method_by_name(
+			desc, "Info");
+		input = &request->info->base;
+		break;
+	case ESDM_ES_EXT__REQUEST__REQUEST__NOT_SET:
+	case _ESDM_ES_EXT__REQUEST__REQUEST__CASE_IS_INT_SIZE:
+	default:
+		break;
+	}
+
+	if (!method) {
 		/* Debug only: an allowed client can send these in a loop */
 		if (n > 0)
 			esdm_logger(
 				LOGGER_DEBUG, LOGGER_C_ANY,
 				"External ES provider: invalid request, client disconnected\n");
-		goto out;
+		esdm_es_ext_server_close(server, i);
+		return;
 	}
 
-	rsp.type = type;
-	switch (type) {
-	case ESDM_ES_EXT_PROTO_GET_ENTROPY:
-		rsp.datalen = length;
-		rsp.status = esdm_es_ext_server_get(server, rsp.data, length,
-						    &rsp.entropy_bits);
-		break;
-	case ESDM_ES_EXT_PROTO_STATUS:
-		rsp.status = esdm_es_ext_server_status(server, rsp.data, length,
-						       &datalen);
-		rsp.datalen = datalen;
-		break;
-	case ESDM_ES_EXT_PROTO_INFO:
-		rsp.rate = esdm_es_ext_server_rate(server);
-		rsp.namelen = strlen(server->name);
-		memcpy(rsp.name, server->name, rsp.namelen);
-		break;
-	case ESDM_ES_EXT_PROTO_SELFTEST:
-		/* Without a test the verdict stays none, the answer is 0 */
-		if (server->plugin->selftest) {
-			rsp.status = esdm_es_ext_errno(
-				server->plugin->selftest(server->ctx));
-			server->selftest = rsp.status;
-		}
-		break;
-	}
-
-	/* The client reads one answer per request: it fits its queue */
-	msglen = esdm_es_ext_proto_rsp_pack(msg, sizeof(msg), &rsp);
-	ret = msglen && send(server->clients[i], msg, msglen,
-			     MSG_DONTWAIT | MSG_NOSIGNAL) == (ssize_t)msglen;
-	server->requests += ret;
-
-out:
-	memset_secure(&rsp, 0, sizeof(rsp));
-	memset_secure(msg, 0, sizeof(msg));
-	if (!ret)
+	server->error = 0;
+	server->service.base.invoke(&server->service.base,
+				    (unsigned int)(method - desc->methods),
+				    input, esdm_es_ext_server_answer, &call);
+	server->requests += call.sent;
+	if (!call.sent)
 		esdm_es_ext_server_close(server, i);
 }
 
@@ -568,6 +435,8 @@ int esdm_es_ext_server_alloc(const struct esdm_es_ext_plugin *plugin,
 	s = calloc(1, sizeof(*s));
 	if (!s)
 		return -ENOMEM;
+	s->service = (EsdmEsExt__EntropySource_Service)
+		ESDM_ES_EXT__ENTROPY_SOURCE__INIT(esdm_es_ext_);
 	s->plugin = plugin;
 	s->rate = s->plugin_rate = ESDM_ES_EXT_PROTO_RATE_NONE;
 	s->selftest = 1;

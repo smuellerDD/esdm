@@ -3,7 +3,7 @@ if get_option('esdm-es-ext').enabled()
 				     include_directories('../common') ]
 
 	es_ext_proto_test = executable('es_ext_proto_test',
-		[ 'es_ext_proto_test.c', es_ext_proto_src ],
+		[ 'es_ext_proto_test.c', es_ext_client_src, es_ext_proto_src ],
 		include_directories: include_dirs_es_ext_test,
 		dependencies: protobuf_c_dep,
 	)
@@ -36,7 +36,8 @@ if get_option('esdm-es-ext').enabled()
 	endforeach
 
 	es_ext_lib_test = executable('es_ext_lib_test',
-		[ 'es_ext_lib_test.c', 'es_ext_test_plugin.c' ],
+		[ 'es_ext_lib_test.c', 'es_ext_test_plugin.c',
+		  es_ext_client_src ],
 		include_directories: include_dirs_es_ext_test,
 		link_with: esdm_es_ext_lib.get_static_lib(),
 		dependencies: [ dependency('threads'), json_c_dep, protobuf_c_dep ],
@@ -44,7 +45,8 @@ if get_option('esdm-es-ext').enabled()
 	test('External ES library', es_ext_lib_test, suite: 'es_ext')
 
 	es_ext_provider_test = executable('es_ext_provider_test',
-		[ 'es_ext_provider_test.c', es_ext_proto_src ],
+		[ 'es_ext_provider_test.c', es_ext_client_src,
+		  es_ext_proto_src ],
 		include_directories: include_dirs_es_ext_test,
 		dependencies: [ json_c_dep, protobuf_c_dep ],
 	)
@@ -62,7 +64,8 @@ if get_option('esdm-es-ext').enabled()
 			dependencies: [ cc.find_library('dl', required: false) ],
 		)
 		es_pkcs11_test = executable('es_pkcs11_test',
-			[ 'es_pkcs11_test.c', es_ext_proto_src ],
+			[ 'es_pkcs11_test.c', es_ext_client_src,
+			  es_ext_proto_src ],
 			include_directories: include_dirs_es_ext_test,
 			dependencies: [ dependencies_client,
 					dependency('threads'), json_c_dep ],

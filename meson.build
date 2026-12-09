@@ -153,6 +153,8 @@ include_dirs_server = include_directories([ 'esdm',
 					    'crypto',
 					    'common',
 					    'es-ext',
+					    'es-ext/client',
+					    'es-ext/pb',
 					    'service-egd',
 					    'service-egd/server',
 					    'service-rpc/service',
@@ -172,11 +174,34 @@ include_dirs_egd_client = include_directories([ 'common',
 						'service-egd',
 						'service-egd/client' ])
 
-include_dirs_es_ext = include_directories([ 'common', 'es-ext' ])
+include_dirs_es_ext = include_directories([ 'common', 'es-ext',
+					    'es-ext/client',
+					    'es-ext/pb',
+					    'es-ext/server' ])
 
 # The messages of the external ES protocol, see es-ext/pb/es_ext.proto: in the
 # ESDM and in libesdm_es_ext
-es_ext_proto_src = files('es-ext/es_ext.pb-c.c')
+es_ext_proto_src = files('es-ext/pb/es_ext.pb-c.c')
+
+# The client of that service, in the ESDM: what carries a call, and the
+# methods, one file each
+es_ext_client_src = files([
+	'es-ext/client/esdm_es_ext_client.c',
+	'es-ext/client/esdm_es_ext_get_entropy_c.c',
+	'es-ext/client/esdm_es_ext_info_c.c',
+	'es-ext/client/esdm_es_ext_selftest_c.c',
+	'es-ext/client/esdm_es_ext_status_c.c',
+])
+
+# The provider server of libesdm_es_ext: the methods of the service
+# EntropySource, one file each, and what serves them
+es_ext_server_src = files([
+	'es-ext/server/esdm_es_ext_get_entropy_s.c',
+	'es-ext/server/esdm_es_ext_info_s.c',
+	'es-ext/server/esdm_es_ext_selftest_s.c',
+	'es-ext/server/esdm_es_ext_server.c',
+	'es-ext/server/esdm_es_ext_status_s.c',
+])
 protobuf_c_dep = dependency('libprotobuf-c')
 
 subdirs = [ 'common', 'crypto', 'esdm', 'service-egd',

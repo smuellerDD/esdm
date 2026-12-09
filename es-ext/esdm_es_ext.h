@@ -119,18 +119,19 @@ struct esdm_es_ext_plugin {
  *
  * The ESDM connects to a SOCK_SEQPACKET Unix domain socket and sends one
  * request at a time, each answered by one response: the protobuf messages
- * EsExtRequest and EsExtResponse of es_ext.proto in the ESDM sources, one per
- * message of the socket.
+ * Request and Response of es_ext.proto in the ESDM sources, one per message
+ * of the socket. Both have the version ESDM_ES_EXT_PROTO_VERSION and the
+ * message of one method of the service EntropySource - GET_ENTROPY, SELFTEST,
+ * STATUS, INFO.
  *
- * A request has the version ESDM_ES_EXT_PROTO_VERSION, a type - GET_ENTROPY,
- * SELFTEST, STATUS or INFO - and the bytes asked for: 1 to
- * ESDM_ES_EXT_PROTO_MAX_DATA for GET_ENTROPY, 1 to
- * ESDM_ES_EXT_PROTO_STATUS_MAX for STATUS, else 0.
+ * A request for GET_ENTROPY has the bytes asked for, 1 to
+ * ESDM_ES_EXT_PROTO_MAX_DATA, one for STATUS the largest status taken, 1 to
+ * ESDM_ES_EXT_PROTO_STATUS_MAX bytes.
  *
- * A response has the version and the type of the request, and a status of 0
- * or a negative errno. With status 0 only, it carries for GET_ENTROPY the
- * bytes asked for and their entropy, at most 8 bits per byte; for STATUS a
- * JSON object of 1 to the bytes asked for; for INFO the entropy rate declared
+ * A response is the message that answers the type of the request, or an
+ * error, a negative errno. It carries for GET_ENTROPY the bytes asked for and
+ * their entropy, at most 8 bits per byte; for STATUS a JSON object of 1 to
+ * the bytes taken; for INFO the entropy rate declared
  * (ESDM_ES_EXT_PROTO_RATE_NONE for none) and 0 to ESDM_ES_EXT_NAME_MAX bytes
  * of name.
  *
@@ -147,10 +148,6 @@ struct esdm_es_ext_plugin {
  ******************************************************************************/
 
 #define ESDM_ES_EXT_PROTO_VERSION 1
-#define ESDM_ES_EXT_PROTO_GET_ENTROPY 1
-#define ESDM_ES_EXT_PROTO_SELFTEST 2
-#define ESDM_ES_EXT_PROTO_STATUS 4
-#define ESDM_ES_EXT_PROTO_INFO 5
 #define ESDM_ES_EXT_PROTO_RATE_NONE 0xffffffffU
 #define ESDM_ES_EXT_PROTO_MAX_DATA 512
 
