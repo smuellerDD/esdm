@@ -82,7 +82,11 @@ extern "C" {
 #define ESDM_CUSE_URANDOM_DEVNAME "uesdm"
 #define ESDM_CUSE_URANDOM_DEVICE "/dev/" ESDM_CUSE_URANDOM_DEVNAME
 
-#define ESDM_SHM_STATUS_VERSION 3
+/*
+ * Version of the layout of struct esdm_shm_status: a client rejects a segment
+ * of another version rather than misreading it.
+ */
+#define ESDM_SHM_STATUS_VERSION 2
 
 /*
  * Size of the rendered status report kept in the shared memory segment.
@@ -91,9 +95,6 @@ extern "C" {
  * overflow. With every source enabled it renders about 3.4 KiB; the former
  * 1536 bytes cut the report off for every reader (CUSE ioctl 42, the aux
  * client). Leave headroom for added sources.
- * Growing this changes the layout of struct esdm_shm_status, hence the version
- * bump above - an old client rejects the segment rather than misreading it.
- * Version 3 replaced the one-shot suspend trigger by a generation counter.
  */
 #define ESDM_SHM_STATUS_INFO_SIZE 4096
 

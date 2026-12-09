@@ -224,7 +224,7 @@ server built in test mode or with buildtype=debug only), --benchmark-mode and
     kernel Jitter RNG source is built; a failing start-up of the RPC server
     exits with an error instead of hanging
 
-* Status shared memory segment, version 3. Server and CUSE daemons have to be
+* Status shared memory segment, version 2. Server and CUSE daemons have to be
 updated together:
   - The suspend trigger is a generation counter that only the server writes,
     so that both CUSE daemons see a suspend
