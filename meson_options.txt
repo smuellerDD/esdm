@@ -19,13 +19,12 @@ limit that this value must be in the range between 0 and 256.
 ''')
 
 # Option for: ESDM_JENT_OSR
-option('es_jent_osr', type: 'integer', min: 3, max: 256, value: 3,
+option('es_jent_osr', type: 'integer', min: 3, max: 20, value: 3,
        description:'''Jitter RNG entropy source oversampling rate
 
-The option defines the oversampling multiplier used in jitterentropy.
-This is often adapted to get more conservative entropy estimates.
-Please note, that every increase reduces the output performance
-of this source due to increased internal sampling rounds.
+The oversampling multiplier of jitterentropy, within the range of the
+library. A higher value gives a more conservative entropy estimate and
+a lower output performance.
 ''')
 
 option('es_jent_ntg1', type: 'feature', value: 'disabled',
@@ -38,9 +37,20 @@ platform. Otherwise failing health tests may disable the output of this
 entropy source.
 
 The mode requires jitterentropy 3.7.0 or later with support for secure
-memory. A jitter RNG operated this way is NTG.1 conformant on its own, so
-the seeding strategy selected with 'ais2031_ntg1' lets it seed a DRNG
-without a second entropy source next to it.
+memory. A jitter RNG operated this way is NTG.1 conformant according to
+German AIS 20/31 3.0 from 2024 on its own: a DRNG is considered fully
+seeded once the jitter RNG delivered 240 bits of entropy, in data of at
+least 256 bits in length, to its initial seeding, added up over the
+collections of that seeding. No other entropy source counts for it.
+The mode requires es_jent_entropy_rate=256.
+
+After the initial seeding the ESDM counts every credited entropy source.
+For an NTG.1 claim that rests on the jitter RNG alone, set the entropy
+rate of every other entropy source to 0.
+
+With an older jitterentropy or one without secure memory the build
+succeeds and the mode stays off: the status then does not list
+"NTG.1(2024)".
 ''')
 
 option('es_jent_max_mem', type: 'integer', min: -1, max: 20, value: -1,

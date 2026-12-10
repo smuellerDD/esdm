@@ -245,6 +245,13 @@ if not server_egd and get_option('esdm-cdev-check').enabled()
 	error('esdm-cdev-check checks the kernel module esdm_cdev, which reads the ESDM through its EGD interface - enable esdm-server-egd')
 endif
 
+# NTG.1 rests on the Jitter RNG alone: one collection has to deliver the
+# 240 bits of entropy of the initial seeding and, with the oversampling,
+# the whole seed.
+if get_option('es_jent_ntg1').enabled() and get_option('es_jent_entropy_rate') != 256
+	error('es_jent_ntg1 requires the Jitter RNG to be credited fully - set es_jent_entropy_rate=256')
+endif
+
 if get_option('es_jent_kernel').enabled()
 	dependencies_server += [ dependency('libkcapi', required: true) ]
 endif

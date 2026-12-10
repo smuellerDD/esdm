@@ -121,14 +121,14 @@ absorbs all data without credit. What changes for users:
     crypto backend must provide SHAKE256 (nettle >= 3.6 for the GnuTLS
     backend, Botan >= 3.2); esdm_get_digestsize() always reports 512 bits
 
-* Split the build option ais2031 into ais2031_ntg1 (NTG.1 seeding strategy)
-and ais2031_drg4 (DRG.4.10 reseeding limits), which are selected
-independently; the new ais2031_drg3 applies the oversampling of the entropy
-sources without the reseeding limits. In the NTG.1 seeding strategy the 240
-bits of an entropy source add up over the collections of one seeding, an
-entropy rate of 0 keeps a source out of the strategy, and the Jitter RNG in
-its own NTG.1 mode (es_jent_ntg1 with jitterentropy >= 3.7.0) seeds a DRNG
-alone
+* Replaced the build option ais2031 by ais2031_drg4 (DRG.4.10 reseeding
+limits); the new ais2031_drg3 applies the oversampling of the entropy
+sources without the reseeding limits. The NTG.1 seeding strategy with two
+entropy sources is removed, as a DRG.3 can only be seeded from an NTG.1:
+NTG.1 is reached only through the Jitter RNG in its own NTG.1 mode
+(es_jent_ntg1 with jitterentropy >= 3.7.0), which has to deliver 240 bits
+of entropy, added up over the collections of one seeding, to the initial
+seeding of a DRNG. es_jent_ntg1 requires es_jent_entropy_rate=256
 
 * Entropy sources: no entropy is buffered ahead of a request, the auxiliary
 pool aside. The block buffer of the Jitter RNG is gone with
@@ -139,7 +139,9 @@ collectors (build option, esdm-server --es_jent_instances 1 to 64; by default
 otherwise) serve the seedings of the DRNGs side by side. With jitterentropy
 >= 3.8.0 the known-answer tests of its conditioning component run for every
 collector. A seeding reads the entropy sources in parallel on a system with
-more than one CPU (build option es_parallel_fetch, enabled by default)
+more than one CPU (build option es_parallel_fetch, enabled by default). The
+build option es_jent_osr accepts 3 to 20, the range of jitterentropy, instead
+of 3 to 256
 
 * Kernel Jitter RNG entropy source: the kernel crypto API RNG it reads is
 configurable (build option es_jent_kernel_name, esdm-server
@@ -181,7 +183,6 @@ device busy with another seeding is skipped
     collecting on from the entropy sources
   - fix: esdm_get_seed() returns -EAGAIN when a DRNG lost its seed level
     during the call, and a blocking call waits again, instead of returning 0
-  - Timeouts, ages and reseed intervals use CLOCK_MONOTONIC_COARSE
 
 * Self tests: the self tests of the hash and of the DRNG implementation, and a
 new self test of every entropy source, run at start up, every 10 minutes and
