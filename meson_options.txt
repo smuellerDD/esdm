@@ -541,6 +541,13 @@ esdm-es-pcsc serves the GET CHALLENGE of a smart card (ISO/IEC 7816-4, over
 pcsc-lite) to the ESDM as an external entropy source (es_ext). It declares no
 entropy rate unless started with --entropy_rate. Needs esdm-es-ext.''')
 
+option('es_kmip', type: 'feature', value: 'disabled',
+       description: '''Build esdm-es-kmip, the KMIP entropy source.
+
+It serves the RNG of a KMIP server (RNG Retrieve over TLS) as an external
+entropy source, see esdm-es-kmip(8), without a declared entropy rate. Written
+in Rust with rustls: needs cargo and esdm-es-ext.''')
+
 ################################################################################
 # Linux-kernel jitterentropy Entropy Source
 ################################################################################

@@ -235,8 +235,9 @@ in `tests/es_ebpf_testing/` before crediting the sources. See
 A noise source outside the ESDM is served by a provider process, which
 `esdm-server --es_ext PATH` reads over a Unix domain socket - see
 `esdm-server(8)`, and `libesdm_es_ext(3)` and `es-ext/example/` for writing one.
-`esdm-es-pkcs11(8)` (`es_pkcs11`) and `esdm-es-pcsc(8)` (`es_pcsc`) serve
-PKCS#11 tokens and PC/SC smart cards.
+`esdm-es-pkcs11(8)` (`es_pkcs11`), `esdm-es-pcsc(8)` (`es_pcsc`) and
+`esdm-es-kmip(8)` (`es_kmip`, in Rust) serve PKCS#11 tokens, PC/SC smart cards
+and the RNG of a KMIP server.
 
 ## Testing
 

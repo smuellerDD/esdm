@@ -73,3 +73,53 @@ if get_option('es_pcsc').enabled()
 		install: true
 		)
 endif
+
+# In Rust, against the installed API of the shared library alone
+if get_option('es_kmip').enabled()
+	cargo = find_program('cargo', required: true)
+	esdm_es_kmip = custom_target('esdm-es-kmip',
+		output: 'esdm-es-kmip',
+		input: files([
+			'kmip/Cargo.toml',
+			'kmip/Cargo.lock',
+			'kmip/build.rs',
+			'esdm_es_ext.h',
+			'kmip/src/cli.rs',
+			'kmip/src/client.rs',
+			'kmip/src/kmip.rs',
+			'kmip/src/lib.rs',
+			'kmip/src/main.rs',
+			'kmip/src/status.rs',
+			'kmip/src/ttlv.rs',
+		]),
+		command: [ files('kmip/cargo-build.sh'), cargo, '@INPUT0@',
+			   meson.current_build_dir() / 'kmip-target',
+			   meson.current_build_dir(), meson.current_source_dir(),
+			   '@OUTPUT@' ],
+		depends: esdm_es_ext_lib,
+		console: true,
+		build_by_default: true,
+		install: true,
+		install_dir: get_option('bindir'),
+		install_mode: 'rwxr-xr-x'
+		)
+
+	# The unit tests of the crate: they link nothing of the ESDM
+	test('ES KMIP unit tests', cargo,
+		args: [ 'test', '--locked', '--lib',
+			'--manifest-path', files('kmip/Cargo.toml'),
+			'--target-dir', meson.current_build_dir() / 'kmip-target' ],
+		suite: 'es_ext', timeout: 600)
+
+	# The lints of Cargo.toml, among them no unwrap and no indexing
+	cargo_clippy = find_program('cargo-clippy', required: false)
+	if cargo_clippy.found()
+		test('ES KMIP clippy', cargo,
+			args: [ 'clippy', '--locked', '--all-targets',
+				'--manifest-path', files('kmip/Cargo.toml'),
+				'--target-dir',
+				meson.current_build_dir() / 'kmip-target',
+				'--', '-D', 'warnings' ],
+			suite: 'es_ext', timeout: 600)
+	endif
+endif

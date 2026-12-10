@@ -2353,6 +2353,28 @@
             mesonFlags = prev.mesonFlags ++ [ "-Dais2031_drg3=true" ];
           });
 
+          # The ESDM with esdm-es-kmip, the provider written in Rust: cargo
+          # builds it from the crates Cargo.lock pins, fetched ahead.
+          esdm-kmip = self.packages.${system}.esdm.overrideAttrs (prev: {
+            pname = "esdm-kmip";
+            mesonFlags = prev.mesonFlags ++ [ "-Des_kmip=enabled" ];
+            cargoRoot = "es-ext/kmip";
+            # The cargo hook of nixpkgs has aws-lc-sys, the crypto provider
+            # of rustls, use the AWS-LC that pkg-config finds
+            buildInputs = prev.buildInputs ++ [ pkgs.aws-lc ];
+            cargoDeps = pkgs.rustPlatform.importCargoLock {
+              lockFile = ./es-ext/kmip/Cargo.lock;
+            };
+            nativeBuildInputs = prev.nativeBuildInputs ++ [
+              pkgs.cargo
+              pkgs.clippy
+              pkgs.rustc
+              pkgs.rustPlatform.cargoSetupHook
+              # libclang for bindgen, which reads esdm_es_ext.h
+              pkgs.rustPlatform.bindgenHook
+            ];
+          });
+
           # ais2031_drg3 and ais2031_drg4 exclude each other: the one option
           # skips the reseeding limits the other one configures. The build
           # succeeds if meson refuses the two together, for that reason.

@@ -357,7 +357,7 @@ if get_option('esdm-es-ext').enabled()
 	subdirs += [ 'es-ext' ]
 endif
 
-foreach opt : [ 'es_pkcs11', 'es_pcsc' ]
+foreach opt : [ 'es_pkcs11', 'es_pcsc', 'es_kmip' ]
 	if get_option(opt).enabled() and not get_option('esdm-es-ext').enabled()
 		error(opt + ' builds a provider of libesdm_es_ext - enable esdm-es-ext')
 	endif

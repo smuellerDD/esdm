@@ -47,7 +47,9 @@ tests/es_ebpf_testing (build option es_ebpf_testing)
 (esdm_es_ext.h) serve them over a Unix domain socket in protobuf, and the
 ESDM reads one with esdm-server --es_ext (build options es_ext, es_ext_path,
 es_ext_entropy_rate, es_ext_peer_uid). The providers esdm-es-pkcs11
-(es_pkcs11) and esdm-es-pcsc (es_pcsc, PC/SC smart cards) come with the ESDM.
+(es_pkcs11), esdm-es-pcsc (es_pcsc, PC/SC smart cards) and esdm-es-kmip
+(es_kmip, RNG Retrieve of a KMIP server, written in Rust with rustls) come
+with the ESDM.
 A provider program creates its socket with the mode 0660 (--mode). Note for
 integrators: esdm-server connects again after its privilege drop and has to
 be in the group of the socket then - start it with --groupname and the group
