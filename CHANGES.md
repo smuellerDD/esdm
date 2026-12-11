@@ -88,6 +88,9 @@ its interface and behaviour:
     1024 consecutive deltas instead of 128, so that the 1000 values
     esdm-getrawentropy reads are the consecutive samples of SP800-90B section
     3.1.1; only the debugfs files of the built sources are created
+  - fix: when its interrupt entropy source starts, the ESDM caps the entropy
+    rate of the kernel RNG at 4 bits instead of setting it to 4 bits: a rate
+    of 0 stays 0
 
 * Auxiliary pool: new structure in place of the pools of the ESDM hash. Data
 inserted with entropy go into an input hash, the hash of the ESDM, which

@@ -243,10 +243,12 @@ static int esdm_irq_initialize(void)
 
 	/*
 	 * The presence of the interrupt entropy source implies that the main
-         * entropy source of the kernel random.c is being taken away.
+	 * entropy source of the kernel random.c is being taken away. A cap:
+	 * a lower rate, like one of 0, stays.
 	 */
 	esdm_config_es_krng_entropy_rate_set(
-		ESDM_ES_IRQ_MAX_KERNEL_RNG_ENTROPY);
+		min_uint32(esdm_config_es_krng_entropy_rate(),
+			   ESDM_ES_IRQ_MAX_KERNEL_RNG_ENTROPY));
 
 	esdm_es_add_entropy();
 
