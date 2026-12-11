@@ -66,6 +66,7 @@
   "KMIP": "Key Management Interoperability Protocol",
   "KVM": "Kernel-based Virtual Machine",
   "LFSR": "linear feedback shift register",
+  "LLM": "large language model",
   "LRNG": "Linux Random Number Generator",
   "LSB": "least significant bits",
   "LTO": "link-time optimization",

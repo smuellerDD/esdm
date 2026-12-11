@@ -31,7 +31,7 @@ start
 (seed lock, the DRNG lock for the PR DRNG);
 if (DRNG fully seeded?) then (no)
   :Initial seeding (forced):
-  request 256 bits
+  request 256 bits of entropy
   (384 bits with SP800-90C oversampling)
   from every entropy source;
 else (yes)
@@ -56,7 +56,7 @@ repeat
   :Lock the DRNG
   (throughout for an initial seeding);
   :Add up the entropy of all passes;
-  if (Entropy >= fully seeded level?\n(initial seeding with NTG.1:\n2 entropy sources x 240 bits,\nor the Jitter RNG in its NTG.1\nmode x 240 bits)) then (yes)
+  if (Entropy >= fully seeded level?\n(initial seeding with NTG.1:\n240 bits from the Jitter RNG\nin its NTG.1 mode)) then (yes)
     :DRNG.Seed(T, U),
     mark DRNG fully seeded;
   else (no)

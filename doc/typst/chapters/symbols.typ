@@ -2,6 +2,9 @@
 
 = Symbols <sec:symbols>
 
+The letters $a$, $S$, $U$ and $m$ have more than one meaning. The section or
+equation that an entry names is the place where its meaning applies.
+
 == Operators and Functions <sec:symbols-ops>
 
 / $x || y$: Concatenation of the bit strings $x$ and $y$
@@ -25,13 +28,15 @@
 == Seeding and Data Processing <sec:symbols-seeding>
 
 / $s$: Security strength of the #ac("DRNG", pl: true), 256 bits
-/ $o$: Oversampling in bits: 64 for a reseed, 128 for the initial seed, one
-  bit more in the kernel module (section @sec:dp-irq)
+/ $o$: Oversampling in bits of entropy: 64 for an output block of a
+  conditioning component and for a reseed with prediction resistance, 128
+  for the initial seed, one bit more in the kernel module (section
+  @sec:dp-irq)
 / $"OSR"$: Oversampling rate, the timestamps credited with one bit of
   entropy; `ESDM_ES_OSR` in the kernel module (section @sec:dp-sched-irq)
 / $r$: Timestamps credited with 256 bits of entropy (section @sec:dp-irq)
-/ $b$: Bits the #ac("ESDM") requests from an entropy source: 256, 320 or 384
-  (section @sec:dp-irq)
+/ $b$: Bits that the #ac("ESDM") requests from an entropy source: 256, 320
+  or 384 (section @sec:dp-irq)
 / $t$, $t_n$: Timestamp divided by the #ac("GCD") (section @sec:dp-sched-irq);
   in $T_n$, the current time
 / $d$: Time delta of an #acs("eBPF")-based entropy source (section @sec:dp-ebpf)
@@ -59,21 +64,21 @@
   retirement time (section @sec:dp-aux)
 / $N_A$: Number of blocks of the auxiliary pool, meson option
   `num-aux-blocks` (section @sec:dp-aux)
-/ $c$, $r_A$, $tau$: Entropy the input hash of the auxiliary pool is credited
-  with, its room and the time of its first credit (equation @eq:aux-credit)
+/ $c$, $r_A$, $tau$: Entropy credited to the input hash of the auxiliary
+  pool, its room and the time of its first credit (equation @eq:aux-credit)
 / $o_A$: Oversampling of the auxiliary pool, 64 or 0 bits (section
   @sec:dp-aux)
-/ $y(c)$: Entropy of the block the input hash is closed into (equation
+/ $y(c)$: Entropy of the block into which the input hash is closed (equation
   @eq:aux-yield)
 / $a$, $f$: Maximum age of a block and the fuzz of its retirement, in
   seconds (section @sec:dp-aux)
 / $k_i$, $S_i$, $A_i$: Length of a chunk of output of the auxiliary pool,
   its seed bits from the blocks and the chunk (equation @eq:aux-extract)
-/ $Z$, $g$: Data the XDRBG-256 of the auxiliary pool absorbed without
+/ $Z$, $g$: Data that the XDRBG-256 of the auxiliary pool absorbed without
   credit and the limit of a later credit in bits (section @sec:dp-aux)
 / $"IM"$: Message of the input hash of the auxiliary pool (section
   @sec:dp-aux)
-/ $lambda_"X"$, $lambda_"H"$: Strings that lead data without entropy in the
+/ $lambda_"X"$, $lambda_"H"$: Strings that precede data without entropy in the
   XDRBG-256 and in the input hash of the auxiliary pool (equation
   @eq:aux-stir)
 / $V_n$, $V'_n$: State of an XDRBG-256 after its reseed and after its
@@ -102,10 +107,11 @@
 / $N$: Timestamps collected for one output block, $(256 + o) dot "OSR"$
   (section @sec:90b-3151)
 / $N_"CPU"$: Timestamps in the ring of a #ac("CPU") (section @sec:90b-3151)
-/ $h_"CP"$: Entropy of these timestamps (equation @eq:h-cp)
+/ $h_"CP"$: Entropy of the $N$ timestamps collected for one output block
+  (equation @eq:h-cp)
 / $h_("DRBG"_n)$: Entropy in the state of the #ac("DRBG") after the $n$-th seed
   (equation @eq:h-pool)
-/ $h_"aux pool"$: Entropy the auxiliary pool reports (equation @eq:h-aux)
+/ $h_"aux pool"$: Entropy reported by the auxiliary pool (equation @eq:h-aux)
 / $h_B$: Entropy credited to an output block (equation @eq:h-hash-pools)
 / $h_s$: Entropy in the buffer of an entropy source (equation @eq:h-s)
 / $h_T$: Entropy of the temporary seed buffer (equation @eq:h-t-buffer)
@@ -114,8 +120,8 @@
 / $n_"in"$, $n_"out"$, $italic("nw")$, $h_"in"$, $h_"out"$: Input size,
   output size, narrowest internal width, input entropy and output entropy of
   a conditioning function (section @sec:90b-315)
-/ $P_"high"$, $P_"low"$, $U$, $omega$: Intermediate values of the
-  Output_Entropy function (section @sec:90b-315)
+/ $P_"high"$, $P_"low"$, $n$, $psi$, $U$, $omega$: Intermediate values of
+  the Output_Entropy function (section @sec:90b-315)
 
 == SP 800-90C <sec:symbols-90c>
 
@@ -123,8 +129,5 @@
   (#ac("SP") 800-90C @sp80090c, section 2.6 item 11; section @sec:rbgc)
 / $s + 64$: Fresh entropy for $s$ bits of full-entropy output (#ac("SP")
   800-90C section 2.6 item 11; section @sec:90c-constructions)
-/ $"output_len"$: Output length of a conditioning function, which needs
-  $"output_len" + 64$ bits of entropy for full-entropy output (#ac("SP")
-  800-90C section 3.2.2.2; section @sec:90c-config)
 / $epsilon$: Shortfall of full entropy from one bit per bit, at most
   $2^(-32)$ (section @sec:glossary)

@@ -1,0 +1,44 @@
+// Formal verification report, section "Overview of the Models": the parts
+// of the ESDM and the model that covers each.
+digraph models {
+  graph [rankdir=LR, nodesep=0.2, ranksep=0.6, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF", fontsize=12, fontcolor="#475569"];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=13, color="#334155", fillcolor="#FFFFFF",
+        fontcolor="#0F172A", margin="0.12,0.06"];
+  edge [color="#475569", arrowsize=0.6, fontname="Source Sans 3,",
+        fontsize=12, fontcolor="#475569"];
+
+  subgraph cluster_kernel {
+    label="Linux kernel"; style="rounded"; color="#475569";
+    kcdev [label="esdm_cdev: devices\nEsdmKernelCdev"];
+    kconn [label="esdm_cdev: connections\nEsdmKernelCdevConn"];
+    kes [label="esdm_es: entropy buffer\nEsdmKernelEs"];
+  }
+  subgraph cluster_clients {
+    label="Client processes"; style="rounded"; color="#475569";
+    cuse [label="CUSE frontends\nEsdmCuse"];
+    rpcc [label="RPC client\nEsdmRpcClient"];
+  }
+  subgraph cluster_server {
+    label="esdm-server"; style="rounded"; color="#475569";
+    sup [label="Supervisor\nEsdmSupervisor", fillcolor="#F1F5F9"];
+    rpcs [label="RPC server\nEsdmRpcServer"];
+    egd [label="EGD server\nEsdmEgd"];
+    shm [label="Status in shared memory\nEsdmShmStatus"];
+    drng [label="DRNG manager\nEsdmReseed", fillcolor="#DBEAFE"];
+    st [label="Self test gate\nEsdmSelftest", fillcolor="#DBEAFE"];
+    aux [label="Auxiliary pool\nEsdmAuxPool", fillcolor="#DBEAFE"];
+  }
+
+  cuse -> rpcc;
+  rpcc -> rpcs [label=" requests "];
+  kcdev -> kconn;
+  kconn -> egd [label=" requests "];
+  rpcs -> drng; egd -> drng;
+  drng -> st [label=" gate "];
+  drng -> aux [label=" seed "];
+  kes -> drng [label=" entropy "];
+  shm -> cuse [label=" status ", style=dashed];
+  sup -> rpcs [label=" signals ", style=dashed];
+}

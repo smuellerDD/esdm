@@ -2,13 +2,16 @@
 
 = Thanks <sec:thanks>
 
-Special thanks for input and mathematical support go to DJ Johnston, Yi Mao,
-Sandy Harris, Dr.~Matthias Peter and Quentin Gouchet.
+Special thanks for input and mathematical support go to:
 
-= Source Code Availability <sec:source-code>
+- DJ Johnston
+- Yi Mao
+- Sandy Harris
+- Dr.~Matthias Peter
+- Quentin Gouchet
 
-The source code, the documentation and the test code for all tests described
-here are available at
-#link("https://www.chronox.de/esdm")[`https://www.chronox.de/esdm`] and
-#link("https://github.com/smuellerDD/esdm")[
-`https://github.com/smuellerDD/esdm`.]
+Thanks for contributions to the source code go to:
+
+- Jakub Zelenka
+- Thomas Egerer
+- Piotr Gorski

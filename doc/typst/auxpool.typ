@@ -52,9 +52,9 @@
 #let aux-accounting() = {
   set text(font: sans-font, size: 8pt, fill: ink)
   block(width: 100%, breakable: false, stack(spacing: 14pt,
-    accounting-case([With the oversampling: 576 bits of credited input, of
+    accounting-case([With the oversampling: input credited with 576 bits, of
       them 64 bits of oversampling, for one block], 64),
-    accounting-case([Without the oversampling: 512 bits of credited input
+    accounting-case([Without the oversampling: input credited with 512 bits
       for one block], 0),
   ))
 }

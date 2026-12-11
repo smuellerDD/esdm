@@ -6,4 +6,4 @@
   ("Stephan Müller", "smueller@chronox.de"),
   ("Markus Theil", "theil.markus@gmail.com"),
 )
-#let esdm-date = [ESDM #esdm-version \ #doc-date]
+#let esdm-release = [ESDM #esdm-version]

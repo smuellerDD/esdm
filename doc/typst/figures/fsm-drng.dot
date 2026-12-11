@@ -21,7 +21,7 @@ digraph drng {
   unseeded -> unseeded [label="  seed below  \n  the full level  "];
   unseeded -> fresh [label="  seed reaches  \n  the full level  "];
   fresh -> due [label="  2²⁰ generates, 600 s,  \n  threshold of bits, forced  "];
-  due -> fresh [label="  reseed with  \n  full entropy  "];
+  due -> fresh [label="  full reseed  "];
   due -> due [label="  reseed with  \n  the time only  "];
   due -> spent [label="  maximum of bits,  \n  node DRNG with worker  "];
   spent -> fresh [label="  worker reseeds  "];

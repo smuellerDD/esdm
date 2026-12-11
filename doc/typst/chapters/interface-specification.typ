@@ -6,15 +6,16 @@
 This chapter enumerates the external interfaces of the #ac("ESDM") completely,
 so that other documents can reference them; it is not itself the functional
 specification of an evaluation. The enumeration is the maximum over
-all builds and configurations: an installation offers the subset its
-components bring (section @sec:if-deployment). An external interface is every point at which
+all builds and configurations: an installation offers the subset that its
+components provide (section @sec:if-deployment). An external interface is
+every point at which
 a process, a user or the kernel outside of the component passes data or
-control to a component of the #ac("ESDM"), or obtains data from it. Section
-@sec:interfaces gives the design of the interfaces and its reasons, table
-@tab:interfaces the path that serves each of them. This chapter states for
-each interface its purpose, its use, its parameters with their types and
+control to a component of the #ac("ESDM") or obtains data from it. Section
+@sec:interfaces gives the design of the interfaces and its reasons, and table
+@tab:interfaces gives the path that serves each of them. This chapter states
+for each interface its purpose, its use, its parameters with their types and
 ranges, its effect and its errors.
-It is the one place that specifies the wire formats of the #ac("RPC")
+It is the only place that specifies the wire formats of the #ac("RPC")
 interfaces (section @sec:if-rpc-framing) and of the #ac("EGD") sockets
 (section @sec:if-egd) and the layout of the status segment (section
 @sec:if-shm-layout); the protocol of the external entropy sources is
@@ -26,12 +27,12 @@ its history gives one.
 command, file or parameter within it a number in the order of its definition
 in the source code: IF-RPC-P.4 is the fourth call of the privileged #ac("RPC")
 service. The numbers are those of the release this document describes. The
-source appends a new call, command or field behind the existing ones – a
-rule the comments of the `.proto` files and of
+source appends a new call, command or field after the existing ones – a
+rule that the comments of the `.proto` files and of
 `service-egd/esdm_egd_protocol.h` state –, and a later version of this
-chapter then appends as well, so that the existing numbers keep their
+chapter does the same, so that the existing numbers retain their
 meaning. No test and no check at run time enforces the rule, and the project
-promises no compatibility of the wire protocols across releases (section
+guarantees no compatibility of the wire protocols across releases (section
 @sec:protocol-compat).]
 
 #paragraph[Conventions][An error is a negative `errno` value where an
@@ -43,8 +44,8 @@ paths and #ac("IPC") names; this chapter gives those of a regular build.]
 #paragraph[Structure of the entries][Every section on an interface has the
 same order: the purpose of the interface, the component that implements it
 and the section that describes its design; a table that assigns the
-identifiers; then paragraphs with fixed titles in a fixed order, each only
-where the interface has something to state: _Privilege_
+identifiers; then paragraphs with fixed titles in a fixed order, each
+present only where it applies to the interface: _Privilege_
 (who may use the interface and how this is enforced), _Parameters_ (types and
 ranges), _Effect_, _Errors_ and _Limits_. Where the members of an interface
 differ in all of these – the #ac("RPC") calls, `getrandom()`, single
@@ -139,18 +140,18 @@ this inventory.
 == Interfaces of a Deployment <sec:if-deployment>
 
 The #ac("ESDM") is a toolkit: only the generator is mandatory –
-`esdm-server`, or `libesdm` linked into a program –, and every frontend,
-entropy source, kernel module, library and tool around it can be left out
-without affecting the rest. An interface exists on a system only if the
-component that implements it is built, installed and started, some only with
-an option of the server. A document that references this chapter for a
-product names the configuration of that product and thereby the interfaces
-that apply; those of components that are not installed need neither a
-description nor a test.
+`esdm-server` or `libesdm` linked into a program –, and every frontend,
+entropy source, kernel module, library and tool around it can be omitted
+without affecting the remainder. An interface exists on a system only if the
+component that implements it is built, installed and started; some
+interfaces additionally require an option of the server. A document that
+references this chapter for a product names the configuration of that
+product and thereby the interfaces that apply; the interfaces of components
+that are not installed require neither a description nor a test.
 
-Table @tab:if-conditions states for each interface what brings it into
-existence. The meson options are those of chapter @sec:build-options; the
-kernel modules are built apart from the meson build (section
+Table @tab:if-conditions states for each interface the conditions under which
+it exists. The meson options are those of chapter @sec:build-options; the
+kernel modules are built separately from the meson build (section
 @sec:build-kernel-modules).
 
 #figure(
@@ -160,7 +161,7 @@ kernel modules are built apart from the meson build (section
     table.header([Interface], [Built with], [Present at run time when]),
     [IF-RPC-U, IF-RPC-P], [`esdm-server-rpc` (default)], [`esdm-server`
       runs. A server built with the option opens both sockets and has no
-      option to turn them off],
+      option to disable them],
     [IF-SHM], [Always: it is part of `libesdm`], [A process that called
       `esdm_init` runs, `esdm-server` among them, whether or not a consumer
       reads the segment],
@@ -180,8 +181,8 @@ kernel modules are built apart from the meson build (section
       and `es_pcsc` (off by default)], [A provider program is installed and started],
     [IF-CUSE-RANDOM, IF-CUSE-URANDOM], [`linux-devfiles` (default), which
       needs `esdm-server-rpc`],
-      [`esdm-cuse-random` or `esdm-cuse-urandom` runs. Without it the device
-      file is the one of the kernel],
+      [`esdm-cuse-random` or `esdm-cuse-urandom` runs. Without it, the
+      kernel provides the device file],
     [IF-PROC], [`linux-devfiles`], [`esdm-proc` runs],
     [IF-GETRANDOM], [`linux-getrandom` (default), which needs
       `esdm-server-rpc`], [A process preloads or
@@ -204,45 +205,46 @@ kernel modules are built apart from the meson build (section
       is loaded; it needs IF-EGD],
   )
 },
-  caption: [What brings each interface into existence],
+  caption: [Conditions under which each interface exists],
 ) <tab:if-conditions>
 
 #paragraph[The two interfaces of the server][The #ac("RPC") interface and
-the #ac("EGD") interface of `esdm-server` are each a meson option,
+the #ac("EGD") interface of `esdm-server` each have a meson option,
 `esdm-server-rpc` and `esdm-server-egd`. Both are enabled by default, and a
-build of the server needs at least one of them. A disabled interface is not
+build of the server requires at least one of them. A disabled interface is not
 part of the build: the server contains none of its code and opens none of
 its sockets, and its client library, its socket units and the tests of the
 interface are not built.]
 
-- Without `esdm-server-rpc`, the server serves the #ac("EGD") interface
-  alone and serves it always: on the sockets it is given with `--egd_socket`
-  and `--egd_socket_pr` or by systemd, and on the socket of
-  `esdm-server-egd-socket-path` when it is given neither the regular one nor
-  any socket by systemd.
+- Without `esdm-server-rpc`, the server serves only the #ac("EGD")
+  interface and serves it always: on the sockets passed to it with
+  `--egd_socket` and `--egd_socket_pr` or by systemd, and on the socket of
+  `esdm-server-egd-socket-path` when it receives neither the regular socket
+  nor any socket from systemd.
   `esdm-server.service` then requires `esdm-server-egd.socket`. Neither
-  IF-RPC-U, IF-RPC-P nor IF-LIB-RPCC exists, and what uses IF-LIB-RPCC is
+  IF-RPC-U, IF-RPC-P nor IF-LIB-RPCC exists, and the users of IF-LIB-RPCC are
   not built: `esdm-kernel-seeder` and the provider modules IF-OSSL.1 to
-  IF-OSSL.3. `linux-devfiles` and `linux-getrandom` have to be disabled.
+  IF-OSSL.3. `linux-devfiles` and `linux-getrandom` must be disabled.
   `esdm-tool` and the resume notification of `esdm-server-signal-helper`
   work over IF-EGD (sections @sec:tool-esdm-tool and
   @sec:tool-esdm-server-signal-helper).
 - Without `esdm-server-egd`, the server rejects `--egd_socket` and
   `--egd_socket_pr`. Neither IF-EGD, IF-EGD-PR nor IF-LIB-EGDC exists, the
   provider modules IF-OSSL.4 and IF-OSSL.5 are not built, and the kernel
-  module `esdm_cdev`, which is built apart from meson, finds no server to
-  read.
+  module `esdm_cdev`, which is built separately from meson, finds no server
+  to read from.
 
 === Minimal Configurations <sec:if-minimal>
 
-The following configurations are examples of small installations, each with
-the interfaces it has. In all of them the server takes its entropy from the
-sources that need no further component – the Jitter #acs("RNG"), the
+The following configurations are examples of small installations, each
+listed with its interfaces. In all of them, the server obtains its entropy
+from the sources that require no further component – the Jitter #acs("RNG"), the
 #ac("CPU"), the kernel #acs("RNG") and, where present, `/dev/hwrng` and the
 #ac("TPM") (section @sec:es-overview).
 
-#paragraph[Server with #ac("RPC") clients][`esdm-server`, `esdm-tool` and the
-OpenSSL provider: applications obtain their random numbers through OpenSSL,
+#paragraph[Server with #ac("RPC") clients][The configuration comprises
+`esdm-server`, `esdm-tool` and the OpenSSL provider: applications obtain
+their random numbers through OpenSSL,
 and the administrator uses the tool. No kernel module is loaded, and the
 devices of the kernel and `getrandom()` remain those of the kernel.]
 
@@ -261,15 +263,16 @@ IF-SHM, IF-SIG.1 and IF-SIG.2 for the server, and IF-CLI and IF-ENV for
 `esdm-kernel-seeder` and `esdm-server-signal-helper`, which a build of the
 server with the #ac("RPC") interface always contains (`meson.build`): their
 command lines IF-CLI.6 and IF-CLI.7 exist where they are installed, and
-their other interfaces only where their units are started. IF-SHM exists
-without a reader. Section
-@sec:integration-openssl has the OpenSSL configuration.]
+their other interfaces exist only where their units are started. IF-SHM
+exists without a reader. Section
+@sec:integration-openssl gives the OpenSSL configuration.]
 
-#paragraph[Server and `esdm_cdev`][`esdm-server` with the #ac("EGD")
-interface alone and the kernel module `esdm_cdev`: applications read
+#paragraph[Server and `esdm_cdev`][The configuration comprises `esdm-server`
+with only the #ac("EGD") interface and the kernel module `esdm_cdev`:
+applications read
 `/dev/esdm_random`, `/dev/esdm_urandom` or `/dev/esdm_pr`, for example a
-hypervisor that passes the device to its guests. No daemon besides the
-server runs in user space, and the module needs no kernel patch.]
+hypervisor that passes the device to its guests. No daemon other than the
+server runs in user space, and the module requires no kernel patch.]
 
 ```sh
 meson setup build -Desdm-server-rpc=disabled \
@@ -289,15 +292,15 @@ privileged commands (table @tab:if-egd), IF-EGD.12 to IF-EGD.14 and
 IF-EGD.16. It has no option that sends IF-EGD.15:
 `frontends/tool/backend_egd.c`
 does not call `esdm_egd_client_set_write_wakeup`. Table
-@tab:tool-esdm-tool-egd lists the command behind every option of the tool
-and the options the protocol cannot serve. The status is
-also read from `/proc/esdm` (IF-KMOD-CDEV) and the journal. With
+@tab:tool-esdm-tool-egd lists the command underlying every option of the
+tool and the options that the protocol cannot serve. The status can
+also be read from `/proc/esdm` (IF-KMOD-CDEV) and the journal. With
 `-Desdm-tool=disabled`, the interfaces of the tool do not exist, and
 `esdm-server-signal-helper`, which a build without `esdm-server-rpc` links
 with `libesdm_egd_client`, is the only user of IF-LIB-EGDC.]
 
-#paragraph[Replacement of the kernel interfaces][The delivered default:
-`esdm-server`, the two #ac("CUSE") daemons, `esdm-proc` and
+#paragraph[Replacement of the kernel interfaces][The delivered default
+comprises `esdm-server`, the two #ac("CUSE") daemons, `esdm-proc` and
 `libesdm-getrandom.so`, so that unmodified applications obtain the random
 numbers of the #ac("ESDM") from `/dev/random`, `/dev/urandom` and
 `getrandom()` (section @sec:usage-systemd). This adds IF-CUSE-RANDOM,
@@ -306,10 +309,10 @@ configuration, and the #ac("CUSE") daemons are the readers of IF-SHM.]
 
 #paragraph[A library without a server][A program that links `libesdm` runs
 the generator in its own process and offers IF-LIB-ESDM to itself alone
-(meson option `esdm-server` disabled). Of this chapter IF-LIB-ESDM, IF-ENV,
-IF-SHM, which `esdm_init` creates in every process, IF-ESEXT in a build with
-`es_ext` and a configured socket, and, with the kernel module, IF-KMOD-ES
-apply.]
+(meson option `esdm-server` disabled). The applicable interfaces of this
+chapter are IF-LIB-ESDM, IF-ENV, IF-SHM, which `esdm_init` creates in every
+process, IF-ESEXT in a build with `es_ext` and a configured socket, and,
+with the kernel module, IF-KMOD-ES.]
 
 === When the Kernel Module esdm_es Is Needed <sec:if-when-esdm-es>
 
@@ -317,43 +320,45 @@ None of the configurations above loads `esdm_es`. The module has two
 functions, which can be built separately:
 
 - The interrupt and the scheduler entropy source (sections
-  @sec:irq-processing and @sec:sched-events). They are needed where the
-  other entropy sources do not suffice: on a system without a
-  high-resolution timer of the resolution the Jitter #acs("RNG") requires
-  and without a #ac("CPU") or hardware source the operator credits; where a
-  second non-physical entropy source with an #ac("SP") 800-90B assessment
-  and health tests is required next to the Jitter #acs("RNG"), as for
-  requirement NTG.1.4 of #ac("AIS") 20/31 @ais2031, which asks for at least
-  240 bits of min-entropy from each of two different noise sources that
-  employ different principles to provide randomness (section
-  @sec:ntg1-2022 states how the #ac("ESDM") is configured for it); and where
-  entropy is wanted early in the boot, before user space starts, which only
-  a source in the kernel collects. They require a patched kernel: the hooks
-  of `kernel/esdm_es/` have to be applied to the kernel the module is built
-  for. On a kernel that cannot be patched, the #ac("eBPF") entropy sources
+  @sec:irq-processing and @sec:sched-events). They are needed in three
+  cases, in which the other entropy sources do not suffice. The first is a
+  system without a high-resolution timer of the resolution the Jitter
+  #acs("RNG") requires and without a #ac("CPU") or hardware source the
+  operator credits. The second is the requirement of a second non-physical
+  entropy source with an #ac("SP") 800-90B assessment and health tests next
+  to the Jitter #acs("RNG"). An example is requirement NTG.1.4 of #ac("AIS")
+  20/31 @ais2031, which requires at least 240 bits of min-entropy from each
+  of two different noise sources that employ different principles to
+  provide randomness. Section @sec:ntg1-2022 states how the #ac("ESDM") is
+  configured for it. The third is entropy that is required early during
+  boot, before user space starts, which only a source in the kernel
+  collects. The two entropy sources require a patched kernel: the hooks of
+  `kernel/esdm_es/` must be applied to the kernel for which the module is
+  built. On a kernel that cannot be patched, the #ac("eBPF") entropy sources
   (section @sec:ebpf) observe the same events with a stock kernel and
   without a module.
 - The system events (section @sec:vm-clone): the module reports a restored
   snapshot or a clone of a virtual machine, a suspend, a resume and a
   shutdown to the server. It is needed on a virtual machine that may be
-  cloned or restored from a snapshot, as nothing else tells the server that
-  its state exists twice; for suspend and resume alone the units of
-  `esdm-server-signal-helper` do the same. Built without its entropy sources
-  (`BUILD_ES_IRQ=0 BUILD_ES_SCHED=0`), the module needs no kernel patch.
+  cloned or restored from a snapshot, because no other mechanism informs the
+  server that its state exists twice; for suspend and resume alone, the
+  units of `esdm-server-signal-helper` serve the same purpose. Built without
+  its entropy sources (`BUILD_ES_IRQ=0 BUILD_ES_SCHED=0`), the module
+  requires no kernel patch.
 
 The module is not needed on a system whose other entropy sources deliver the
 entropy the configuration requires and that is neither cloned nor restored.
-With the module loaded, IF-KMOD-ES is added to the interfaces. Its device is
-opened with `CAP_SYS_ADMIN` only (IF-KMOD-ES.12); the server opens it before
-it drops its privileges.
+With the module loaded, IF-KMOD-ES is added to the interfaces. Its device
+can be opened only with `CAP_SYS_ADMIN` (IF-KMOD-ES.12); the server opens it
+before it drops its privileges.
 
 == Verification <sec:if-verification>
 
-Table @tab:if-verification names for each interface what verifies the
-behavior this chapter specifies: the suites of `meson test` (section
+Table @tab:if-verification names for each interface the means that verify
+the behavior this chapter specifies: the suites of `meson test` (section
 @sec:test-suite), the fuzzing harnesses (section @sec:fuzzing), the
 TLA+ models (section @sec:fv-overview) and the virtual machine
-tests (table @tab:vm-tests). A dash states that the interface has none.
+tests (table @tab:vm-tests). A dash indicates that the interface has none.
 Section @sec:test-gaps states which of the tests the continuous integration
 does not run.
 
@@ -373,17 +378,18 @@ does not run.
       [`live_*`],
     [IF-PROC], [`proc`], [–], [–], [–],
     [IF-GETRANDOM], [`getrandom`], [–], [–], [–],
-    [IF-LIB-ESDM], [`core`], [`esdm_lib_fuzz`], [@sec:fv-reseed,
+    [IF-LIB-ESDM], [`core`, `security`], [`esdm_lib_fuzz`], [@sec:fv-reseed,
       @sec:fv-selftest, @sec:fv-aux], [–],
     [IF-LIB-RPCC], [`rpc_client`], [`rpc_client_fuzz`], [@sec:fv-rpc-client],
       [–],
     [IF-LIB-AUX], [`aux-client`], [–], [@sec:fv-shm-status], [–],
     [IF-LIB-EGDC], [`egd`], [`egd_client_fuzz`], [–], [–],
-    [IF-OSSL], [`openssl-rand-provider`], [`ossl_rng_prov_fuzz`,
+    [IF-OSSL], [`openssl-rand-provider`, `security`], [`ossl_rng_prov_fuzz`,
       `ossl_rng_prov_pr_fuzz`, `ossl_seed_src_prov_fuzz`,
       `ossl_egd_prov_fuzz`, `ossl_egd_prov_pr_fuzz`], [–], [`egd_openssh`],
     [IF-SHM], [`cuse`, `aux-client`], [–], [@sec:fv-shm-status], [–],
-    [IF-KMOD-ES], [`es`, `core`], [–], [@sec:fv-kernel-es], [`live_*`,
+    [IF-KMOD-ES], [`es`, `core`, `kernel_health`], [–], [@sec:fv-kernel-es],
+      [`live_*`,
       `events_*`],
     [IF-KMOD-CDEV], [`esdm_cdev`], [–], [@sec:fv-kernel-cdev,
       @sec:fv-kernel-cdev-conn], [`cdev_*`],
@@ -411,13 +417,13 @@ format, the limits and the errors of the transport that all calls share.
 
 A call is one request datagram answered by one response datagram. The request
 names the call by its index in the service definition, which is the number of
-the call in the tables below less one. All messages are protobuf messages of
+the call in the tables below minus one. All messages are protobuf messages of
 `service-rpc/service/pb/unpriv_access.proto`, `priv_access.proto` and
 `common.proto`. `EmptyRequest` has no fields. Every response carries the field
 `ret`: 0 or a positive count on success, a negative `errno` value on error.
 The handlers are the functions `esdm_rpc_<call>` in
-`service-rpc/server/esdm_rpc_<call>_s.c`, the client functions the functions
-`esdm_rpcc_<call>` of `esdm_rpc_client.h` (IF-LIB-RPCC).
+`service-rpc/server/esdm_rpc_<call>_s.c`; the client functions are the
+functions `esdm_rpcc_<call>` of `esdm_rpc_client.h` (IF-LIB-RPCC).
 
 === Unprivileged Service <sec:if-rpc-u>
 
@@ -472,9 +478,9 @@ Table @tab:if-rpc-u lists the 15 calls of the service `UnprivAccess`.
 sets the mode of a socket it binds to 0666 (`esdm_rpcs_unpriv_init`), and the
 delivered systemd socket unit `esdm-server-unpriv.socket` sets the same
 mode. The server does not change the mode of a socket systemd passes to it,
-so that the setting of the unit holds. The calls of this service change
-neither the entropy accounting nor the settings of the #ac("ESDM"), which
-is why they need no privilege; IF-RPC-U.8 inserts data without crediting
+so that the setting of the unit remains in effect. The calls of this service
+change neither the entropy accounting nor the settings of the #ac("ESDM")
+and therefore require no privilege; IF-RPC-U.8 inserts data without crediting
 entropy.]
 
 #paragraph[Parameters][Five messages serve several calls.
@@ -485,13 +491,14 @@ and at least 1. `StatusResponse` has `int32 ret` and `string buffer`.
 using it always set `ret` to 0. `GetRandomBytesRequest` has `uint64 len`, the
 number of bytes requested. `RandValResponse` has `int64 ret` and
 `bytes randval`: `ret` is the number of bytes in `randval`, a negative `errno`
-value, or the negated maximum of `len`, by which the server asks the client to
-request less. A negated maximum is below -255 and therefore no `errno`
+value or the negated maximum of `len`, by which the server indicates that
+the client is to request less. A negated maximum is below -255 and
+therefore no `errno`
 value. The limits of `len` follow from the size of a datagram (table
 @tab:if-rpc-limits).]
 
 #paragraph[Errors][The paragraphs below state the values of `ret` per call.
-Three rules generate them, and the lists of the calls are complete with
+Three rules determine them, and the lists of the calls are complete with
 them:]
 
 - A call that only reads a value of the #ac("ESDM") (IF-RPC-U.2, IF-RPC-U.3,
@@ -504,13 +511,16 @@ them:]
 - A call that delivers random numbers or seed data (IF-RPC-U.4 to
   IF-RPC-U.7) returns the return value of the function of `libesdm` it
   calls, without the waiting those functions do in a process of its own.
-  These functions return `-EAGAIN` when the caller is to ask again;
-  `-EOPNOTSUPP` when the #ac("ESDM") gives no output – the self tests of the
-  cryptographic implementations have not passed or have failed, the server
-  shuts down (`esdm_fini`), or, for the calls that do not check it first,
-  the #ac("ESDM") is not operational, also when it stopped being so between
-  the check of a request and its generation –\; and `-EFAULT` when the
-  #ac("DRNG") fails to generate (`esdm_drng_get` in `esdm/esdm_drng_mgr.c`).
+  These functions return three errors. `-EAGAIN` tells the caller to repeat
+  the request. `-EOPNOTSUPP` reports that the #ac("ESDM") delivers no
+  output: the self tests of the cryptographic implementations have not
+  passed or have failed, the server shuts down (`esdm_fini`) or, for the
+  calls that do not check it first, the #ac("ESDM") is not operational. The
+  last case includes an #ac("ESDM") that ceased to be operational between
+  the check of a request and its generation. `-EFAULT` reports that the
+  #ac("DRNG") fails to generate or, at a reseed interval of zero seconds,
+  that its seed operation failed (`esdm_drng_get` in
+  `esdm/esdm_drng_mgr.c`).
   A request for 0 bytes is answered with 0 or with one of these errors.
 
 #par(first-line-indent: 0pt)[Every handler also answers `-EFAULT`, or the
@@ -521,8 +531,8 @@ request that does not decode closes the connection before a handler runs
 #paragraph[IF-RPC-U.1 RpcStatus][Obtains the status of the #ac("ESDM") as
 text (section @sec:status). The handler calls `esdm_status`. `ret` is 0, or
 `-EMSGSIZE` if the text did not fit into `maxlen` bytes, in which case
-`buffer` holds the text as far as it fit – text stays readable when it ends
-early –, or `-ENOMEM`. The client function
+`buffer` holds the part of the text that fit – text remains readable when
+it ends early –, or `-ENOMEM`. The client function
 requests `ESDM_RPC_MAX_STATUS` bytes and reports `-EMSGSIZE` as well if the text
 does not fit into the buffer of its caller.]
 
@@ -543,20 +553,20 @@ bytes generated, which may be less than `len`\; -65,512 for a larger `len`\;
 by the rule above.
 `esdm_rpcc_get_random_bytes_full`
 splits a request, repeats it after `-EAGAIN` with waits of 1 to 16 ms and
-returns once all bytes are delivered; the `_timeout` variant gives up with
-`-ETIMEDOUT` after the time its caller sets, the `_noblock` variant issues
-one call and returns `-EAGAIN`.]
+returns once all bytes are delivered; the `_timeout` variant aborts with
+`-ETIMEDOUT` after the time set by its caller, and the `_noblock` variant
+issues one call and returns `-EAGAIN`.]
 
 #paragraph[IF-RPC-U.5 RpcGetRandomBytesPr][Obtains random numbers from the
 prediction resistance #ac("DRNG"), which reseeds before it generates and
-delivers no more data than its entropy sources just provided (section
+delivers no more data than its entropy sources have just provided (section
 @sec:components gives the bound). `len` is 0 to
 `ESDM_RPC_MAX_PR_REQUEST_SIZE` (32). The handler calls
 `esdm_get_random_bytes_pr_noblock`. `ret` is the number of bytes generated,
-which may be less than `len`\; `-EINVAL` for a larger `len`, as the negated
-maximum would read as an `errno` value\; `-EAGAIN` while the
+which may be less than `len`\; `-EINVAL` for a larger `len`, because the
+negated maximum would be read as an `errno` value\; `-EAGAIN` while the
 #ac("ESDM") is not operational, while another prediction resistance request
-is in progress, when the entropy sources delivered nothing, and for a peer
+is in progress, when the entropy sources delivered nothing and for a peer
 other than root during the 3 seconds a root peer that received `-EAGAIN`
 has the next turn\; `-EOPNOTSUPP` and `-EFAULT` by the rule above. Section
 @sec:rpc gives the reasons for the limit of 32 bytes, for the single request
@@ -572,29 +582,29 @@ for a larger `len`\; `-EAGAIN` when all #ac("DRNG", pl: true) wait for their
 reseed\; `-EOPNOTSUPP`, here also while the #ac("ESDM") is not operational,
 and `-EFAULT` by the rule above. `esdm_rpcc_get_random_bytes` returns the
 bytes delivered so
-far, or `-EAGAIN` if there are none.]
+far or `-EAGAIN` if there are none.]
 
 #paragraph[IF-RPC-U.7 RpcGetSeed][Obtains seed data directly from the
 entropy sources for a #ac("DRNG") of the caller. The request has
 `uint64 len`, the size of the buffer of the caller, 8 to 65,512, and
 `uint32 flags`, a bit mask of `ESDM_GET_SEED_NONBLOCK` (0x1) and
 `ESDM_GET_SEED_FULLY_SEEDED` (0x2, the #ac("DRNG") of the caller is already
-fully seeded and asks for the regular instead of the initial amount of
+fully seeded and requests the regular instead of the initial amount of
 entropy). The handler calls `esdm_get_seed` and always adds
 `ESDM_GET_SEED_NONBLOCK`. On success, `ret` is the number of bytes in
 `randval`, which holds a 64-bit word with this number, a 64-bit word with
-the entropy of the seed in bits, and the seed buffer. `ret` is -65,512 for a
+the entropy of the seed in bits and the seed buffer. `ret` is -65,512 for a
 larger `len`\; `-EINVAL` for a `len` below 8\; `-EMSGSIZE` for a buffer too
 small for the seed, with the required size as a 64-bit word in `randval`\;
 `-EAGAIN` while another seed request is in progress or not all
 #ac("DRNG", pl: true) are fully seeded\; `-EOPNOTSUPP` unless the self tests
 of the cryptographic implementations passed, and during the shutdown of the
 server. One seed request is served at a time, because the collection is slow
-and concurrent requests could keep the server from its other clients
+and concurrent requests could keep the server from serving its other clients
 (`esdm_get_seed`). The #ac("DRNG", pl: true) of the #ac("ESDM") have
 precedence over the caller: the call does not collect while one of them is
-not fully seeded. Once the collection began, a #ac("DRNG") that loses its
-seed level only ends it: the call returns what was collected until then,
+not fully seeded. Once the collection has begun, a #ac("DRNG") that loses its
+seed level merely ends it: the call returns the data collected until then,
 with the entropy stated in the second word, which may be 0.
 `esdm_rpcc_get_seed` repeats the call after `-EAGAIN` unless its caller set
 `ESDM_GET_SEED_NONBLOCK`.]
@@ -602,7 +612,7 @@ with the entropy stated in the second word, which may be 0.
 #paragraph[IF-RPC-U.8 RpcWriteData][Inserts data into the auxiliary pool
 without crediting entropy. The request has `bytes data` of at most 65,512
 bytes. The handler calls `esdm_pool_insert_aux` with an entropy of 0. `ret`
-is 0\; `-EFAULT` for a request without data, which is one without the field
+is 0\; `-EFAULT` for a request without data, that is, without the field
 `data` or with an empty one, as protobuf-c 1.5.2 decodes both to a `NULL`
 pointer @protobuf-c-lib\; `-EINVAL` for more than 65,512
 bytes\; otherwise the error of the insertion. `esdm_rpcc_write_data` splits
@@ -614,7 +624,7 @@ report. The handler calls `esdm_avail_entropy_aux`\; `val` is the entropy in
 bits. No error.]
 
 #paragraph[IF-RPC-U.10 RpcGetPoolsize][Obtains the size of the auxiliary
-pool, the value of the file `poolsize`: the most entropy the pool reports,
+pool, the value of the file `poolsize`: the maximum entropy the pool reports,
 512 bits for each of its blocks (section @sec:aux-rate). The handler calls
 `esdm_avail_poolsize_aux`\; `val` is the size in bits. No error.]
 
@@ -634,24 +644,24 @@ two reseeds of a #ac("DRNG"), the value of the file
 `ret` is 0 with the status in `buffer`\; with an
 empty `buffer`, `-EAGAIN` while the entropy source is not initialized,
 `-ENOENT` in a build with a Jitter #acs("RNG") library older than 3.7.0,
-which has no such function, the error of `jent_status`, or `-ENOMEM`. The
+which has no such function, the error of `jent_status` or `-ENOMEM`. The
 client function reports `-EMSGSIZE` if the status does not fit into the
 buffer of its caller.]
 
 #paragraph[IF-RPC-U.14 RpcStatusJson][Obtains the status of the #ac("ESDM")
-as #ac("JSON") document (section @sec:status). The handler calls
+as a #ac("JSON") document (section @sec:status). The handler calls
 `esdm_status_json`. `ret` is 0\; `-EMSGSIZE` if the document did not fit into
 `maxlen` bytes, with an empty `buffer`, as a truncated document cannot be parsed\;
 or `-ENOMEM`.]
 
 #paragraph[IF-RPC-U.15 RpcDrngStatusJson][Obtains the status of one
-#ac("DRNG") instance as #ac("JSON") object. The request has `uint32 maxlen`
-as in `StatusRequest`, `uint32 node`, the node whose instance is asked for,
+#ac("DRNG") instance as a #ac("JSON") object. The request has `uint32 maxlen`
+as in `StatusRequest`, `uint32 node`, the node whose instance is requested,
 and `bool prediction_resistance`, which selects the prediction resistance
 instance and makes the server ignore `node`. The handler calls
 `esdm_status_drng_json` or `esdm_status_drng_pr_json`. `ret` is 0\;
-`-ENODEV` for a node without an instance, by which a client walking the
-nodes finds their end\; `-EMSGSIZE` as for IF-RPC-U.14\; or `-ENOMEM`.]
+`-ENODEV` for a node without an instance, by which a client iterating over
+the nodes detects their end\; `-EMSGSIZE` as for IF-RPC-U.14\; or `-ENOMEM`.]
 
 === Privileged Service <sec:if-rpc-p>
 
@@ -685,10 +695,10 @@ Table @tab:if-rpc-p lists the 8 calls of the service `PrivAccess`.
 , caption: [Calls of the privileged #ac("RPC") service `PrivAccess`])
 <tab:if-rpc-p>
 
-#paragraph[Privilege][A socket the server binds itself gets the mode 0600
-with `chmod()` (`esdm_rpcs_interfaces_init`). The server issues no
-`chown()`: the owner is the user the server runs as when it binds the
-socket, which is root, as the server is started as root and binds before it
+#paragraph[Privilege][A socket that the server binds itself receives the
+mode 0600 with `chmod()` (`esdm_rpcs_interfaces_init`). The server issues no
+`chown()`: the owner is the user the server runs as when it binds the socket,
+which is root, because the server is started as root and binds before it
 drops its privileges (IF-CLI.1). A socket systemd passes to the server
 keeps the mode and the owner of its unit, which the server does not change;
 the delivered unit `esdm-server-priv.socket` sets `SocketMode=0600` and
@@ -704,12 +714,12 @@ precedes `-EPERM` (IF-RPC-P.2).]
 with the field `int32 ret`.]
 
 #paragraph[IF-RPC-P.1 RpcRndAddToEntCnt][Credits entropy to data that was
-inserted without entropy before, as the #ac("IOCTL") `RNDADDTOENTCNT` does;
-the call exists for compatibility with that #ac("IOCTL"), and IF-RPC-P.2 is
-the preferred way to credit entropy. The
+previously inserted without entropy, as the #ac("IOCTL") `RNDADDTOENTCNT`
+does; the call exists for compatibility with that #ac("IOCTL"), and
+IF-RPC-P.2 is the preferred means of crediting entropy. The
 request has `uint32 entcnt`, the entropy in bits. The handler calls
 `esdm_pool_add_entropy`, which raises the credit of the input hash of the
-pool, where such data waits (section @sec:dp-aux): in total by at most the
+pool, where such data is held (section @sec:dp-aux): in total by at most the
 size of a block (`esdm_get_digestsize`, 512 bits) until further such data
 is inserted, and by no more than the input hash has room for. With the
 #ac("SP") 800-90C oversampling in effect, the pool reports 64 bits less. 0
@@ -720,7 +730,7 @@ its closing into a block, its retirement, a failure of the hash or
 
 #paragraph[IF-RPC-P.2 RpcRndAddEntropy][Inserts data into the auxiliary pool
 and credits it with entropy, as the #ac("IOCTL") `RNDADDENTROPY` does. It
-is the preferred way to credit entropy: the entropy is stated for the data
+is the preferred means of crediting entropy: the entropy is stated for the data
 it belongs to and is credited in one step (section @sec:aux-injecting). The
 request has `bytes randval` of at most 65,512 bytes and `uint32 entcnt`, the
 entropy claimed in bits, at most 8 bits per byte of data. The handler calls
@@ -764,10 +774,10 @@ request reseeds its #ac("DRNG") before it is served. `ret` is 0 or
 `uint32 es_state` – each 0 for a test that has not run, 1 for passed, 2 for
 failed –, `uint32 es_sources`, the number of entropy sources tested, and
 `uint32 es_failures`, the number of those that failed. `ret` is 0 if every
-self test passed and the #ac("ESDM") hands out random numbers\; `-EPERM`\;
+self test passed and the #ac("ESDM") delivers random numbers\; `-EPERM`\;
 the error of the failing test\; `-EOPNOTSUPP` if this run passed but an
-earlier failure of the cryptographic self tests still holds the output
-back.]
+earlier failure of the cryptographic self tests still withholds the
+output.]
 
 #paragraph[IF-RPC-P.8 RpcSetEsRate][Sets the entropy rate of an entropy
 source, for tests. The request has `string es`, the name of the entropy
@@ -776,9 +786,9 @@ source as the status reports it, compared without regard to case – `CPU`,
 `KernelJitterRNG`, `KernelRNG`, `LinuxHWRand`, `Scheduler`, `SchedulerEBPF`,
 `TPM2.0` – or `all`, and `uint32 rate`, the entropy in bits per 256 bits of
 data. `ret` is `-EPERM`\; `-EOPNOTSUPP` unless the server was built with the
-meson option `testmode` or the build type `debug`, as the call takes entropy
-away from the #ac("ESDM"), for which only tests have a reason\; in such a
-build 0, or `-EINVAL` for an unknown name, the empty one included. A request
+meson option `testmode` or the build type `debug`, as the call removes
+entropy from the #ac("ESDM"), for which only tests have a reason\; in such a
+build 0, or `-EINVAL` for an unknown name, including the empty one. A request
 without the field `es` decodes to the empty name @protobuf-c-lib\; the
 handler answers a name pointer of `NULL` with `-EFAULT`, which no datagram
 causes. The client function returns `-EINVAL` for a missing name without
@@ -788,7 +798,7 @@ sending the request.]
 
 #paragraph[Framing][One datagram carries one message: a header followed by
 the protobuf message (`service-rpc/service/esdm_rpc_protocol.h`). The header
-is the one of protobuf-c-rpc (section @sec:rpc).]
+is the protobuf-c-rpc header (section @sec:rpc).]
 
 ```c
 struct esdm_rpc_proto_cs_header {	/* client to server */
@@ -816,12 +826,12 @@ in little-endian byte order:]
 
 - `request_id`: an identifier the server copies into the response without
   interpreting it. The client library numbers the requests of each of its
-  connections, starting with 1, and takes a response for the answer to its
+  connections, starting with 1, and accepts a response as the answer to its
   request only if it repeats the `request_id` and the `method_index` of that
   request. Another client may send any value. A connection carries one
   request at a time, so that the next response is the answer; the two
   repeated values let the client detect a connection on which requests and
-  responses are out of step instead of handing out the answer to another
+  responses no longer correspond instead of returning the answer to another
   request.
 
 - `status_code`, response only: 0 for success
@@ -832,10 +842,10 @@ in little-endian byte order:]
   and the connection is closed. The value 2 is defined and
   never sent.
 
-#paragraph[Messages][The messages are those of the `.proto` files; the
+#paragraph[Messages][The messages are those of the `.proto` files;
 sections @sec:if-rpc-u and @sec:if-rpc-p state their fields per call. The
 three random number calls, for example, share one request and one response
-(`unpriv_access.proto`), and a privileged call has messages of its own
+(`unpriv_access.proto`), and a privileged call has its own messages
 (`priv_access.proto`):]
 
 ```protobuf
@@ -888,10 +898,10 @@ The size of a datagram is bounded so that server and client receive every
 message into one buffer of fixed size per thread, which they wipe after each
 request, instead of allocating memory per message (`esdm_rpcs_reqbuf`). The
 three smaller sizes follow from it: the response header, 8 bytes reserved
-for what a message holds besides its data field
+for the content of a message besides its data field
 (`ESDM_RPC_MAX_INTERNAL_MSG_HEADER_SIZE`), and the up to
-15 bytes a status response spends on its two field headers and a negative
-return code, so that also a status with an error fits into one message
+15 bytes a status response uses for its two field headers and a negative
+return code, so that a status with an error also fits into one message
 (`service-rpc/service/esdm_rpc_service.h`). A larger request is not refused
 on the wire but answered with the maximum (IF-RPC-U.4), and the client
 library splits it. The bound of one call, three times six receive timeouts,
@@ -912,7 +922,7 @@ repetitions; the table states what each bounds.]
     [`ESDM_RPC_MAX_MSG_SIZE`], [65,536], [Largest datagram, header
       included],
     [`ESDM_RPC_MAX_INTERNAL_MSG_SIZE`], [65,520], [Largest protobuf message
-      in either direction: the datagram less the 16 bytes of the response
+      in either direction: the datagram minus the 16 bytes of the response
       header],
     [`ESDM_RPC_MAX_DATA`], [65,512], [Largest byte or text field of a
       message],
@@ -938,15 +948,15 @@ repetitions; the table states what each bounds.]
     [`ESDM_CLIENT_RECONNECT_ATTEMPTS`], [10], [Attempts to connect at
       most; 2, with a wait of 1 ms, when the connection is refused and no
       server served the process in the last 10 seconds
-      (`ESDM_CLIENT_RESTART_GRACE_SEC`): the socket file is then taken for
-      a stale one, and the caller reaches its fallback without waiting out
-      all attempts, while one short repetition covers a server between
+      (`ESDM_CLIENT_RESTART_GRACE_SEC`): the socket file is then considered
+      stale, and the caller reaches its fallback without waiting for all
+      attempts, while one short repetition covers a server between
       `bind()` and `listen()`; meson option `client-reconnect-attempts`, 5
       to 30],
     [`ESDM_MAX_RX_TX_RETRIES`], [5], [Repetitions of a timed out send or
       receive],
     [`ESDM_CLIENT_RESET_RETRIES`], [2], [Connection resets and responses
-      to another request after which the client gives up a call],
+      to another request after which the client abandons a call],
   )},
   caption: [Limits and timeouts of the #ac("RPC") transport],
 ) <tab:if-rpc-limits>
@@ -954,66 +964,76 @@ repetitions; the table states what each bounds.]
 #paragraph[Malformed requests][The server closes the connection without a
 response when a datagram is shorter than the request header of 12 bytes, when
 `message_length` exceeds 65,520 or the bytes received, when `method_index`
-names no call of the service, and when the message does not decode
+names no call of the service and when the message does not decode
 (`esdm_rpcs_process`). It also closes the connection when it cannot send a
 response. The server has no error response for a request it cannot decode;
-the client library takes the closed connection for a reset. A request with
+the client library treats the closed connection as a reset. A request with
 valid framing whose content a handler rejects is answered with the error in
-`ret`, and the connection stays
+`ret`, and the connection remains
 usable: a privileged call by a caller other than root, for example, fails
 with `-EPERM`. Section @sec:protocol-compat states what follows for peers of
 different releases: the transport checks the bounds named here and no
 version.]
 
 #paragraph[Connections][One worker thread serves the privileged socket. The
-unprivileged one has as many worker threads as the #ac("ESDM") has
+unprivileged socket has as many worker threads as the #ac("ESDM") has
 #ac("DRNG") nodes (`esdm_config_online_nodes`): the number of online
 #ac("CPU", pl: true), limited by the meson option
 `threading_max_worker_threads` (64 by default) and by the configured maximum
 of nodes; section @sec:rpc gives the reason.
 A worker
-serving 1024 connections accepts no further one until one of them closes; the
-clients beyond wait in the backlog of the socket, for which the server asks
-for 4096 entries. A worker checks its connections every 2 seconds and closes
+serving 1024 connections accepts no further connection until one of them
+closes; further clients wait in the backlog of the socket, for which the
+server requests 4096 entries. A worker checks its connections every 2 seconds
+and closes
 those that carried no request for longer than 2 seconds, hence after 2 to 4
 seconds without a request. It first shuts down its receiving side of the
-connection, answers the requests the client wrote until then, and closes the
-connection after them: a request that meets the idle timeout is either
+connection, answers the requests the client wrote until then and closes the
+connection after them: a request that coincides with the idle timeout is either
 answered, or its `write` fails with `EPIPE` and nothing was sent. Closing
 without this step could lose a request that the client does not repeat
 (`esdm_rpcs_close_idle_conn`). The client library connects again after
 `EPIPE`, and it reconnects before a call when it last used the connection 1
 second or longer ago, half of the idle timeout of the server, so that it
-seldom meets a connection the server is about to close.]
+rarely encounters a connection the server is about to close.]
 
 #paragraph[Errors of the client library][The functions `esdm_rpcc_<call>`
-return the `ret` of the response, or an error of their own: `-ETIMEDOUT`
-when no response arrived within the bound of one call – three times six
-receive timeouts, about 4.8 seconds, and six receive timeouts, about 1.6
-seconds, for a call the library does not repeat –, the `errno` value of a
-failed connect or transfer, `-EPROTO` or `-EOVERFLOW` for a response with an
-invalid header, `-EPROTO` also for a response with another `status_code`
-than 0 or a random number response that does not decode, `-EFAULT` for
-another response that does not decode, and `-EINTR` when the interrupt
-function of the caller ended the wait for the response. Before a request is
-sent, a function fails with `-EFAULT` if the service of the call was not
-initialized (`esdm_rpcc_init_unpriv_service`, `esdm_rpcc_init_priv_service`),
-with `-ESHUTDOWN` if it holds no connection, and with `-ENOMEM`. An
-interruption before the request was sent and a
-connect that found the backlog full at every attempt are reported as
-`-ETIMEDOUT`. A response that repeats another `request_id` or `method_index` than
-those of the request answers another request: the library does not decode it
-and closes the connection.
-The library repeats a call after a timeout, a reset of the connection or
-such a response, on a new connection; when the resets and such responses
-exceed `ESDM_CLIENT_RESET_RETRIES`, the call fails with `-ECONNRESET` or,
-after such a response, with `-EPROTO`. It never repeats IF-RPC-U.8,
-IF-RPC-P.1 to IF-RPC-P.4 and IF-RPC-P.7, which the server may already have
-executed and whose effect adds up or costs – entropy credited twice, a pool
-cleared again, self tests run again (`esdm_rpcc_resendable`): for them it
-returns `-ETIMEDOUT` after a timeout or an
-interruption, `-ECONNRESET` after a reset of the connection and `-EPROTO`
-after a response to another request.]
+return the `ret` of the response or one of the following errors of their
+own, among others.]
+
+- `-ETIMEDOUT`: no response arrived within the bound of one call. The bound
+  is three times six receive timeouts, about 4.8 seconds. For a call that
+  the library does not repeat it is six receive timeouts, about 1.6
+  seconds. An interruption before the request was sent and a connect that
+  found the backlog full at every attempt are reported in the same way.
+- The `errno` value of a failed connect or send.
+- `-EPROTO`: the response has an invalid header or a `status_code` other
+  than 0, a random number response does not decode or the `read` of the
+  response failed.
+- `-EOVERFLOW`: the response has an invalid header.
+- `-EFAULT`: another response does not decode, or the service of the call
+  was not initialized (`esdm_rpcc_init_unpriv_service`,
+  `esdm_rpcc_init_priv_service`).
+- `-EINTR`: the interrupt function of the caller ended the wait for the
+  response.
+- `-ESHUTDOWN` and `-ENOMEM`, before a request is sent: the function holds
+  no connection or obtains no memory.
+
+#par(first-line-indent: 0pt)[A response that repeats a `request_id` or
+`method_index` other than those of the request answers another request. The
+library does not decode it and closes the connection. It repeats a call on a
+new connection after a timeout, a reset of the connection or such a
+response. When the resets and such responses exceed
+`ESDM_CLIENT_RESET_RETRIES`, the call fails with `-ECONNRESET` or, after
+such a response, with `-EPROTO`.]
+
+#par(first-line-indent: 0pt)[The library never repeats IF-RPC-U.8,
+IF-RPC-P.1 to IF-RPC-P.4 and IF-RPC-P.7 (`esdm_rpcc_resendable`). The server
+may already have executed them, and their effect accumulates or is costly:
+entropy credited twice, a pool cleared again, self tests run again. For them
+it returns `-ETIMEDOUT` after a timeout or an interruption, `-ECONNRESET`
+after a reset of the connection and `-EPROTO` after a response to another
+request or a failed `read`.]
 
 == EGD Sockets <sec:if-egd>
 
@@ -1077,7 +1097,7 @@ commands.
 
 #paragraph[Privilege][Both sockets have the mode 0666. The server reads the
 user #ac("ID") of the peer once, with `SO_PEERCRED` when it accepts the
-connection; a peer that drops its privileges afterwards keeps the
+connection; a peer that drops its privileges afterwards retains the
 credentials it connected with. A connection whose credentials cannot be read
 is closed. The column _Peer_ of table @tab:if-egd states the commands that
 require the user #ac("ID") 0\; section @sec:egd gives the reason.]
@@ -1171,7 +1191,7 @@ seeding.]
 ), caption: [Bulk transfers of the #ac("ESDM")]) <fig:egd-bulk>
 
 #paragraph[Effect][The last column of table @tab:if-egd names the function
-of `libesdm` behind each command. The server never waits within a request
+of `libesdm` underlying each command. The server never waits within a request
 (section @sec:egd); its event loop completes a blocking read once all
 requested bytes are available.]
 
@@ -1179,27 +1199,28 @@ requested bytes are available.]
 #ac("EGD") protocol defines none. The
 commands 0xe6 to 0xea answer with a status of 0 or `-EPERM`, and a refused
 command leaves the connection usable. The status of 0xec is 0 or the first
-error of an insertion. Command 0x03 of a peer other than root is carried out
+error of an insertion. Command 0x03 of a peer other than root is executed
 with an entropy claim of 0\; a claim above 8 bits per byte is reduced to
-that, as the data cannot hold more entropy than it has bits, and a failed
-insertion is not reported, for want of a reply.]
+this value, as the data cannot hold more entropy than it has bits, and a
+failed insertion is not reported, as the command has no reply.]
 
 #paragraph[Short and failed requests][A
 non-blocking read answers with fewer bytes than requested when the #ac("DRNG")
-delivers fewer – the prediction resistance #ac("DRNG") hands out no more than
-its entropy sources just delivered – and with none while the #ac("ESDM") is not
-operational or after a failed generation. An empty answer thus means "not
-operational" to a client; a read that finds the regular
-#ac("DRNG", pl: true) waiting for a reseed is therefore held back until the
-reseed, within the bound of the paragraph "Limits", instead of being
-answered empty. A blocking
+delivers fewer – the prediction resistance #ac("DRNG") delivers no more than
+its entropy sources have just delivered – and with none while the #ac("ESDM")
+is not operational or after a failed generation. An empty answer thus means
+"not operational" to a client; a read that finds the regular
+#ac("DRNG", pl: true) waiting for a reseed is therefore deferred until the
+reseed, within the bound of the paragraph "Limits", instead of receiving an
+empty answer. A blocking
 read is answered once all requested bytes are
-available, a request for 0 bytes not at all; a failed generation closes the
-connection. A text status beyond 65,536 bytes is cut off there, a #ac("JSON")
-status beyond it is replaced by one of length 0, as a document cut off is no
+available; a request for 0 bytes is not answered at all, and a failed
+generation closes the connection. A text status beyond 65,536 bytes is
+truncated there; a #ac("JSON")
+status beyond it is replaced by one of length 0, as a truncated document is no
 #ac("JSON") document. An unknown command byte, a read
 byte of 0xeb other than 0x01, 0xe0 or 0xe2 and a length of 0xeb or 0xec above
-65,536 bytes leave the stream out of sync: the server closes the connection
+65,536 bytes desynchronize the stream: the server closes the connection
 without a reply.]
 
 #paragraph[Limits][A transfer of the commands 0x01 to 0x03 and 0xe0 to 0xe2
@@ -1209,17 +1230,17 @@ at most as many (`ESDM_EGD_MAX_STATUS`); a client that reads more than 255
 bytes with the commands of #ac("EGD") can send its requests at once and
 read the answers after them. The server serves at most 2048 connections
 (`ESDM_EGD_MAX_CONNECTIONS`)\; further clients wait in the backlog of the
-socket, for which the server asks for as many entries, so that a burst of
+socket, for which the server requests as many entries, so that a burst of
 clients starting at once does not fail to connect before the limit is
 reached. The limit bounds clients and not requests, because an #ac("EGD")
 client keeps its connection open; nothing is allocated in advance for a
 connection. A connection whose reply the peer does not read for 30 seconds
-(`ESDM_EGD_WRITE_TIMEOUT_MS`) is closed, which returns the slot of a peer
-that does not come back for its answer; such a peer holds up no other
-connection meanwhile. A non-blocking read that finds the
-#ac("DRNG", pl: true) waiting for a reseed is held back for at most 1 second
+(`ESDM_EGD_WRITE_TIMEOUT_MS`) is closed, which frees the slot of a peer
+that does not collect its answer; such a peer delays no other
+connection in the meantime. A non-blocking read that finds the
+#ac("DRNG", pl: true) waiting for a reseed is deferred for at most 1 second
 (`ESDM_EGD_PARK_MS`), below the timeouts of the clients – 5 seconds in
-`esdm_cdev` –, which take a longer wait for a failure of the #ac("ESDM").
+`esdm_cdev` –, which treat a longer wait as a failure of the #ac("ESDM").
 The sockets have no idle timeout. The comments at the constants in
 `service-egd/server/esdm_egd_server.c` state these reasons; the source gives
 none for the value 65,536.]
@@ -1227,103 +1248,109 @@ none for the value 65,536.]
 #paragraph[Versions][The commands 0x00 to 0x04 and their formats are those
 of #ac("EGD") @egd-protocol. The commands of the #ac("ESDM") carry no
 version. A server that does not know a command closes the connection, which
-a client takes for "not supported". One reply is built to grow: the reply
+a client interprets as "not supported". One reply is extensible: the reply
 to 0xe3 states the number N of its fields, the server of this release sends
 5, and the clients of the #ac("ESDM") – `libesdm_egd_client` and `esdm_cdev`
-– read all N fields, use the first five and refuse a reply with fewer
+– read all N fields, use the first five and reject a reply with fewer
 (`-EPROTO`); `esdm_egd_client_get_state_flags` uses and requires the first
 field only. Section @sec:protocol-compat states the compatibility across
 releases.]
 
 == External Entropy Source Socket <sec:if-esext>
 
-Section @sec:ext-es is the one place that specifies the protocol between
+Section @sec:ext-es is the only place that specifies the protocol between
 the #ac("ESDM") server and
 the provider of an external entropy source: the socket, the messages
-`EsExtRequest` and `EsExtResponse`, the four requests (table
+`Request` and `Response`, the four methods of the service `EntropySource` (table
 @tab:es-ext-requests), the crediting and the handling of failures with their
 time limits. Section @sec:writing-es-ext describes how to write a provider.
 On this interface the #ac("ESDM") server is the client and the provider the
 server. Table @tab:if-esext assigns the identifiers in the order of the
-request types in `es-ext/pb/es_ext.proto`.
+methods in `es-ext/pb/es_ext.proto`.
 
 #figure(
   table(columns: (auto, auto, auto, 1.6fr),
-    table.header([Identifier], [Request], [Type], [`length` of the
-      request]),
-    [IF-ESEXT.1], [`ES_EXT_GET_ENTROPY`], [1], [1 to
-      `ESDM_ES_EXT_PROTO_MAX_DATA` (512), the bytes asked for],
-    [IF-ESEXT.2], [`ES_EXT_SELFTEST`], [2], [0],
-    [IF-ESEXT.3], [`ES_EXT_STATUS`], [4], [1 to
+    table.header([Identifier], [Method], [Field of `Request`], [Value of
+      the request]),
+    [IF-ESEXT.1], [`GetEntropy`], [2], [`length`: 1 to
+      `ESDM_ES_EXT_PROTO_MAX_DATA` (512), the bytes requested],
+    [IF-ESEXT.2], [`Selftest`], [3], [None],
+    [IF-ESEXT.3], [`Status`], [4], [`max_length`: 1 to
       `ESDM_ES_EXT_PROTO_STATUS_MAX` (1024), the largest answer],
-    [IF-ESEXT.4], [`ES_EXT_INFO`], [5], [0],
+    [IF-ESEXT.4], [`Info`], [5], [None],
   ),
   caption: [Requests of the external entropy source protocol],
 ) <tab:if-esext>
 
 #paragraph[Privilege][The #ac("ESDM") server connects first during its
-initialization, before it drops its privileges, and connects again with its
-privileges dropped. It accepts the provider only if `SO_PEERCRED` reports the user
-#ac("ID") 0 or the one configured with `--es_ext_uid` or the meson option
-`es_ext_peer_uid` (`esdm/esdm_es_extsock.c`). On the side of the provider,
-`libesdm_es_ext` creates the socket file with the mode its caller passes
-(`esdm_es_ext_server_alloc`) and with the user and the group of the provider;
-`esdm_es_ext_server_set_group` gives it to another group, of which the
+initialization, before it drops its privileges. It connects again with its
+privileges dropped. It accepts the provider only if `SO_PEERCRED` reports the
+user #ac("ID") 0 or the one configured with `--es_ext_uid` or the meson option
+`es_ext_peer_uid` (`esdm/esdm_es_extsock.c`).]
+
+#par(first-line-indent: 0pt)[On the side of the provider, `libesdm_es_ext`
+creates the socket file with the mode its caller passes
+(`esdm_es_ext_server_alloc`) and with the user and the group of the provider.
+`esdm_es_ext_server_set_group` assigns it to another group, of which the
 provider is a member or for which it holds `CAP_CHOWN`. The provider programs
-use the mode 0660 unless their option `--mode` sets another, and the group of
-the provider unless `--group` names one (`esdm_es_ext_provider_cli_main`\;
-section @sec:tool-esdm-es-pkcs11). With these defaults `connect()` succeeds
-for root, for the user of the provider and for the members of the group of
-the socket, and fails with `EACCES` for every other user. The server, which
-connects again as the user it dropped to, therefore has to be in that group:
-it keeps the group of its option `--groupname` as its one supplementary group
-(`drop_privileges_permanent`), or the provider gives the socket to the
-primary group of that user with `--group`. The reason for the mode is the
-backlog: a user who can connect can keep the `ESDM_ES_EXT_MAX_CLIENTS` (8)
-pending connections of the socket occupied, through which the server
-connects. With `--mode 0666` every local user can connect and occupy them.
-Behind the mode stands
-the check of the client: a provider serves every client unless it allowed
-user #ac("ID", pl: true) with `esdm_es_ext_server_allow_uid`, up to
-`ESDM_ES_EXT_MAX_CLIENT_UIDS` (8); it then serves root and those, and closes
+use the mode 0660 unless their option `--mode` sets another. They use the
+group of the provider unless `--group` names one
+(`esdm_es_ext_provider_cli_main`\; section @sec:tool-esdm-es-pkcs11). With
+these defaults `connect()` succeeds for root, for the user of the provider
+and for the members of the group of the socket. It fails with `EACCES` for
+every other user. The server connects again as the user it dropped to and
+must therefore be in that group. Either it keeps the group of its option
+`--groupname` as its only supplementary group (`drop_privileges_permanent`)
+or the provider assigns the socket to the primary group of that user with
+`--group`.]
+
+#par(first-line-indent: 0pt)[The reason for the mode is the backlog: a user
+who can connect can keep the `ESDM_ES_EXT_MAX_CLIENTS` (8) pending
+connections of the socket occupied, through which the server connects. With
+`--mode 0666` every local user can connect and occupy them. The check of the
+client supplements the mode. A provider serves every client unless it
+allowed user #ac("ID", pl: true) with `esdm_es_ext_server_allow_uid`, up to
+`ESDM_ES_EXT_MAX_CLIENT_UIDS` (8). It then serves root and those and closes
 the connection of another user before it reads a request (`SO_PEERCRED`,
-`esdm_es_ext_server_accept_one`). The provider programs always allow: the
-users of their option `--client_uid`, by default `nobody`, the user
-`esdm-server` drops to. Neither the mode nor this check has a part in the
+`esdm_es_ext_server_accept_one`). The provider programs always allow the
+users of their option `--client_uid`, by default `nobody`, the user to which
+`esdm-server` drops. Neither the mode nor this check plays a part in the
 treatment of the false provider (T-15): there the server is the client and
-checks the provider. The test "External ES provider program", run as root,
-checks with the defaults that root and `nobody` with the group of the socket
-are served and that `connect()` fails with `EACCES` for `nobody` without the
-group and for a third user, the same with `--group`, and with `--mode 0666`
-that the connection of the third user is closed; run as another user, it
-checks the mode and the group of the socket file. "External ES library"
-checks `esdm_es_ext_server_set_group` and that a client of a user not allowed
-gets no answer. "esdm-server with an external entropy source", which needs
-root, checks that the server given `--groupname` reads a provider with the
-defaults before and after its privilege drop and after a restart of the
-provider.]
+checks the provider. Three tests check these rules:]
+
+- "External ES provider program", run as root, checks three configurations.
+  With the defaults, root and `nobody` with the group of the socket are
+  served and `connect()` fails with `EACCES` for `nobody` without the group
+  and for a third user. With `--group` the same holds. With `--mode 0666`
+  the connection of the third user is closed. Run as another user, the test
+  checks the mode and the group of the socket file.
+- "External ES library" checks `esdm_es_ext_server_set_group` and that a
+  client of a user not allowed receives no answer.
+- "esdm-server with an external entropy source", which needs root, checks
+  that the server given `--groupname` reads a provider with the defaults
+  before and after its privilege drop and after a restart of the provider.
 
 #paragraph[Parameters][Both messages carry `ESDM_ES_EXT_PROTO_VERSION` (1) in
 the field `version`\; either side rejects a message with another value. Table
-@tab:if-esext states the range of the field `length` of each request.]
+@tab:if-esext states the range of `length` and `max_length`.]
 
-#paragraph[Errors][The field `status` of a response is 0 or a negative
-`errno` value down to -4095\; a response with another status than 0 carries
-nothing else. The #ac("ESDM") treats as a break of the protocol (`-EPROTO`) a
-response of another version or type than the request, a status outside of
-that range, data of another length than requested for `ES_EXT_GET_ENTROPY`,
-an empty or too long answer to `ES_EXT_STATUS`, a name longer than
-`ESDM_ES_EXT_NAME_MAX` (32) and an entropy above 8 bits per byte
-(`es-ext/esdm_es_ext_proto.h`). A provider disconnects a client that sends a
-request of another version, of an unknown type or with a `length` outside of
-the ranges of table @tab:if-esext.]
+#paragraph[Errors][A response carries either the answer of its method or the
+field `error`, a negative `errno` value down to -4095, and nothing else. The
+#ac("ESDM") treats as a protocol violation (`-EPROTO`) a response of another
+version or of another method than the request, an `error` outside of that
+range, data of another length than requested for `GetEntropy`, an empty or
+too long answer to `Status`, a name longer than `ESDM_ES_EXT_NAME_MAX` (32)
+and an entropy above 8 bits per byte (`es-ext/esdm_es_ext_proto.h`,
+`es-ext/client`). A provider disconnects a client that sends a request of
+another version, of an unknown method or with a length outside of the ranges
+of table @tab:if-esext.]
 
 #paragraph[Limits][A provider serves `ESDM_ES_EXT_MAX_CLIENTS` (8)
 connections at a time. A declared entropy rate is at most
 `ESDM_ES_EXT_ENTROPY_RATE_MAX` (256) bits per 256 bits of data; the value
-`ESDM_ES_EXT_PROTO_RATE_NONE` declares none. A request is given
-`ESDM_EXT_TIMEOUT_MS` (2000 ms), as a #ac("DRNG") waits for its seed
-meanwhile, `ES_EXT_STATUS` a quarter of it; after a
+`ESDM_ES_EXT_PROTO_RATE_NONE` declares none. A request is allowed
+`ESDM_EXT_TIMEOUT_MS` (2000 ms), as a #ac("DRNG") waits for its seed in the
+meantime, and `Status` a quarter of it; after a
 failure the server connects again after `ESDM_EXT_RETRY_INTERVAL_SEC` (5
 seconds) at the earliest.]
 
@@ -1334,9 +1361,9 @@ seconds) at the earliest.]
 #ac("CUSE") devices `/dev/esdm` and `/dev/uesdm` @libfuse-cuse and
 bind-mount them over
 `/dev/random` and `/dev/urandom`. Before that, each daemon opens the device
-of the kernel it replaces and keeps it as fallback. Both devices have the
+of the kernel it replaces and keeps it as a fallback. Both devices have the
 semantics of `random(4)` @man-pages-linux; the #ac("IOCTL") `RNDRESEEDCRNG`,
-which that page does not describe, is the one of the kernel header
+which that page does not describe, follows the kernel header
 @linux-uapi-random. Section @sec:interfaces gives the reasons for the
 selection of the prediction resistance path with `O_SYNC` and for the
 fallback; sections @sec:usage-cuse and @sec:fv-cuse describe
@@ -1364,11 +1391,14 @@ operations. IF-CUSE-URANDOM.n is the operation IF-CUSE-RANDOM.n on
       [IF-RPC-P.1], [`EINVAL` for a negative count\; `EPERM`\; on an error
       after which the #ac("ESDM") cannot have executed the request, the
       #ac("IOCTL") is issued on the device of the kernel and its result
-      returned\; on an error with an unknown outcome and without that
+      returned\; on an error with an unknown outcome or without that
       device, the error of the call\; see below],
-    [IF-CUSE-RANDOM.6], [`RNDADDENTROPY`], [`CAP_SYS_ADMIN`], [IF-RPC-P.2],
-      [`EINVAL` for a negative size or entropy count and for a count above
-      8 bits per byte; `EPERM`\; fallback as `RNDADDTOENTCNT`],
+    [IF-CUSE-RANDOM.6], [`RNDADDENTROPY`], [`CAP_SYS_ADMIN`], [IF-RPC-P.2\;
+      none for a size of 0],
+      [`EINVAL` for a negative size or entropy count\; for a size of 0
+      `EPERM` or success, with nothing credited and no fallback\; `EINVAL`
+      for a count above 8 bits per byte\; `EPERM`\; fallback as
+      `RNDADDTOENTCNT`],
     [IF-CUSE-RANDOM.7], [`RNDZAPENTCNT`], [`CAP_SYS_ADMIN`], [IF-RPC-P.3],
       [`EPERM`\; the error of the call; after a successful call,
       `RNDCLEARPOOL` is issued on the device of the kernel as well and its
@@ -1383,9 +1413,10 @@ operations. IF-CUSE-URANDOM.n is the operation IF-CUSE-RANDOM.n on
       the status text of the status segment; `EAGAIN` without a segment],
     [IF-CUSE-RANDOM.11], [#ac("IOCTL") 43], [`CAP_SYS_ADMIN`], [None],
       [`RNDADDENTROPY` on the device of the kernel only; `EINVAL` for a
-      negative size; `EPERM`],
+      negative size; `EPERM`\; success without effect without that device],
     [IF-CUSE-RANDOM.12], [#ac("IOCTL") 44], [`CAP_SYS_ADMIN`], [None],
-      [`RNDRESEEDCRNG` on the device of the kernel only; `EPERM`],
+      [`RNDRESEEDCRNG` on the device of the kernel only; `EPERM`\; success
+      without effect without that device],
   )
 }
 , caption: [Operations of the #ac("CUSE") devices
@@ -1397,52 +1428,58 @@ requests on its devices except `RNDGETENTCNT` (`random(4)`
 @man-pages-linux). A daemon started with `--pid_namespace`, which cannot look up its
 callers, and a call for which #ac("FUSE") reports no #ac("PID"), require the
 user #ac("ID") 0 instead. For the duration of a privileged call the daemon
-raises its own privileges, because the privileged #ac("RPC") socket only
-serves root.]
+raises its own privileges, because the privileged #ac("RPC") socket serves
+only root.]
 
 #paragraph[Errors][Besides the errors of table @tab:if-cuse, any other
-#ac("IOCTL") number fails with `EINVAL`, a 32-bit
-compatibility #ac("IOCTL") with `ENOSYS`.]
+#ac("IOCTL") number fails with `EINVAL`, and a 32-bit
+compatibility #ac("IOCTL") fails with `ENOSYS`.]
 
 #paragraph[IF-CUSE-RANDOM.5 and IF-CUSE-RANDOM.6, fallback][The two
 #ac("IOCTL", pl: true) credit entropy, and the entropy of one request must
-not be credited by the #ac("ESDM") and by the kernel. The client library
+not be credited by both the #ac("ESDM") and the kernel. The client library
 sends IF-RPC-P.1 and IF-RPC-P.2 once (section @sec:if-rpc, paragraph "Errors
 of the client library"). The daemon therefore issues the #ac("IOCTL") on the
 device of the kernel only after an error that excludes an execution by the
 #ac("ESDM"): the request was not sent, or the server answered it with an
-error. It does not issue it, and returns the error of the call, when the
-request was sent and no usable response arrived, the outcome being unknown:
-`ETIMEDOUT` (no response in time, or an interruption), `ECONNRESET` (the
-server closed the connection), `EPROTO` and `EOVERFLOW` (a response with an
-invalid header or to another request) and `EFAULT` (a response that does not
-decode) (`esdm_cuse_rpc_outcome_unknown`). An error of the server with one
-of these five values is treated in the same way: the entropy is then credited
-nowhere and the caller is told. A failed `read` of the response with another
-`errno` value is not in this list; Linux reports none on a connected socket
-of this type (section @sec:fv-rpc-client). The test "CUSE device handlers"
+error. It does not issue it and returns the error of the call when the
+outcome may be unknown, which five values indicate
+(`esdm_cuse_rpc_outcome_unknown`): `ETIMEDOUT` (no response in time or an
+interruption), `ECONNRESET` (the server closed the connection), `EPROTO` and
+`EOVERFLOW` (a response with an invalid header or to another request, or a
+failed `read` of the response) and `EFAULT` (a response that does not
+decode). The five values also cover some requests that were never sent,
+such as an interruption before the send or a service that is not
+initialized, and an error of the server with one of these values. The daemon
+cannot tell these cases apart and forgoes the fallback there as well: the
+entropy is then credited nowhere and the caller is informed. The daemon
+itself answers IF-CUSE-RANDOM.6 with a size of 0 and sends nothing: like the
+kernel it reports success, but it credits nothing, where the kernel credits
+the count. The test "CUSE device handlers"
 answers both #ac("IOCTL", pl: true) from a server that sends each kind of
-unusable response and checks that the device of the kernel is not asked, and
-that it is asked without a server and after a refusal by the server.]
+unusable response and checks that the device of the kernel is not called, and
+that it is called without a server and after a refusal by the server.]
 
 #paragraph[IF-CUSE-RANDOM.1 read()][The daemon requests at most 65,512
 bytes per call, the largest data field of the #ac("RPC") transport (table
-@tab:if-rpc-limits), and fills the buffer of the reader. When the server answers `-EAGAIN`, it waits
-1 to 16 ms and asks again; with `O_NONBLOCK` it returns what it has, or
-`EAGAIN` with nothing, as the device of the kernel never waits with
-`O_NONBLOCK`\; a reader interrupted by a signal during that wait gets
-`EINTR`. The daemon waits itself and asks the server with the calls that do
+@tab:if-rpc-limits), and fills the buffer of the reader. When the server
+answers `-EAGAIN`, it waits 1 to 16 ms and repeats the call; with
+`O_NONBLOCK` it returns the bytes obtained so far or
+`EAGAIN` if there are none, as the device of the kernel never waits with
+`O_NONBLOCK`\; a reader interrupted by a signal during that wait receives
+`EINTR`. The daemon itself waits and uses the calls of the server that do
 not wait, so that no reader waits while it holds the lock of the daemon
 behind which a privileged #ac("IOCTL") would queue every later caller
-(`esdm_cuse_read_internal`). On any other error of a call the daemon reads the bytes of that
-call from the device of the kernel and returns an error only if that read
+(`esdm_cuse_read_internal`). On any other error of a call, the daemon reads
+the bytes of that call from the device of the kernel and returns an error only
+if that read
 fails as well or delivers nothing (`EIO`); without the device of the kernel
 it returns the error of the call. For
 `/dev/urandom` this includes the time before the #ac("ESDM") is operational,
 which IF-RPC-U.6 answers with `-EOPNOTSUPP`.]
 
 #paragraph[IF-CUSE-RANDOM.3 poll()][The daemon reports a device readable while the status
-segment (IF-SHM) reports the #ac("ESDM") operational, and writable while it
+segment (IF-SHM) reports the #ac("ESDM") operational and writable while it
 reports that the #ac("ESDM") needs entropy. `/dev/urandom` is in addition
 readable while the device of the kernel is. While no server publishes a
 status, both devices report what the device of the kernel reports. The
@@ -1460,9 +1497,11 @@ that replaces `/proc/sys/kernel/random`. Table @tab:if-proc lists the files.
   table(columns: (auto, auto, auto, 1fr, auto),
     table.header([Identifier], [File], [Mode], [Read], [Write]),
     [IF-PROC.1], [`boot_id`], [0444], [The value of the kernel's file, read
-      once at start; a random #ac("UUID") if it cannot be read], [–],
+      once at start; if it cannot be read, a random #ac("UUID") as of
+      IF-PROC.2 or, without one, empty], [–],
     [IF-PROC.2], [`uuid`], [0444], [A new random #ac("UUID") of version 4
-      per open: IF-RPC-U.6, completed with IF-RPC-U.4], [–],
+      per open: IF-RPC-U.6, repeated for about four seconds while it
+      returns `-EAGAIN` or fewer than 16 bytes], [–],
     [IF-PROC.3], [`entropy_avail`], [0444], [IF-RPC-U.9], [–],
     [IF-PROC.4], [`poolsize`], [0444], [IF-RPC-U.10], [–],
     [IF-PROC.5], [`write_wakeup_threshold`], [0644], [IF-RPC-U.11],
@@ -1477,15 +1516,18 @@ that replaces `/proc/sys/kernel/random`. Table @tab:if-proc lists the files.
 
 #paragraph[Privilege][The directory has the mode 0555. Every user may open
 every file for reading; only the user #ac("ID") 0 may open the two files of
-mode 0644 for writing, any other open fails with `EACCES`. For a write, the
+mode 0644 for writing; any other open fails with `EACCES`. For a write, the
 daemon raises its privileges and issues the privileged call.]
 
 #paragraph[Parameters][A written value is a number as `strtoul()` with the
 base 0 parses it.]
 
 #paragraph[Errors][A write of no bytes or of 32 or more bytes fails with
-`EINVAL`, a value that does not fit below 2#super[32] − 1 with `ERANGE`\;
-otherwise the write returns the error of the call.]
+`EINVAL`, and a value that does not fit below 2#super[32] − 1 with `ERANGE`\;
+otherwise the write returns the error of the call. The daemon issues the call
+of a file when the file is opened. If that call fails, the open succeeds and
+the file is empty. The open of `uuid` fails with `EAGAIN` if the call still
+returns `-EAGAIN` or too few bytes after the repetitions.]
 
 == getrandom() and getentropy() <sec:if-getrandom>
 
@@ -1498,7 +1540,8 @@ preloaded with `LD_PRELOAD` or linked with `--wrap=getrandom` and
 #ac("PID") 1 and a process that contains `libesdm` itself are always served
 by the system call: preloaded into the init process, the library would wait
 on a socket that only this process activates, and a process that runs the
-#ac("ESDM") would ask itself for its seed (`esdm_getrandom_may_use_esdm`).
+#ac("ESDM") would request its seed from itself
+(`esdm_getrandom_may_use_esdm`).
 Table @tab:if-getrandom lists the two functions.
 
 // Floats: broken, the table leaves one of its two rows alone.
@@ -1546,11 +1589,11 @@ call in this order:]
 - otherwise: `esdm_rpcc_get_random_bytes_full` (IF-RPC-U.4).
 
 #par(first-line-indent: 0pt)[A request for 0 bytes without `GRND_INSECURE`
-and `GRND_SEED` asks whether the #ac("ESDM") delivers random numbers: it
+and `GRND_SEED` queries whether the #ac("ESDM") delivers random numbers: it
 waits and returns 0, or with `GRND_NONBLOCK` returns 0 or fails with
 `EAGAIN`. The
 function returns the number of bytes delivered. If the call fails for
-another reason than the ones named, the library issues the system call
+a reason other than those named, the library issues the system call
 `getrandom` with the same arguments and returns its result. A `GRND_SEED`
 request has no fallback: it fails with `EOPNOTSUPP` where the library does
 not use the #ac("ESDM").]
@@ -1642,7 +1685,9 @@ function; the man pages give the overview. Sections @sec:using-c and
   (`esdm_egd_client_add_to_entropy_count`, `esdm_egd_client_clear_pool`,
   `esdm_egd_client_reseed`, `esdm_egd_client_set_write_wakeup`,
   `esdm_egd_client_set_min_reseed_secs`), which return `-EPERM` for a
-  peer other than root; bulk insertion (`esdm_egd_client_insert`).
+  peer other than root; bulk insertion (`esdm_egd_client_insert`) and,
+  privileged, bulk insertion with its entropy credit on one connection
+  (`esdm_egd_client_insert_entropy`).
 
 / IF-LIB-ESEXT: The
   callbacks of a noise source (`struct esdm_es_ext_plugin`); the
@@ -1682,18 +1727,18 @@ seeds per interval.]
 #paragraph[Errors of libesdm][The functions of IF-LIB-ESDM return the errors
 the #ac("RPC") calls pass on (section @sec:if-rpc-u): `-EAGAIN` from a
 `_noblock` variant that would have to wait, `-EOPNOTSUPP` while the
-#ac("ESDM") gives no output, `-EMSGSIZE` for a status or seed that does not
-fit. After `esdm_fini`, `esdm_init` and `esdm_reinit` fail with `-ESHUTDOWN`,
-and the functions that generate random numbers or seed data return
-`-EOPNOTSUPP` (`esdm_drng_mgr_check_finalized` in `esdm/esdm_drng_mgr.c`),
-also one that waited for the #ac("ESDM") to be seeded when `esdm_fini`
-ran.]
+#ac("ESDM") delivers no output, `-EMSGSIZE` for a status or seed that does
+not fit. After `esdm_fini`, `esdm_init` and `esdm_reinit` fail with
+`-ESHUTDOWN`, and the functions that generate random numbers or seed data
+return `-EOPNOTSUPP` (`esdm_drng_mgr_check_finalized` in
+`esdm/esdm_drng_mgr.c`), including a function that was waiting for the
+#ac("ESDM") to be seeded when `esdm_fini` ran.]
 
 == OpenSSL Providers <sec:if-ossl>
 
 Section @sec:integration-openssl specifies the five provider modules (meson
-option `openssl-rand-provider`, `esdm-openssl-provider`(7)), table
-@tab:openssl-providers what each serves. Table @tab:if-ossl assigns the
+option `openssl-rand-provider`, `esdm-openssl-provider`(7)), and table
+@tab:openssl-providers states what each serves. Table @tab:if-ossl assigns the
 identifiers and gives the names, the properties and the algorithms the
 modules register.
 
@@ -1736,10 +1781,14 @@ uses the path of the prediction resistance socket it was built with.]
 #paragraph[Effect][The providers on IF-LIB-RPCC serve a request with
 `esdm_rpcc_get_random_bytes_full` (IF-RPC-U.4), or with
 `esdm_rpcc_get_random_bytes_pr` (IF-RPC-U.5) when OpenSSL sets the prediction
-resistance argument and, in IF-OSSL.2, always.]
+resistance argument and, in IF-OSSL.2, always. IF-OSSL.4 serves a request
+with the blocking read 0x02 (IF-EGD.3). IF-OSSL.5 serves every request with
+the prediction resistance read 0xe1 (IF-EGD.7) on either socket and
+therefore needs an #ac("ESDM") as its #ac("EGD") server. Both obtain a nonce
+with 0x02.]
 
-#paragraph[Errors][IF-OSSL.4 fails a request for which OpenSSL sets the
-prediction resistance argument. A failed or short request returns 0 to
+#paragraph[Errors][IF-OSSL.4 fails an instantiation, a request or a reseed
+for which OpenSSL sets the prediction resistance argument. A failed or short request returns 0 to
 OpenSSL with an entry on its error stack.]
 
 == Status Shared Memory Segment and Semaphores <sec:if-shm>
@@ -1776,7 +1825,7 @@ model of the protocol. Table @tab:if-shm lists the objects.
 Figure @fig:shm-status shows who writes and who reads. The server is the
 only writer of the segment and the only process that posts the semaphores on
 its own account; the consumers read the segment and wait on one semaphore
-each. No data that is secret is in the segment: it holds states, a status
+each. The segment contains no secret data: it holds states, a status
 text and counters.
 
 === Objects and Names <sec:if-shm-objects>
@@ -1787,14 +1836,14 @@ The key of the segment is
 the identifier (`ftok(3)` @man-pages-linux), `0x65`, together with the
 device and inode number of `/`, so
 that the key is the same for every process that sees the same root directory
-and differs in a mount namespace with another one. The size is
+and differs in a mount namespace with another root directory. The size is
 `sizeof(struct esdm_shm_status)`, 4,128 bytes on a 64-bit system, and the
 mode is 0644. The semaphores are #ac("POSIX") named semaphores, which Linux
 keeps as files `sem.`_name_ below `/dev/shm` (`sem_overview(7)`
 @man-pages-linux); their mode is 0644 and their
 initial value 0. A build with the meson option `testmode` uses the project
 identifier `0x6573646d` (low eight bits `0x6d`) and appends `-testmode` to
-the three names, so that a test build does not meet the objects of an
+the three names, so that a test build does not share the objects of an
 installed #ac("ESDM").
 
 A process finds the segment with `ipcs -m` under its key and the semaphores
@@ -1803,12 +1852,11 @@ of attached processes.
 
 === Layout of the Segment <sec:if-shm-layout>
 
-The segment holds exactly one `struct esdm_shm_status`, from its first byte
-on. Table @tab:if-shm-layout lists the fields in their order with the offset
-and size the #ac("ABI") of a 64-bit Linux system gives them; the padding is
-that of the C compiler and carries no data. On a 32-bit system `size_t` has
-4 bytes, and the offsets after `info` differ. The byte order is that of the
-host. The layout is not a wire format: writer and readers are built from the
+The segment holds exactly one `struct esdm_shm_status`, starting at its first
+byte. Table @tab:if-shm-layout lists the fields in their order with the offset
+and size the #ac("ABI") of a 64-bit Linux system assigns them, the only one
+the #ac("ESDM") is built for; the padding is that of the C compiler and
+carries no data. The byte order is that of the host. The layout is not a wire format: writer and readers are built from the
 same header, and a change of the layout changes `ESDM_SHM_STATUS_VERSION`.
 
 #figure(
@@ -1816,10 +1864,10 @@ same header, and a change of the layout changes `ESDM_SHM_STATUS_VERSION`.
   show: small-table
   table(columns: (auto, auto, auto, 1fr),
     table.header([Offset], [Size], [Field], [Content]),
-    [0], [4], [`uint32_t version`], [`ESDM_SHM_STATUS_VERSION` (3) while a
+    [0], [4], [`uint32_t version`], [`ESDM_SHM_STATUS_VERSION` (2) while a
       server publishes a complete status; 0 while a server sets the segment
-      up, after it exited, and in a segment a consumer created. Any other
-      value is a segment of another version of the #ac("ESDM")],
+      up, after it exited and in a segment a consumer created. Any other
+      value marks a segment of another version of the #ac("ESDM")],
     [4], [4,096], [`char info[ESDM_SHM_STATUS_INFO_SIZE]`], [The status text
       `esdm_status()` returns, taken once at the start of the server, as far
       as it fits, terminated by a zero byte. It is not updated afterwards],
@@ -1838,7 +1886,7 @@ same header, and a change of the layout changes `ESDM_SHM_STATUS_VERSION`.
       @sec:aux): data written with entropy would be credited],
     [4,118], [2], [padding], [],
     [4,120], [4], [`atomic_uint suspend_gen`], [The number of suspend
-      notifications so far, counted modulo $2^32$: a suspend (IF-SIG.2, or
+      notifications so far, counted modulo $2^32$: a suspend (IF-SIG.2 or
       the event of the kernel module, table @tab:system-events), every
       exit of a server and every re-initialization of its library
       (`esdm_reinit`)],
@@ -1846,24 +1894,26 @@ same header, and a change of the layout changes `ESDM_SHM_STATUS_VERSION`.
   )
 },
   caption: [Layout of `struct esdm_shm_status` on a 64-bit system, version
-    3],
+    2],
 ) <tab:if-shm-layout>
 
-#paragraph[Versions][Release 1.2.3 has version 1. Against it, version 3
+#paragraph[Versions][Release 1.2.3 has version 1. Compared with it, version 2
 holds a status text of 4,096 instead of 1,536 bytes, as the status of a
-build with every entropy source takes about 3.4 KiB and was cut off for
+build with every entropy source occupies about 3.4 KiB and was truncated for
 every reader (comment at `ESDM_SHM_STATUS_INFO_SIZE`), and the counter
 `suspend_gen` instead of the flag `suspend_trigger`, which a reader
 cleared. A reader uses a
-segment only while `version` has the value it was built with, and treats
+segment only while `version` has the value it was built with and treats
 every other value as "no server publishes a status". A server and consumers
 of different versions therefore do not misread each other; the consumers
-then behave as without a server until they are restarted with the matching
+then behave as they do without a server until they are restarted with the
+matching
 version.]
 
 === Writing the Segment <sec:if-shm-writer>
 
-The server writes the fields by these rules (`esdm/esdm_shm_status.c`):
+The server writes the fields according to the following rules
+(`esdm/esdm_shm_status.c`):
 
 - `version`: set to 0 when the server attaches the segment, before anything
   else is written, and to `ESDM_SHM_STATUS_VERSION` as the last step of the
@@ -1871,39 +1921,39 @@ The server writes the fields by these rules (`esdm/esdm_shm_status.c`):
   and `need_entropy` hold the values of this server. A memory barrier
   precedes and follows the store of the version and follows the store of 0.
   At the exit the server sets it to 0, followed by a memory barrier, before
-  it counts up `suspend_gen` and posts. A reader that finds
+  it increments `suspend_gen` and posts. A reader that finds
   the valid version therefore finds the fields of the server that published
   it, not those of a predecessor whose segment the server took over.
 - `info`, `infolen`, `unpriv_threads`: written once per start, while
   `version` is 0. They are plain fields without atomic access; the version
-  is what makes them safe to read.
+  makes them safe to read.
 - `operational`: stored with an atomic operation whenever the operational
   state of the #ac("ESDM") changes (`esdm_shm_status_set_operational`, called
   under the lock of the initial #ac("DRNG") instance, under which that state
-  changes), and at the start.
+  changes) and at the start.
 - `need_entropy`: evaluated and stored under one lock of the server
   (`esdm_shm_status_set_need_entropy`), so that the last store is that of the
   last evaluation. It is evaluated after every insertion of data with
-  entropy into the auxiliary pool, also one that failed, after an insertion
-  of data without entropy that failed, after a later credit
-  (`esdm_pool_add_entropy`), also one that credited nothing, after the
+  entropy into the auxiliary pool, including one that failed, after an
+  insertion of data without entropy that failed, after a later credit
+  (`esdm_pool_add_entropy`), including one that credited nothing, after the
   entropy of the pool was set (`esdm_pool_set_entropy`), after a seeding
-  took entropy from the pool, when the write wakeup threshold is set, and at
+  took entropy from the pool, when the write wakeup threshold is set and at
   the start. Entropy of the auxiliary pool also becomes outdated without
-  such an event: it expires (section @sec:aux-pool), or force_fips is
-  switched on at run time. The #ac("ES") monitor therefore evaluates the
+  such an event: it expires (section @sec:aux-pool). The #ac("ES") monitor
+  therefore evaluates the
   field in every round, every $2^29$ ns (`esdm_aux_monitor`,
   `ESDM_ES_MONITOR_INTERVAL_NS`), so that the field follows within one
   interval. A process that uses `libesdm` without `esdm_init_monitor` has
   no monitor: the field then follows at the next event.
-- `suspend_gen`: counted up with an atomic operation by the handler of
+- `suspend_gen`: incremented with an atomic operation by the handler of
   `SIGUSR1` (IF-SIG.2), by the thread that reads the events of the kernel
-  module, and at the exit. A starting server keeps the value it finds in a
+  module and at the exit. A starting server keeps the value it finds in a
   segment it takes over: the readers compare it with the value they acted
-  on, and a reset could return it to just that value.
+  on, and a reset could return it to exactly that value.
 
 Each change of `operational` or `need_entropy`, the publication of the
-version and each count of `suspend_gen` is followed by posts as section
+version and each increment of `suspend_gen` is followed by posts as section
 @sec:if-shm-sem specifies. The store precedes the post, so that a reader
 woken by a post finds the value that caused it.
 
@@ -1911,50 +1961,61 @@ woken by a post finds the value that caused it.
 
 #paragraph[Creation][The server creates or takes over the segment during the
 initialization of the library, before it drops its privileges, and then the
-three semaphores. It looks the segment up by its key. A segment that exists
-and whose creator is the effective user #ac("ID") of the server – root in
-the delivered configuration – is kept and reused: it is the one a previous
-server left, and the consumers attached to it stay attached. A segment
+three semaphores. It creates the segment exclusively (`shmget()` with
+`IPC_CREAT | IPC_EXCL`) and examines one that exists
+(`esdm_shm_status_get_shm`, `linux_shm_check`). A segment that root or the
+effective user #ac("ID") of the server created – both are root in the
+delivered configuration – is kept and reused: it is the segment a previous
+server left, and the consumers attached to it remain attached. A segment
 created by another user is removed and created anew, because every local
 user can compute the key and could otherwise place a segment whose content
-the #ac("CUSE") daemons act on. A smaller segment, which an #ac("ESDM") of
-another version left, is removed and created anew as well; a larger one is
-kept, as `shmget()` accepts it. The server treats a semaphore that exists in
+the #ac("CUSE") daemons act on. So is a smaller segment, which an
+#ac("ESDM") of another version left. The lookup requests no access
+(`shmget(key, 0, 0)`) and finds a segment of any size and mode. The removal
+requires the creator, the owner or `CAP_SYS_ADMIN`, which the server holds
+at this point. A segment that the process can neither use nor remove fails
+the initialization with `-EPERM`. A key that changes during these steps
+repeats them, at most four times (`-EAGAIN`). The server treats a semaphore that exists in
 the same way: it keeps one that root or its effective user owns with a mode
-within 0644, and removes and creates anew every other one (paragraph "Access
+within 0644 and removes and creates anew any other (paragraph "Access
 rights").]
 
 #paragraph[Consumers that start first][A #ac("CUSE") daemon and
 `libesdm_aux_client` attach the segment when they start and create it, with
 the mode 0644, if none exists, so that they can attach; `version` of a new
-segment is 0. They never remove a segment. They open their semaphore and
-create it if it does not exist; one that exists and fails the check of the
+segment is 0. They never remove a segment. They attach one only if root or
+their effective user created it and it has at least the size of the
+structure (`linux_shm_check`) and fail with `-EPERM` otherwise. They open
+their semaphore and create it if it does not exist; one that exists and fails the check of the
 paragraph "Access rights" is neither used nor removed, and the consumer
 fails with `-EPERM`. A consumer attaches once: when the segment
-it is attached to is removed and another one created under the key, it stays
-on the removed one, which nobody writes any more. For that reason the
+it is attached to is removed and another one created under the key, it
+remains on the removed one, which no process writes any longer. For that
+reason the
 removal by the supervisor skips a segment that has attached processes, and a
 server reuses the segment of its predecessor. The removal of a segment of
 another creator or of a smaller size at the start of a server does not
 consider the attached processes.]
 
 #paragraph[Exit and removal][A server that exits sets `version` to 0,
-counts up `suspend_gen`, posts the three semaphores, detaches the segment and
+increments `suspend_gen`, posts the three semaphores, detaches the segment and
 closes the semaphores. It does not remove them: after the privilege drop it
-has no right to. The supervisor of `--pid_namespace` removes the segment and
-unlinks the semaphores after the daemon ended, unless `--keep_ipc` is given,
+lacks the right to do so. The supervisor of `--pid_namespace` removes the
+segment and
+unlinks the semaphores after the daemon has ended, unless `--keep_ipc` is given,
 and leaves the segment and the semaphores in place while a process is
 attached to the segment (section @sec:tool-esdm-server). A server that is
-killed withdraws nothing: `version` keeps its value and the fields those of
-the dead server until a server starts again (section @sec:fv-cuse). The
-re-initialization of the library (`esdm_reinit`) carries out the steps of
+killed withdraws nothing: `version` keeps its value and the fields keep those
+of the killed server until a server starts again (section @sec:fv-cuse). The
+re-initialization of the library (`esdm_reinit`) performs the steps of
 the exit up to the detaching of the segment and then those of the start
 (`esdm_shm_status_reinit`): it attaches the segment and publishes
 the status anew. `esdm_reinit` is a function of IF-LIB-ESDM; `esdm-server`
-does not call it. The steps of the start compare the creator of the segment
-with the effective user #ac("ID") of the process at that time, as stated
-under Creation, also when the process changed its user since
-`esdm_init`.]
+does not call it. The steps of the start are those stated under Creation,
+with the effective user #ac("ID") of the process at that time. A process
+that has changed from root to another user since `esdm_init` finds the
+segment root created, which its mode does not let that user write: attaching
+it fails with `-EACCES`.]
 
 #paragraph[Access rights][The mode 0644 of the segment and of the semaphores
 permits the owner to write and every local user to read. The consumers of
@@ -1963,57 +2024,77 @@ in `frontends/cuse/cuse_device.c` and
 `frontends/aux-client/esdm_aux_need_entropy.c`): a consumer cannot change
 what the server and the other consumers see, and every local user can attach
 and read the fields. A semaphore is different: a waiter decrements it, and
-`sem_open(3)` asks for read and write permission for every user that
-accesses a semaphore @man-pages-linux. Waiting on a semaphore therefore takes the user that
+`sem_open(3)` calls for read and write permission for every user that
+accesses a semaphore @man-pages-linux. Waiting on a semaphore therefore
+requires the user that
 owns it, root in the delivered configuration, or the capability
 `CAP_DAC_OVERRIDE`; a process of another user reads the segment and cannot
-wait for a change. The mode is not widened, as every user could then take
+wait for a change. The mode is not widened, as every user could then consume
 the notifications of the consumers.]
 
 #paragraph[Check of an existing semaphore][The names of the semaphores are
 fixed, and every local user can create a file in `/dev/shm`, where a named
-semaphore is the file `sem.<name>` (section @sec:if-shm-objects). A user who creates a semaphore before the #ac("ESDM")
-does owns it and, with a wide mode, lets every user post it and take its
-posts. The server and the consumers therefore create a semaphore with
-`sem_open(name, O_CREAT | O_EXCL, 0644, 0)` and use one that exists only if
-its file is a regular file, is owned by root or by the effective user of the
-process, and has no permission bit beyond 0644 (`linux_sem_create` in
-`common/linux_support.c`). The server removes a semaphore that fails the
-check and creates it anew, with a warning in the log; this takes the owner
+semaphore is the file `sem.<name>` (section @sec:if-shm-objects). A user who
+creates a semaphore before the #ac("ESDM")
+does owns it and, with a wide mode, allows every user to post it and consume
+its posts. The server and the consumers therefore create a semaphore with
+`sem_open(name, O_CREAT | O_EXCL, 0644, 0)`. They use one that exists only
+if its file is a regular file, is owned by root or by the effective user of
+the process and has no permission bit beyond 0644 (`linux_sem_create` in
+`common/linux_support.c`).]
+
+#par(first-line-indent: 0pt)[The server removes a semaphore that fails the
+check and creates it anew, with a warning in the log. This requires the owner
 of the file or, in a directory with the sticky bit, root, which the server
-is at this point in the delivered configuration. A server that cannot remove
+is at this point in the delivered configuration. `sem_unlink()` does not
+remove a directory at the name. The server removes one that is empty
+(`unlinkat()` with `AT_REMOVEDIR`). A server that cannot remove
 it fails to start with `-EPERM`. A consumer does not remove it and fails
 with `-EPERM`: `esdm_aux_init_wait_for_need_entropy()` returns the error,
 and a #ac("CUSE") daemon ends. A consumer that waits on a semaphore the
-server removes stays on the removed one and is not woken (section
-@sec:if-shm-sem, paragraph "Failure modes"). A `sem_t` does not identify its
-file. The check therefore examines the file relative to the opened
-directory, without following a symbolic link (`fstatat()` with
-`AT_SYMLINK_NOFOLLOW`), before and after `sem_open()`, and requires the same
-device and file serial number both times. When `sem.<name>` does not
-exist, it examines `<name>`, for a C library that names the file without the
-prefix; this case is not tested. The check rests on the sticky bit of
-`/dev/shm`, with which no user replaces the file of another; the code does
-not examine the mode of the directory. One sequence remains undetected: a
-process of an accepted owner unlinks the semaphore between the first
-examination and `sem_open()`, another user creates one under the name and
-removes it after the `sem_open()`, and a file that an accepted owner creates
-then receives the file serial number of the first. Hard links are not
-examined: with `fs.protected_hardlinks` set to 0, a user could link another
-file of an accepted owner under the name. The tests "ESDM status semaphore
-with a wide mode" and "ESDM status semaphores of another user" create the
-semaphores before `esdm_init()` and check that the server replaces them and
-does not post the ones found; the second needs root and a second user. "ESDM
+server removes remains on the removed one and is not woken (section
+@sec:if-shm-sem, paragraph "Failure modes").]
+
+#par(first-line-indent: 0pt)[A `sem_t` does not identify its file. The check
+therefore examines the file relative to the opened directory, without
+following a symbolic link (`fstatat()` with `AT_SYMLINK_NOFOLLOW`), before
+and after `sem_open()`. It requires the same device and file serial number
+both times. When `sem.<name>` does not exist, it examines `<name>`, for a C
+library that names the file without the prefix. This case is not tested. The
+check has three limits:]
+
+- It relies on the sticky bit of `/dev/shm`, with which no user replaces the
+  file of another. The code does not examine the mode of the directory.
+- One sequence remains undetected: a process of an accepted owner unlinks
+  the semaphore between the first examination and `sem_open()`, another user
+  creates one under the name and removes it after the `sem_open()` and a
+  file that an accepted owner creates then receives the file serial number
+  of the first.
+- Hard links are not examined: with `fs.protected_hardlinks` set to 0, a
+  user could link another file of an accepted owner under the name.
+
+#par(first-line-indent: 0pt)[The tests "ESDM status semaphore with a wide
+mode" and "ESDM status semaphores of another user" create the semaphores
+before `esdm_init()` and check that the server replaces them and does not
+post the ones found. The first also places a directory at the name of a
+semaphore. The second requires root and a second user. It also places a
+segment of that user with the mode 0600, to which the server must not write.
+"ESDM status segment of another user with a wide mode" does so with the
+mode 0666. "ESDM status segment that cannot be removed" checks that
+`esdm_init()` fails with `-EPERM` and leaves the segment unchanged. "ESDM
 auxiliary client" and "CUSE device handlers" check the refusal of the
-consumers for a semaphore with the mode 0666; no test presents a consumer
-with a semaphore of another user.]
+consumers for a semaphore with the mode 0666. No test presents a consumer
+with a semaphore or a segment of another user.]
 
 #paragraph[What a reader may rely on][The content of a segment with the valid
-version stems from a server that ran with the user #ac("ID") of the creator
-of the segment, as the server removes a segment of another creator when it
-starts. Before a server has started, a reader cannot tell a segment a local
-user placed from one a consumer created; the version of a segment a consumer
-created is 0. A consumer acts on the segment for availability only – whether
+version originates from a server that ran with the user #ac("ID") of the
+creator of the segment or wrote to a segment of root, as the server removes
+a segment of any other creator when it starts. The consumers of the
+#ac("ESDM") attach a segment only if root or their effective user created
+it. A segment that a local user places before a server has started is
+therefore not used. The version
+of a segment a consumer created is 0. A consumer acts on the segment for
+availability only – whether
 to report a device readable or writable, when to wake a waiter – and never
 for the random numbers themselves, which it obtains over IF-RPC-U.]
 
@@ -2024,19 +2105,21 @@ two exceptions, which table @tab:if-shm-readers states: the #ac("CUSE")
 daemons read `suspend_gen` and serve #ac("IOCTL") 42 without the check of
 the version.
 
-+ Look the segment up with `shmget(ftok("/", ESDM_SHM_STATUS),`
-  `sizeof(struct esdm_shm_status), 0444)` and attach it. A size that does not
-  match is another version of the #ac("ESDM").
++ Look the segment up with `shmget(ftok("/", ESDM_SHM_STATUS), 0, 0)`,
+  which finds a segment of any size and mode. Attach it only if root or the
+  effective user of the reader created it and it has at least
+  `sizeof(struct esdm_shm_status)` bytes (`shmctl()` with `IPC_STAT`). A
+  smaller one is another version of the #ac("ESDM").
 + Before every use, compare `version` with `ESDM_SHM_STATUS_VERSION`. With
   another value no server publishes a status: use nothing else of the
   segment.
 + Read `operational`, `need_entropy` and `suspend_gen` with atomic loads.
   They may change at any time; a value read is a snapshot.
-+ Read `info` up to `infolen` bytes, and bound `infolen` by the size of the
++ Read `info` up to `infolen` bytes and bound `infolen` by the size of the
   field.
 + To wait for a change, wait on the semaphore assigned to the reader
   (section @sec:if-shm-sem) and read the fields again after every return. A
-  wakeup carries no information of its own.
+  wakeup itself carries no information.
 
 #figure(
 {
@@ -2058,7 +2141,7 @@ the version.
       then stores the value of `suspend_gen` it used as acted on. The value
       is kept in the daemon, not in the segment, as both daemons read the
       same counter. Without the valid version it does not wait on the
-      semaphore but looks again every second, because the device of the
+      semaphore but checks again every second, because the device of the
       kernel, which `poll()` then follows, posts nothing],
     [The #ac("CUSE") daemons: #ac("IOCTL") 42 (IF-CUSE-RANDOM.10)],
       [Returns `info` with `infolen` bytes, `infolen` bounded by the size of
@@ -2066,8 +2149,8 @@ the version.
       checked: after the exit of a server the text of that server is still
       returned],
     [`libesdm_aux_client`: `esdm_aux_timedwait_for_need_entropy()`
-      (IF-LIB-AUX)], [Waits until the version is valid, looking every 50 ms
-      and at most until the deadline of the call; returns at once while
+      (IF-LIB-AUX)], [Waits until the version is valid, checking every 50 ms
+      and at most until the deadline of the call; returns immediately while
       `need_entropy` is true; otherwise waits on IF-SHM.4 and reads
       `need_entropy` again after each return. It logs `info` once, at the
       debug level, when it first finds the valid version],
@@ -2078,8 +2161,8 @@ the version.
 
 === Semaphores <sec:if-shm-sem>
 
-The three semaphores are an interface of their own: they are the only way a
-process learns of a change of the #ac("ESDM") without a request to the
+The three semaphores are a separate interface: they are the only means by
+which a process learns of a change of the #ac("ESDM") without a request to the
 server. Table @tab:if-shm-sem lists them. A semaphore carries no data; its
 meaning is "read the segment again".
 
@@ -2093,7 +2176,7 @@ meaning is "read the segment again".
       (`ESDM_SEM_RANDOM_NAME`); `/dev/shm/sem.esdm-random-shm-status-semaphore`],
       [The poll checker of `esdm-cuse-random`, with `sem_wait()`], [After a
       change of `operational` or `need_entropy`; once after the version was
-      published at the start; after each count of `suspend_gen`, which
+      published at the start; after each increment of `suspend_gen`, which
       includes the exit; when the server opens a semaphore that exists],
     [IF-SHM.3], [`esdm-urandom-shm-status-semaphore`
       (`ESDM_SEM_URANDOM_NAME`); `/dev/shm/sem.esdm-urandom-shm-status-semaphore`],
@@ -2104,7 +2187,7 @@ meaning is "read the segment again".
       [The callers of `esdm_aux_timedwait_for_need_entropy()`, with
       `sem_clockwait()` on `CLOCK_MONOTONIC`], [After every evaluation of
       the need that finds entropy needed, whether or not `need_entropy`
-      changed; after each count of `suspend_gen`; when the server opens a
+      changed; after each increment of `suspend_gen`; when the server opens a
       semaphore that exists],
   )
 },
@@ -2114,7 +2197,7 @@ meaning is "read the segment again".
 #paragraph[Creation][The server and each consumer open a semaphore with
 `sem_open(name, O_CREAT | O_EXCL, 0644, 0)` and, if it exists and passes the
 check of its owner and mode (section @sec:if-shm-lifecycle, paragraph "Check
-of an existing semaphore"), with `sem_open(name, 0)`: whoever starts first
+of an existing semaphore"), with `sem_open(name, 0)`: the first process to start
 creates it with the value 0, and the others use it with the value it has. A
 semaphore outlives
 the processes that use it until it is unlinked (section
@@ -2124,11 +2207,12 @@ previous server reads the segment of the new one.]
 
 #paragraph[Binary use][The server posts a semaphore only while its value is
 0 (`sem_getvalue()`, then `sem_post()`): its posts keep the value
-at 0 or 1. A semaphore therefore states that something changed since the waiter
-last looked, not how often; a waiter that was not waiting finds one pending
+at 0 or 1. A semaphore therefore indicates that a change occurred since the
+waiter last read the segment, not how many did; a waiter that was not waiting
+finds one pending
 notification. The posts of the server are combined: a thread that finds
 another one posting the same semaphore leaves its notification to that one,
-which looks at the value again after its post, so that two concurrent
+which reads the value again after its post, so that two concurrent
 changes never raise the value above 1 and none is lost. Nothing in a post
 blocks, which lets the signal handler of IF-SIG.2 post as well. The bound
 holds for the posts of the server only. A #ac("CUSE") daemon that
@@ -2141,16 +2225,16 @@ segment again.]
 
 #paragraph[Edge and level][IF-SHM.2 and IF-SHM.3 are posted on a change:
 after the post the waiter reads the fields and waits again, and the next
-post comes with the next change. IF-SHM.4 is posted as a level: every
+post follows the next change. IF-SHM.4 is posted as a level: every
 evaluation of the need that finds entropy needed posts it again, so that a
 provider of entropy that returned from the wait, wrote its data and waits
 again returns as long as the need lasts. As one post wakes one waiter, a
 caller of `esdm_aux_timedwait_for_need_entropy()` that finds `need_entropy`
 true after its wait posts IF-SHM.4 once itself, if its value is 0, and
-thereby passes the notification on to the next waiter; besides the post of
+thereby passes the notification on to the next waiter; apart from the post of
 a terminating #ac("CUSE") daemon, this is the only post a consumer issues.
 A caller woken while `need_entropy` is false – by a post left from a need
-that ended, or by a suspend notification – waits
+that ended or by a suspend notification – waits
 again; the wait ends at the deadline of the call with `ETIMEDOUT`.]
 
 #paragraph[One waiter per semaphore][IF-SHM.2 and IF-SHM.3 have one waiter
@@ -2158,29 +2242,30 @@ each, the poll checker of one daemon. A post wakes one waiter: a second
 process waiting on one of them would take every other notification from the
 daemon, whose callers in `poll()` would then sleep through a change. The two
 semaphores are therefore reserved for the two daemons; the delivered
-configuration starts one instance of each. A program that wants to follow
+configuration starts one instance of each. A program that needs to follow
 `operational` uses `poll()` on `/dev/random`, and one that provides entropy
-uses IF-LIB-AUX, which is built for several waiters.]
+uses IF-LIB-AUX, which is designed for several waiters.]
 
-#paragraph[Suspend, exit and restart][Each count of `suspend_gen` posts all
+#paragraph[Suspend, exit and restart][Each increment of `suspend_gen` posts all
 three semaphores, so that no consumer sleeps through a suspend of the
 machine or the end of the server. At the exit the server withdraws the
 version first: a poll checker woken by the exit finds no valid version and
 a new value of `suspend_gen`. It notifies every registered poller once,
-reports from then on what the device of the kernel reports, and looks every
+reports from then on what the device of the kernel reports and checks every
 second instead of waiting on the semaphore. A starting
 server publishes the version and posts IF-SHM.2 and IF-SHM.3 after it, so
 that a poll checker that looked while the version was withdrawn and then
 finds it valid is not left waiting for a post that was issued before. A
-consumer needs no restart across a restart of the server, provided the
-segment and the semaphores are kept (`--keep_ipc`, or attached consumers).]
+consumer requires no restart across a restart of the server, provided the
+segment and the semaphores are kept (`--keep_ipc` or attached consumers).]
 
 #paragraph[Failure modes][A waiter that is killed between its wakeup and its
 reading of the segment leaves the semaphore at 0 and loses nothing but its
 own notification. A semaphore that is unlinked while a process has it open
-stays usable for that process, but a server that starts afterwards creates a
-new one under the name and posts that: the consumer then waits on an object
-nobody posts and has to be restarted. The same holds for a segment that is
+remains usable for that process, but a server that starts afterwards creates
+a new one under the name and posts that: the consumer then waits on an object
+that no process posts and must be restarted. The same holds for a segment that
+is
 removed while attached. Removing the files below `/dev/shm` or the segment
 with `ipcrm` while consumers run therefore disconnects them from the
 server.]
@@ -2190,11 +2275,13 @@ server.]
 The kernel module `esdm_es` provides the interrupt and the scheduler entropy
 source and the system events (sections @sec:irq-processing, @sec:sched-events
 and @sec:vm-clone). The #ac("ESDM") server is its consumer; the module has
-no interface for other programs but the test files. It registers the
+no interface for other programs except the test files. It registers the
 character device `/dev/esdm_es`. Table @tab:if-kmod-es lists the
 #ac("IOCTL", pl: true) of the device, table @tab:if-kmod-es-files its other
 file operations and the test files, and table @tab:if-kmod-es-params the
-module parameters.
+module parameters. IF-KMOD-ES.26 and IF-KMOD-ES.27 follow IF-KMOD-ES.11 in
+the first table: their identifiers are appended (paragraph "Identifiers" at
+the start of this chapter).
 
 #figure(
 {
@@ -2208,8 +2295,8 @@ module parameters.
     [IF-KMOD-ES.2], [`ESDM_IRQ_ENT_BUF_SIZE`], [0x01, read], [`__u32[2]`:
       the size of the entropy buffer and the number of the entropy source],
     [IF-KMOD-ES.3], [`ESDM_IRQ_ENT_BUF_IOCTL`], [0x02, read], [The entropy
-      buffer of the size IF-KMOD-ES.2 reports: reads entropy, which is gone
-      for all other open files],
+      buffer of the size IF-KMOD-ES.2 reports: reads entropy, which is then
+      unavailable to all other open files],
     [IF-KMOD-ES.4], [`ESDM_IRQ_CONF`], [0x03, write], [`__u32[2]`\; see
       "Configuration" below],
     [IF-KMOD-ES.5], [`ESDM_SCHED_AVAIL_ENTROPY`], [0x05, read], [As
@@ -2220,7 +2307,7 @@ module parameters.
       IF-KMOD-ES.3],
     [IF-KMOD-ES.8], [`ESDM_SCHED_CONF`], [0x08, write], [As IF-KMOD-ES.4],
     [IF-KMOD-ES.9], [`ESDM_IRQ_STATUS_JSON`], [0x0a, read], [`char[500]`:
-      the status of the interrupt entropy source as #ac("JSON") object],
+      the status of the interrupt entropy source as a #ac("JSON") object],
     [IF-KMOD-ES.10], [`ESDM_SCHED_STATUS_JSON`], [0x0b, read], [As
       IF-KMOD-ES.9 for the scheduler entropy source],
     [IF-KMOD-ES.11], [`ESDM_ES_EVENTS`], [0x0c, read],
@@ -2242,15 +2329,15 @@ module parameters.
 , caption: [#ac("IOCTL", pl: true) of `/dev/esdm_es`, type `ESDMIO` (0xE0)
   (`kernel/shared/esdm_es_ioctl.h`)]) <tab:if-kmod-es>
 
-#paragraph[Configuration][Word 1 of the argument of IF-KMOD-ES.4:
+#paragraph[Configuration][In word 1 of the argument of IF-KMOD-ES.4,
 `ESDM_ES_MGR_RESET_BIT` (bit 31) discards the collected events; the
-low 9 bits (`ESDM_ES_MGR_REQ_BITS_MASK`) set the entropy a read asks
-for, 0 for unchanged, else one of the seed sizes of the build. Word 2:
-the number of events credited with 256 bits of entropy, 0 for
+low 9 bits (`ESDM_ES_MGR_REQ_BITS_MASK`) set the entropy a read
+requests, 0 for unchanged, otherwise one of the seed sizes of the build.
+Word 2 is the number of events credited with 256 bits of entropy, 0 for
 unchanged; the entropy source never credits more than the rate the
 module was loaded with (`esdm_es_drbg_rate` takes the larger number
-of events), and 0xffffffff credits none. `EINVAL` for
-another requested entropy, before anything is carried out.]
+of events), and 0xffffffff credits none. Another requested entropy
+fails with `EINVAL` before anything is executed.]
 
 #figure(
 {
@@ -2259,7 +2346,7 @@ another requested entropy, before anything is carried out.]
     table.header([Identifier], [Interface], [Privilege], [Effect]),
     [IF-KMOD-ES.12], [`open()` of `/dev/esdm_es`], [`CAP_SYS_ADMIN`],
       [Creates the settings of the open file],
-    [IF-KMOD-ES.13], [`poll()` of `/dev/esdm_es`], [That of the open],
+    [IF-KMOD-ES.13], [`poll()` of `/dev/esdm_es`], [As for `open()`],
       [Readable while the open file has not seen an event],
     [IF-KMOD-ES.14], [debugfs file `esdm_raw_hires`], [Mode 0400],
       [`read()`: the raw timestamps of the interrupt events],
@@ -2308,14 +2395,14 @@ IF-KMOD-ES.25 exist only in a module built with the corresponding test file.
 ) <tab:if-kmod-es-params>
 
 #paragraph[Privilege][`open()` (IF-KMOD-ES.12) requires the capability
-`CAP_SYS_ADMIN` and fails with `EPERM` without it. This keeps unprivileged
+`CAP_SYS_ADMIN` and fails with `EPERM` without it. This excludes unprivileged
 processes from a device whose #ac("IOCTL", pl: true) take the collected
 entropy from all other readers (IF-KMOD-ES.3) and discard collected events
 (IF-KMOD-ES.4). The #ac("IOCTL", pl: true)
-are not checked again, so a process may drop its privileges after the open,
-as the #ac("ESDM") server does.]
+are not checked again; a process may therefore drop its privileges after the
+open, as the #ac("ESDM") server does.]
 
-#paragraph[Effect][Every open file has settings of its own: the requested
+#paragraph[Effect][Every open file has its own settings: the requested
 entropy and the entropy rate of each entropy source, and the event counts it
 has seen. The collected events are shared by all open files. The device
 offers no `read()` and no `write()`. `poll()` (IF-KMOD-ES.13) reports an open
@@ -2337,7 +2424,8 @@ The kernel module `esdm_cdev` serves random numbers of the #ac("ESDM") from
 kernel devices (sections @sec:interfaces and @sec:fv-kernel-cdev). It is a
 client of IF-EGD: it connects to the #ac("EGD") socket with up to 4 kernel
 sockets and holds no #ac("RNG") of its own. Each connection serves one
-request at a time; a request that finds all of them in use waits for one, for
+request at a time, or the last insertion of `RNDADDENTROPY` together with
+its credit. A request that finds all of them in use waits for one, for
 `timeout_ms` at most. The source gives no reason for the number of 4
 connections and for the default of 5000 ms; they bound the kernel sockets
 the module holds and the time a caller waits for an #ac("ESDM") that does
@@ -2369,9 +2457,10 @@ reached, nothing is served from the kernel #ac("RNG") instead. Table
     [IF-KMOD-CDEV.5], [`RNDADDTOENTCNT`], [`CAP_SYS_ADMIN`], [IF-EGD.12],
       [`EPERM`\; `EINVAL` for a negative count],
     [IF-KMOD-CDEV.6], [`RNDADDENTROPY`], [`CAP_SYS_ADMIN`], [IF-EGD.18,
-      then IF-EGD.12], [`EPERM`\; `EINVAL` for a negative count or size;
-      a size of 0 does nothing. The credit is at most 8 bits per byte and is
-      given only after all data was inserted],
+      then IF-EGD.12 on the connection of the last insertion], [`EPERM`\;
+      `EINVAL` for a negative count or size; a size of 0 does nothing. The
+      credit is at most 8 bits per byte and is given only after all data was
+      inserted. See "Effect" below],
     [IF-KMOD-CDEV.7], [`RNDZAPENTCNT`], [`CAP_SYS_ADMIN`], [IF-EGD.13],
       [`EPERM`],
     [IF-KMOD-CDEV.8], [`RNDCLEARPOOL`], [`CAP_SYS_ADMIN`], [IF-EGD.13],
@@ -2411,19 +2500,21 @@ files are:]
   while it cannot be reached; `EAGAIN` with `O_NONBLOCK`. `poll()`: readable
   once operational, writable before.
 
-/ IF-KMOD-CDEV.2: `read()` waits until the #ac("ESDM") is operational and
-  fails while it cannot be reached. No `poll()`.
+/ IF-KMOD-CDEV.2: `read()` waits until the #ac("ESDM") is operational\;
+  `EAGAIN` with `O_NONBLOCK`. It fails while the #ac("ESDM") cannot be
+  reached. No `poll()`.
 
-/ IF-KMOD-CDEV.3: A `read()` with
+/ IF-KMOD-CDEV.3: A `read()` without `O_NONBLOCK` waits for data and asks
+  for it again every 50 ms. A `read()` with
   `O_NONBLOCK` returns data, `EAGAIN` or, for an inaccessible buffer,
   `EFAULT`. `poll()`: readable once operational, but not for 50 ms after
-  a read found no data or a read with `O_NONBLOCK` got no memory, so
+  a read found no data or a read with `O_NONBLOCK` obtained no memory, so
   that a reader that reads whenever the device is readable does not
   spin; always writable.
 
-#paragraph[Privilege][The module connects as root, so the #ac("ESDM")
-carries out every command it sends. The check of `CAP_SYS_ADMIN` in the
-module is therefore what keeps an unprivileged caller from the privileged
+#paragraph[Privilege][The module connects as root, and the #ac("ESDM")
+therefore executes every command it sends. Hence only the check of
+`CAP_SYS_ADMIN` in the module keeps an unprivileged caller from the privileged
 #ac("IOCTL", pl: true) and from writing the two files in `/proc/esdm`.]
 
 #paragraph[Effect][A device opened with `O_SYNC` is served from the
@@ -2431,7 +2522,13 @@ prediction resistance #ac("DRNG")\; `O_DSYNC` alone does not select it. A
 read requests at most 65,536 bytes from the #ac("ESDM") at a time and
 returns the bytes read so far when a signal arrives; without any, the call
 is restarted or fails with `EINTR`, as the disposition of the signal
-determines.]
+determines. `RNDADDENTROPY` sends its credit on the connection that took the
+last insertion, so that an #ac("ESDM") that restarts in between receives
+both or no credit. Of data above 65,536 bytes, the last insertion holds
+65,536 bytes. If the #ac("ESDM") closes the connection before any byte of
+the credit is sent, the module sends the last insertion and the credit once
+more on a new connection. Otherwise the call fails, and the module does not
+send the credit again.]
 
 #paragraph[Errors][An #ac("IOCTL") number that table @tab:if-kmod-cdev does
 not list fails with `EINVAL`. While the #ac("ESDM") cannot be reached, the
@@ -2474,6 +2571,8 @@ assigns the identifiers in the order of table @tab:tools.
       the section],
     [IF-CLI.13], [`esdm-cdev-check`], [@sec:tool-esdm-cdev-check], [See the
       section],
+    [IF-CLI.14], [`esdm-es-kmip`], [@sec:tool-esdm-es-kmip], [See the
+      section],
   ),
   caption: [Command lines of the programs of the #ac("ESDM")],
 ) <tab:if-cli>
@@ -2512,8 +2611,9 @@ IF-LIB-ESEXT stop on `SIGTERM`, `SIGINT` and `SIGHUP`.]
 
 #paragraph[IF-SIG.1 under a supervisor][A daemon started with
 `--pid_namespace` runs under a supervisor process that forwards every signal
-of the set `linux_term_signals` returns to it, also those the daemon has no
-handler for. The supervisor also forwards `SIGABRT`, `SIGBUS`, `SIGFPE`,
+of the set `linux_term_signals` returns to it, including those for which the
+daemon has no handler. The supervisor also forwards `SIGABRT`, `SIGBUS`,
+`SIGFPE`,
 `SIGILL`,
 `SIGPIPE`, `SIGSEGV`, `SIGSYS`, `SIGTRAP` and, where it exists, `SIGEMT`
 when another process sends them, so that none of them ends the supervisor
@@ -2527,10 +2627,10 @@ reports the hang-up, or receives it from the kernel as its parent-death
 signal (`PR_SET_PDEATHSIG`). `esdm-server` sets the parent-death signal
 again after its privilege drop, which clears it; a #ac("CUSE") daemon has a
 thread wait at the pipe, as its changes of the effective user #ac("ID")
-keep clearing it. Nothing mirrors the exit status of such a daemon, and the
-objects the supervisor of `esdm-server` removes stay in place (IF-SHM).]
+repeatedly clear it. Nothing mirrors the exit status of such a daemon, and the
+objects the supervisor of `esdm-server` removes remain in place (IF-SHM).]
 
-#paragraph[IF-SIG.2 Suspend trigger][`SIGUSR1` to `esdm-server` counts up
+#paragraph[IF-SIG.2 Suspend trigger][`SIGUSR1` to `esdm-server` increments
 `suspend_gen` in the status segment and posts the three semaphores
 (IF-SHM), which wakes the #ac("CUSE") daemons and the clients of IF-LIB-AUX.
 It changes nothing else in the #ac("ESDM").
@@ -2541,8 +2641,14 @@ has installed the handler.]
 == Environment Variables and Files Read at Start <sec:if-env>
 
 Table @tab:if-env lists the environment variables the programs and libraries
-of the #ac("ESDM") read, and the files they read at their start without
-being told to on the command line.
+of the #ac("ESDM") read and the files they read at their start without
+being instructed to do so on the command line.
+
+Section @sec:fips140-config describes the #ac("FIPS") mode and
+`esdm-tool` (section @sec:tool-esdm-tool) the command that writes the
+reference values of IF-ENV.7. The #ac("ESDM") reads no configuration file:
+everything else is set at build time with the meson options (chapter
+@sec:build-options) or on the command lines (IF-CLI).
 
 #figure(
 {
@@ -2588,9 +2694,3 @@ being told to on the command line.
   )
 }
 , caption: [Environment variables and files read at start]) <tab:if-env>
-
-Section @sec:fips140-config describes the #ac("FIPS") mode and
-`esdm-tool` (section @sec:tool-esdm-tool) the command that writes the
-reference values of IF-ENV.7. The #ac("ESDM") reads no configuration file:
-everything else is set at build time with the meson options (chapter
-@sec:build-options) or on the command lines (IF-CLI).

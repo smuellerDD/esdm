@@ -1,7 +1,7 @@
 // Section "Auxiliary Entropy Pool": the life of a block of the auxiliary
 // pool (esdm/esdm_es_aux.c), from the message of the input hash to its
-// use or its retirement. The retirement and the loss of credit are the
-// dashed red paths.
+// use, its retirement or its replacement by a newer block. The retirement
+// and the loss of credit are the dashed red paths.
 digraph auxblock {
   graph [rankdir=TB, nodesep=0.55, ranksep=0.5, fontname="Source Sans 3,",
          bgcolor="#FFFFFF"];
@@ -13,11 +13,11 @@ digraph auxblock {
 
   start [shape=point, width=0.12, color="#0F172A", fillcolor="#0F172A"];
   filling [label="Input hash, filling\nmessage with the credit c\n0 < c < 512 + o"];
-  full [label="Full block\n64 bytes, 512 bits", fillcolor="#DBEAFE"];
+  full [label="Full block\n64 bytes, 512 bits of entropy", fillcolor="#DBEAFE"];
   short [label="Short block\nc − o bits, rounded up\nto full bytes", fillcolor="#DBEAFE"];
   partly [label="Partly used\nbytes handed out are wiped", fillcolor="#DBEAFE"];
   used [label="Used up\nblock removed", fillcolor="#F1F5F9"];
-  retired [label="Retired\nwiped, credit withdrawn", style="rounded,filled,dashed",
+  retired [label="Retired or replaced\nwiped, credit withdrawn", style="rounded,filled,dashed",
            color="#B91C1C", fontcolor="#B91C1C"];
 
   {rank=same; full; short;}

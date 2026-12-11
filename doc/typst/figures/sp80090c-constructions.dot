@@ -32,8 +32,8 @@ digraph rbg {
           <TD VALIGN="BOTTOM"><FONT POINT-SIZE="8.5">n</FONT></TD>
           <TD>&#160;(Get_entropy_bitstring)</TD></TR></TABLE></TD></TR>
         <TR><TD>Method 1: physical only, Method 2: all</TD></TR></TABLE>>];
-    nodes [label="Node DRNGs, initial DRNG\nreseed with s = 256 bits\nRBG2(P) or RBG2(NP)", fillcolor="#DBEAFE"];
-    pr [label="Prediction resistance DRNG\ns + 64 = 320 bits before ≤ s bits\nRBG3(RS) or RBG2(NP) with PR", fillcolor="#DBEAFE"];
+    nodes [label="Node DRNGs, initial DRNG\nreseed entropy s = 256 bits\nRBG2(P) or RBG2(NP)", fillcolor="#DBEAFE"];
+    pr [label="Prediction resistance DRNG\nentropy s + 64 = 320 bits before ≤ s bits\nRBG3(RS) or RBG2(NP) with PR", fillcolor="#DBEAFE"];
     tn -> nodes; tn -> pr;
     {rank=same; nodes; pr;}
   }

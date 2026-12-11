@@ -13,7 +13,7 @@ digraph options {
     color="#CBD5E1"; fillcolor="#F1F5F9";
     fips [label="fips140\n+ fips=1"];
     c90 [label="sp80090c"];
-    ntg [label="ais2031_ntg1\nor es_jent_ntg1"];
+    ntg [label="es_jent_ntg1"];
     drg3 [label="ais2031_drg3"];
     drg4 [label="ais2031_drg4\n+ physical sources only"];
   }

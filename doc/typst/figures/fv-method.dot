@@ -1,0 +1,30 @@
+// Formal verification report, section "TLA+ and the Tools": from the C code
+// to a checked model.
+digraph method {
+  graph [rankdir=LR, nodesep=0.22, ranksep=0.45, fontname="Source Sans 3,",
+         bgcolor="#FFFFFF"];
+  node [shape=box, style="rounded,filled", fontname="Source Sans 3,",
+        fontsize=13, color="#334155", fillcolor="#FFFFFF",
+        fontcolor="#0F172A", margin="0.12,0.06"];
+  edge [color="#475569", arrowsize=0.6, fontname="Source Sans 3,",
+        fontsize=12, fontcolor="#475569"];
+
+  code [label="C code\nthreads, locks,\natomic variables", fillcolor="#F1F5F9"];
+  model [label="Model\none process per thread,\none step per atomic action"];
+  env [label="Environment\nentropy credited, failures,\nclients, signals, time"];
+  props [label="Properties\ninvariants,\nprogress under fairness"];
+  cfg [label="Configuration\na finite instance:\nthreads, clients, bounds"];
+  tlc [label="TLC\nevery interleaving\nof the instance", fillcolor="#DBEAFE"];
+  ok [label="holds\nno property violated\nwithin the bounds", fillcolor="#DBEAFE"];
+  trace [label="finds\na trace of steps named\nafter the C functions"];
+
+  {rank=same; model; env; props; cfg;}
+  {rank=same; ok; trace;}
+
+  code -> model [label=" written by an LLM,  \n checked by hand "];
+  model -> tlc; env -> tlc; props -> tlc; cfg -> tlc;
+  tlc -> ok;
+  tlc -> trace [style=dashed, color="#B91C1C"];
+  trace -> code [label=" traced in the code,  \n fixed or stated as a limit ", style=dashed,
+                 color="#B91C1C", fontcolor="#B91C1C", constraint=false];
+}

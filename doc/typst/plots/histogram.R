@@ -1,10 +1,9 @@
 # Histograms of the raw noise source data (figures of chapters 3 and 4),
-# rendered with R as their originals were: the relative frequencies of
-# data/<name>.csv as bars, a Gaussian kernel density estimate of the bins
-# (bandwidth fitted to the curve of the original figure 3.5), the quartiles,
-# the mean and the median as vertical lines, and the summary of
-# data/meta.csv. The markers differ in dash pattern as well as color, for
-# black and white printing; the colors are those of palette.typ.
+# rendered with R: the relative frequencies of data/<name>.csv as bars, a
+# Gaussian kernel density estimate of the bins, the quartiles, the mean and
+# the median as vertical lines, and the summary of data/meta.csv. The
+# markers differ in dash pattern as well as color, for black and white
+# printing; the colors are those of palette.typ.
 #
 #   Rscript histogram.R <name> <out.svg> <data directory>
 

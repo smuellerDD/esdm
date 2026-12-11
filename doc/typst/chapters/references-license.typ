@@ -1,6 +1,6 @@
 #import "../template.typ": *
 
-= Bibliographic Reference <sec:bibliography>
+= Bibliographic References <sec:bibliography>
 
 #bibliography("../references.bib", title: none, style: "../references.csl")
 

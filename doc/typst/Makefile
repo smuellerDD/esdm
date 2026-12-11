@@ -34,9 +34,10 @@
 # the figures are rendered next to their sources and are not tracked by
 # git.
 #
-# The documents carry VERSION, the version of meson.build, and the date of
-# SOURCE_DATE_EPOCH, by default the time of the last commit: the same tree
-# gives the same files. nix build passes both, as it has neither.
+# The documents carry VERSION, the version of meson.build, and no date but
+# the one in the PDF metadata: SOURCE_DATE_EPOCH, by default the time of the
+# last commit, so that the same tree gives the same files. nix build passes
+# both, as it has neither.
 
 TYPST ?= typst
 PLANTUML ?= plantuml

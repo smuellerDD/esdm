@@ -22,7 +22,7 @@ digraph mc {
   {rank=same; model; env; props;}
   {rank=same; ok; trace;}
 
-  code -> model [label=" by hand "];
+  code -> model [label=" LLM, checked by hand "];
   model -> tlc; env -> tlc; props -> tlc;
   tlc -> ok;
   tlc -> trace [style=dashed, color="#B91C1C"];

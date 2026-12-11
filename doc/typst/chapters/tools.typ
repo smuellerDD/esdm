@@ -4,10 +4,12 @@
 
 This chapter documents the command line of every program the #ac("ESDM")
 installs: what it does, how it is invoked, its options, its exit status and
-the signals it handles. It describes what the code parses. Each program also
-ships a man page, installed with it and named at the end of its section.
-Table @tab:tools lists the programs with the meson option that builds them;
-chapter @sec:build-options describes the options.
+the signals it handles. The description follows what the code parses. Each
+program has a man page, which is installed with it and named at the end of
+its section.
+Table @tab:tools lists the programs with the meson option that builds them
+or, for `esdm-cdev-check`, installs it. Chapter @sec:build-options describes
+the options.
 
 #figure(
   table(columns: (auto, 1.6fr, auto),
@@ -29,6 +31,8 @@ chapter @sec:build-options describes the options.
       #acs("PKCS")\#11 token], [`es_pkcs11`],
     [`esdm-es-pcsc`], [External entropy source: the #ac("RNG") of a smart
       card over #ac("PC/SC")], [`es_pcsc`],
+    [`esdm-es-kmip`], [External entropy source: the #ac("RNG") of a
+      #ac("KMIP") server], [`es_kmip`],
     [`esdm-getrawentropy`], [Reads the raw samples of the kernel module
       `esdm_es`], [`validation-helpers`],
     [`esdm-extractlsb`], [Turns raw samples into the input of the
@@ -52,7 +56,7 @@ prefixes the names of the #ac("CUSE") devices with `tst-` (section
 @sec:test-suite).
 
 Most programs parse their command line with `getopt_long(3)`: a long option
-may be abbreviated as long as it stays unique, and takes its argument as the
+may be abbreviated as long as it stays unique and takes its argument as the
 next word or after `=`. The #ac("CUSE") daemons and `esdm-proc` parse theirs
 with libfuse, which accepts an option only in the forms their tables give and
 passes everything else to the #ac("FUSE") library.
@@ -60,7 +64,7 @@ passes everything else to the #ac("FUSE") library.
 The daemons and `esdm-tool` log through the logger of the #ac("ESDM"), to
 standard error or, with their syslog option, to syslog. Its levels are
 numbered: 0 nothing, 1 status messages, 2 errors, 3 warnings, 4 verbose, 5
-debug, 6 detailed debug, 7 trace. A level shows the messages of its own and
+debug, 6 detailed debug, 7 trace. A level shows its own messages and those
 of all lower levels. The tables state how the verbosity options of a program
 set the level.
 
@@ -70,22 +74,23 @@ set the level.
 and the #ac("DRNG", pl: true) of `libesdm` and serves them over the
 #ac("RPC") sockets and, if configured, the #ac("EGD") sockets (section
 @sec:interfaces). It must be started as root; it performs its setup and then
-drops its privileges permanently (section @sec:isolation). Meson option
-`esdm-server`; systemd unit `esdm-server.service` with the socket units
-`esdm-server-priv.socket`, `esdm-server-unpriv.socket`,
+drops its privileges permanently (section @sec:isolation). The meson option
+`esdm-server` builds it; its systemd unit is `esdm-server.service`, with the
+socket units `esdm-server-priv.socket`, `esdm-server-unpriv.socket`,
 `esdm-server-egd.socket` and `esdm-server-egd-pr.socket` (section
 @sec:usage-systemd).
 
 Each of the two interfaces can be left out of the build, with the meson
 options `esdm-server-rpc` and `esdm-server-egd` (section
 @sec:if-deployment). A server built without the #ac("RPC") interface opens
-no #ac("RPC") socket and always serves the #ac("EGD") interface: on the
-sockets it is given, and on the socket of `esdm-server-egd-socket-path`,
-`/run/esdm-egd.socket` by default, when neither `--egd_socket` nor systemd
-gives it the regular socket – also next to a socket of `--egd_socket_pr`, as
-`esdm-tool` and the resume helper reach the server there. Its usage names it
-"ESDM server (EGD interface only)". A server built without the #ac("EGD")
-interface rejects the two #ac("EGD") options.
+no #ac("RPC") socket and always serves the #ac("EGD") interface. It serves
+the sockets passed to it. When neither `--egd_socket` nor systemd passes the
+regular socket, it also serves the socket of `esdm-server-egd-socket-path`,
+`/run/esdm-egd.socket` by default. This holds also next to a socket of
+`--egd_socket_pr`, as `esdm-tool` and the resume helper reach the server on
+the regular socket. Its usage text
+names it "ESDM server (EGD interface only)". A server built without the
+#ac("EGD") interface rejects the two #ac("EGD") options.
 
 ```console
 $ esdm-server [OPTION]...
@@ -127,7 +132,7 @@ $ esdm-server [OPTION]...
       _N_ collectors side by side, 1 to 64. Default: `es_jent_instances`; its
       value 0 selects 4 with `sp80090c`, `fips140` or `ais2031_drg4` unless
       `ais2031_drg3` is set, and 1 otherwise. Each collector serves seedings
-      behind a lock of its own and costs the memory of a collector: a build
+      behind its own lock and requires the memory of one collector: a build
       that reseeds by output size seeds often, and the collection dominates a
       seeding.],
     [`--keep_ipc`], [Leave the #ac("RPC") and #ac("EGD") sockets the server
@@ -135,12 +140,12 @@ $ esdm-server [OPTION]...
       shared memory segment and its semaphores in place at shutdown, so that
       running #ac("CUSE") daemons survive a restart. Only the supervisor of
       `--pid_namespace` removes them: without it, the server, having dropped
-      its privileges, leaves them in place anyway.],
+      its privileges, leaves them in place regardless.],
     [`--pid_namespace`], [Fork the daemon into a #ac("PID") namespace of its
       own. The starting process remains as the privileged supervisor: it
       forwards the signals, removes the #ac("IPC") objects once the daemon has
       ended and exits with the status of the daemon. A daemon whose
-      supervisor ends before it, as by `SIGKILL`, shuts down as on `SIGTERM`;
+      supervisor ends before it, e.g. by `SIGKILL`, shuts down as on `SIGTERM`;
       the #ac("IPC") objects and the #ac("PID") file then stay in place.],
     [`-e`, `--egd_socket` _PATH_], [Serve the #ac("EGD") protocol on the Unix
       domain socket _PATH_ (section @sec:usage-egd); disabled by default. A
@@ -154,8 +159,8 @@ $ esdm-server [OPTION]...
       the Unix domain socket _PATH_ (section @sec:ext-es); default
       `es_ext_path`, empty. Refused by a build without `es_ext`.],
     [`--es_ext_entropy_rate` _BITS_], [Credit a block of the provider with at
-      most _BITS_ per 256 bits, 0 to 256, or with `auto` at the rate the
-      provider declares, 0 if it declares none. Default:
+      most _BITS_ per 256 bits of data, 0 to 256, or with `auto` at the rate
+      the provider declares, 0 if it declares none. Default:
       `es_ext_entropy_rate`, `auto`.],
     [`--es_ext_uid` _USER_], [Accept a provider running as _USER_, a
       #ac("UID") or a user name, besides root; `none` accepts root only.
@@ -169,23 +174,26 @@ $ esdm-server [OPTION]...
   caption: [Options of `esdm-server`],
 ) <tab:tool-esdm-server-options>
 
-#paragraph[Exit status][0 after a shutdown by signal. 1 after `--help`, for
-an unknown option or an invalid argument, when not started as root, when a
-running instance holds the lock of the #ac("PID") file, and when asked to
-detach while systemd passes sockets. A failed setup, and an #ac("RPC") worker
-thread that ends on a failure while the server runs, end the server with
-another non-zero status; in a build without the #ac("RPC") interface, so
-does a failure of the #ac("EGD") worker thread, and a start by systemd with
-sockets of which none is an #ac("EGD") socket. With `--pid_namespace`, the
-supervisor exits with the status of the daemon.]
-
-#paragraph[Signals][`SIGHUP`, `SIGINT`, `SIGQUIT` and `SIGTERM` shut the
-server down. `SIGUSR1` counts up the suspend generation in the status shared memory
-segment and wakes the clients waiting on it, the #ac("CUSE") daemons among
-them; `esdm-server-signal-helper --suspend` sends it. With
-`--pid_namespace`, the supervisor forwards these signals to the daemon, and
-the further ones IF-SIG.1 lists (section @sec:if-sig); the end of the
-supervisor shuts the daemon down.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [Shutdown by signal.],
+    [1], [`--help`, an unknown option or an invalid argument, not started as root, a running instance holds the lock of the #ac("PID") file, a request to detach while systemd passes sockets.],
+    [Other non-zero], [A failed setup; an #ac("RPC") worker thread that ends on a failure while the server runs. In a build without the #ac("RPC") interface also a failure of the #ac("EGD") worker thread and a start by systemd with sockets of which none is an #ac("EGD") socket.],
+    [Status of the daemon], [With `--pid_namespace`, the supervisor exits with the status of the daemon.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`], [Shut the server down.],
+    [`SIGUSR1`], [Increments the suspend generation in the status shared memory segment and wakes the clients waiting on it, the #ac("CUSE") daemons among them; `esdm-server-signal-helper --suspend` sends it.],
+    [Signals of IF-SIG.1], [With `--pid_namespace`, the supervisor forwards them to the daemon (section @sec:if-sig); the end of the supervisor shuts the daemon down.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`ESDM_SERVER_FORCE_FIPS`], [If set, a build with `fips140` operates in #ac("FIPS") mode regardless of what the kernel reports; ignored in a process with raised privileges.],
+    [`ESDM_STARTUP_MARKER`], [If set, the line `ESDM_RNG_OPERATIONAL` is printed to standard output once the #ac("ESDM") is operational; for test harnesses.],
+    [`LISTEN_PID`, `LISTEN_FDS`, `LISTEN_FDNAMES`], [The socket activation of systemd.],
+    [`NOTIFY_SOCKET`], [The readiness protocol of systemd.],
+    [`NO_COLOR`], [If set and not empty, the log is not colored.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-server`],
+) <tab:tool-esdm-server-behavior>
 
 #paragraph(keep: true)[Examples][The unit starts the server as follows; a drop-in that
 sets `ESDM_SERVER_OPTIONS` adds options:]
@@ -201,8 +209,8 @@ esdm-server -f --pid /run/esdm-server.pid --syslog --memlock --keep_ipc \
 Environment="ESDM_SERVER_OPTIONS=--es_jent_instances 4"
 ```
 
-Without systemd, in the foreground with verbose logging and the #ac("EGD")
-interface:
+Without systemd, the following command runs the server in the foreground with
+verbose logging and the #ac("EGD") interface:
 
 ```sh
 esdm-server -f -vvvv --egd_socket /run/esdm-egd.socket
@@ -218,8 +226,8 @@ benchmarks and stress tests and creates the reference values of the
 #ac("FIPS") integrity test. It communicates with the server over the #ac("RPC")
 interface, for the administrative commands over the privileged socket; in a
 build without that interface it communicates over the #ac("EGD") interface
-and offers the commands the protocol can express (see below). Meson
-option `esdm-tool`; `esdm-wait-until-fully-seeded.service` runs
+and offers the commands the protocol can express (see below). The meson
+option `esdm-tool` builds it; `esdm-wait-until-fully-seeded.service` runs
 `esdm-tool --wait-until-seeded -1 --use-syslog` (section
 @sec:usage-boot-gate).
 
@@ -227,16 +235,17 @@ option `esdm-tool`; `esdm-wait-until-fully-seeded.service` runs
 $ esdm-tool [OPTION]... COMMAND
 ```
 
-The commands are options as well; table @tab:tool-esdm-tool-options groups
-them apart from the options that modify them. An invocation runs one command:
-if several are given, only the first in a fixed order runs – `--help` before the
-status queries, these before `--get-random` and the administration. The
+The commands are given as options as well; table @tab:tool-esdm-tool-options
+lists them separately from the options that modify them. An invocation runs
+one command: if several are given, only the first in a fixed order runs –
+`--help` before the status queries, these before `--get-random` and the
+administration. The
 administrative commands, `--endless-stress`, `--seed-via-os` and
 `--reseed-via-os` require root; for any other user, the tool refuses them with
-status 1. Messages go to standard error, the output of `--status`,
-`--entropy-count`, `--entropy-level` and `--is-fully-seeded` among them;
+status 1. Messages are written to standard error, including the output of
+`--status`, `--entropy-count`, `--entropy-level` and `--is-fully-seeded`;
 data – #ac("JSON") documents, the Jitter #acs("RNG") status, random numbers,
-seeds, benchmark results – to standard output.
+seeds, benchmark results – is written to standard output.
 
 #figure(
   table(columns: (auto, 1.6fr),
@@ -263,10 +272,10 @@ seeds, benchmark results – to standard output.
     [`-J`, `--jent-status`], [Print the internal status of the Jitter
       #acs("RNG") entropy source.],
     [`-S`, `--is-fully-seeded`], [Exit with 0 if the initial #ac("DRNG")
-      instance of the #ac("ESDM") is fully seeded, else with 1.],
+      instance of the #ac("ESDM") is fully seeded, otherwise with 1.],
     [`--is-running`], [Exit with 0 if both #ac("RPC") sockets exist and the
-      #ac("ESDM") serves a request for random bytes, else with 1 – also for a
-      running server that is not operational yet.],
+      #ac("ESDM") serves a request for random bytes, otherwise with 1 – also
+      for a running server that is not operational yet.],
     [`-e`, `--entropy-count`], [Print the entropy of the auxiliary pool in
       bits.],
     [`-E`, `--entropy-level`], [Print the entropy level of the #ac("ESDM") in
@@ -282,9 +291,9 @@ seeds, benchmark results – to standard output.
       (`esdm_rpcc_get_random_bytes_full()`), waiting until the #ac("ESDM") is
       operational.],
     [`--get-seed`], [Print the result of a get-seed operation
-      (`esdm_get_seed()`): the size of the seed and its entropy in bits as two
-      64-bit words, followed by the seed. It waits until all #ac("DRNG")
-      instances are fully seeded.],
+      (`esdm_rpcc_get_seed()`): the size of the seed and its entropy in bits
+      as two 64-bit words, followed by the seed. It waits until all
+      #ac("DRNG") instances are fully seeded.],
     table.cell(colspan: 2)[_Modifiers of `--get-random` and `--get-seed`_],
     [`--raw-bytes`], [Write the bytes unencoded instead of as hex digits.],
     [`--use-pr`], [`--get-random` from the prediction resistance #ac("DRNG")
@@ -293,13 +302,13 @@ seeds, benchmark results – to standard output.
       milliseconds for each request of up to 8192 bytes
       (`esdm_rpcc_get_random_bytes_full_timeout()`).],
     [`--allow-unseeded`], [`--get-random` with
-      `esdm_rpcc_get_random_bytes()`, which fails at once while the
+      `esdm_rpcc_get_random_bytes()`, which fails immediately while the
       #ac("ESDM") is not operational. If the #ac("ESDM") is operational and
       delivers less than requested because its #ac("DRNG", pl: true) await a
       reseed, the tool obtains the rest with the waiting request.
-      `--get-seed` asks for the entropy of an initial
-      seed instead of a reseed. The last of `--use-pr`, `--timeout-msec` and
-      `--allow-unseeded` given applies.],
+      `--get-seed` requests the entropy of an initial
+      seed instead of a reseed. Of `--use-pr`, `--timeout-msec` and
+      `--allow-unseeded`, the last one given applies.],
     table.cell(colspan: 2)[_Commands: administration, root only_],
     [`-W`, `--write-to-aux-pool` _DATA_], [Write the string _DATA_ itself into
       the auxiliary pool.],
@@ -375,62 +384,74 @@ not use them in production.]
 disabled has no #ac("RPC") client library. `esdm-tool` then uses
 `libesdm_egd_client` and the commands of the #ac("EGD") protocol with the
 extensions of the #ac("ESDM") (section @sec:if-egd), on one socket for all
-commands: the one the environment variable `ESDM_EGD_SOCKET` names, else
-the socket of `esdm-server-egd-socket-path`, which a server of such a build
-serves when it is given none. The server carries out the administrative
-commands for a peer connected as root. Table @tab:tool-esdm-tool-egd lists
-what the tool does over this interface; the usage of such a tool names the
-interface, the socket and the commands it lacks.]
+commands: the socket named by the environment variable `ESDM_EGD_SOCKET`,
+otherwise the socket of `esdm-server-egd-socket-path`, which a server of such
+a build serves when no socket is passed to it. The server carries out the
+administrative commands for a peer connected as root. Table
+@tab:tool-esdm-tool-egd lists the behavior of the tool over this interface;
+the usage text of such a tool names the interface, the socket and the
+commands it lacks.]
 
 #figure(
   table(columns: (1.3fr, 1.5fr),
     table.header([Command], [Over the #ac("EGD") interface]),
-    [`--status`, `--status-json`], [The status commands 0xe4 and 0xe5.],
-    [`--is-fully-seeded`, `--wait-until-seeded`, `--entropy-count`], [The
-      state, command 0xe3.],
-    [`--entropy-level`], [The entropy count of #ac("EGD"), command 0x00.],
-    [`--get-random`], [The blocking read 0x02; with `--use-pr` the
-      prediction resistance read 0xe1; with `--allow-unseeded` the read
+    // A box keeps an option from breaking at its hyphens.
+    [#box[`--status`], #box[`--status-json`]], [The status commands 0xe4 and
+      0xe5.],
+    [#box[`--is-fully-seeded`], #box[`--wait-until-seeded`],
+      #box[`--entropy-count`]], [The state, command 0xe3.],
+    [#box[`--entropy-level`]], [The entropy count of #ac("EGD"), command
+      0x00.],
+    [#box[`--get-random`]], [The blocking read 0x02; with #box[`--use-pr`] the
+      prediction resistance read 0xe1; with #box[`--allow-unseeded`] the read
       0xe2 and the blocking read for what it did not deliver. A request of
       more than 255 bytes first takes what a bulk read 0xeb delivers.],
-    [`--timeout-msec`], [The read 0x01, as bulk read, repeated until all
-      bytes are delivered or the time is up. The server holds such a read
+    [#box[`--timeout-msec`]], [The read 0x01, as bulk read, repeated until all
+      bytes are delivered or the timeout expires. The server holds such a read
       back for up to one second while its #ac("DRNG", pl: true) await a
-      reseed; the timeout may be exceeded by that.],
-    [`--write-to-aux-pool`, `--write-entropy-bits`], [The insertion 0xec,
-      which the server confirms, followed for a claim by the credit 0xe6: the
-      pool holds no credit for data that is not yet in it, and a failed
-      insertion is reported. A claim is checked for the privilege before any
-      data is sent, and one of more than 8 bits per byte is refused.],
-    [`--clear-pool`, `--reseed-crng`, `--max-reseed-secs`], [The privileged
-      commands 0xe7, 0xe8 and 0xea; the interval in effect is read from the
-      state.],
-    [`--is-running`], [The socket exists and the #ac("ESDM") serves an
+      reseed; the timeout may be exceeded by that time.],
+    [#box[`--write-to-aux-pool`], #box[`--write-entropy-bits`]], [The
+      insertion 0xec, which the server confirms, followed for a claim by the
+      credit 0xe6 on the same connection: the pool holds no credit for data
+      that is not yet in it, and a failed insertion is reported. If the
+      connection fails before the credit is sent, insertion and credit are
+      repeated on a new one, so that a restarted server receives no credit
+      without the data. A claim is checked for the privilege before any data
+      is sent, and one of more than 8 bits per byte is refused.],
+    [#box[`--clear-pool`], #box[`--reseed-crng`],
+      #box[`--max-reseed-secs`]], [The privileged commands 0xe7, 0xe8 and
+      0xea; the interval in effect is read from the state.],
+    [#box[`--is-running`]], [The socket exists and the #ac("ESDM") serves an
       unseeded read or reports that it is operational.],
-    [`--benchmark`, `--stress-delay`, `--stress-thread`, `--stress-process`,
-      `--stress-fork`, `--endless-stress`, `--seed-via-os`,
-      `--reseed-via-os`], [With the reads and the write above. The full path
-      of the benchmark runs up to 65,536 bytes per request. Every thread
+    [#box[`--benchmark`], #box[`--stress-delay`], #box[`--stress-thread`],
+      #box[`--stress-process`], #box[`--stress-fork`],
+      #box[`--endless-stress`], #box[`--seed-via-os`],
+      #box[`--reseed-via-os`]], [With the reads and the write above. The full
+      path of the benchmark runs up to 65,536 bytes per request. Every thread
       has a connection of its own.],
-    [`--drng-status`, `--drng-status-json`, `--jent-status`, `--get-seed`,
-      `--selftest`, `--set-es-rate`, `--stress-init-fini`], [Not available:
-      the protocol has no command for them. The tool names the option and
-      the reason and exits with status 1, for every user.],
+    [#box[`--drng-status`], #box[`--drng-status-json`], #box[`--jent-status`],
+      #box[`--get-seed`], #box[`--selftest`], #box[`--set-es-rate`],
+      #box[`--stress-init-fini`]], [Not available: the protocol has no command
+      for them. The tool names the option and the reason and exits with status
+      1, for every user.],
   ),
   caption: [`esdm-tool` in a build without the #ac("RPC") interface],
 ) <tab:tool-esdm-tool-egd>
 
-#paragraph[Exit status][0 on success. 1 when a command fails or answers in the
-negative (`--is-fully-seeded`, `--is-running`, `--wait-until-seeded`), after
-`--help` or without a command, for an invalid argument, for a command the
-interface of the build cannot express, and for an
-administrative command of a user other than root. `--status`, `--status-json`,
-`--jent-status`, `--stress-delay`, `--stress-thread`, `--stress-process` and
-`--endless-stress` exit with 0 even when they fail.]
-
-#paragraph[Signals][The tool installs no signal handler, with one exception:
-during `--stress-process`, `SIGINT` kills the child processes and ends the
-tool with a failure status. Every other signal has its default action.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [Success. `--status`, `--status-json`, `--jent-status`, `--stress-delay`, `--stress-thread`, `--stress-process` and `--endless-stress` exit with 0 even when their requests fail.],
+    [1], [A command fails or answers in the negative (`--is-fully-seeded`, `--is-running`, `--wait-until-seeded`); `--help` or no command; an invalid argument; a command the interface of the build cannot express; an administrative command of a user other than root.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGINT`], [During `--stress-process`: kills the child processes and ends the tool with a failure status.],
+    [Every other signal], [Default action; the tool installs no further signal handler.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`ESDM_EGD_SOCKET`], [Read only by a tool built without the #ac("RPC") interface: the #ac("EGD") socket it uses. Ignored in a process with raised privileges.],
+    [`NO_COLOR`], [If set and not empty, the log is not colored.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-tool`],
+) <tab:tool-esdm-tool-behavior>
 
 #paragraph[Examples][Wait up to a minute for the #ac("ESDM"), then draw 32
 raw bytes; list the #ac("DRNG") instances that are not fully seeded:]
@@ -441,12 +462,17 @@ esdm-tool --wait-until-seeded 60 &&
 esdm-tool --drng-status-json | jq '.[] | select(.fully_seeded == false) | .node'
 ```
 
-Create the reference value of the integrity test for an installed server
-built with `fips140`:
+Create the reference values of the integrity test for an installed server
+built with `fips140`. The test attests the executable and `libesdm` under the
+name the loader resolves, `libesdm.so.1`, here in the library directory
+`/usr/local/lib64`. In #ac("FIPS") mode, the server exits at its start if one
+of the two values is missing:
 
 ```sh
 esdm-tool --fips-targetfile /usr/local/bin/esdm-server \
   --fips-checkfile /usr/local/bin/.esdm-server.hmac
+esdm-tool --fips-targetfile /usr/local/lib64/libesdm.so.1 \
+  --fips-checkfile /usr/local/lib64/.libesdm.so.1.hmac
 ```
 
 Man page: `esdm-tool`(1).
@@ -461,9 +487,9 @@ that applications, including their `ioctl(2)` and `poll(2)` calls, reach the
 `/dev/random` and serves from it while the server cannot be reached. It must
 be started as root; it drops its privileges transiently once the device
 exists and regains them only for the operations that need them (section
-@sec:isolation). Meson option `linux-devfiles`, which requires `esdm-server`;
-systemd unit `esdm-cuse-random.service`, required by and part of
-`esdm-linux-compat.target`.
+@sec:isolation). The meson option `linux-devfiles`, which requires
+`esdm-server`, builds it; its systemd unit is `esdm-cuse-random.service`,
+required by and part of `esdm-linux-compat.target`.
 
 ```console
 $ esdm-cuse-random [OPTION]... [FUSE-OPTION]...
@@ -484,11 +510,11 @@ $ esdm-cuse-random [OPTION]... [FUSE-OPTION]...
     [`-u` _USER_, `--username` _USER_], [User to drop to; default `nobody`.
       The long form takes the user as the next word only.],
     [`--pid_namespace`], [Fork the daemon into a #ac("PID") namespace of its
-      own, the starting process staying as supervisor. The daemon then
+      own; the starting process remains as supervisor. The daemon then
       cannot look up the capabilities of its callers and accepts the
       privileged #ac("IOCTL", pl: true) from #ac("UID") 0 instead of from
       callers with `CAP_SYS_ADMIN`. A daemon whose supervisor ends before
-      it, as by `SIGKILL`, ends as on `SIGTERM` and removes its bind
+      it, e.g. by `SIGKILL`, ends as on `SIGTERM` and removes its bind
       mount.],
     [`--disable_fallback=N`], [Test mode builds only: with 1, never serve
       from the kernel's device.],
@@ -501,17 +527,20 @@ $ esdm-cuse-random [OPTION]... [FUSE-OPTION]...
   caption: [Options of `esdm-cuse-random` and `esdm-cuse-urandom`],
 ) <tab:tool-esdm-cuse-random-options>
 
-#paragraph[Exit status][0 after a shutdown by signal, non-zero when the
-options, the kernel's device, the #ac("CUSE") setup or the bind mount fail.]
-
-#paragraph[Signals][`SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM` and the other
-signals of IF-SIG.1 (section @sec:if-sig) end the daemon cleanly: it leaves
-the #ac("FUSE") loop and removes the bind mount, so that the kernel's device
-is visible again. `SIGPIPE` and the signals that report a fault (`SIGSEGV`,
-`SIGBUS`, `SIGILL`, `SIGFPE`, `SIGABRT`, `SIGSYS`, `SIGTRAP`) keep their
-default action; a daemon ended by one of them leaves the bind mount in
-place. With `--pid_namespace`, the supervisor forwards the signals sent to
-it as IF-SIG.1 states, and its end ends the daemon cleanly.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [Shutdown by signal.],
+    [Non-zero], [The options, the kernel's device, the #ac("CUSE") setup or the bind mount fail.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM` and the other signals of IF-SIG.1], [End the daemon cleanly (section @sec:if-sig): it leaves the #ac("FUSE") loop and removes the bind mount, so that the kernel's device is visible again.],
+    [`SIGPIPE`, `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGABRT`, `SIGSYS`, `SIGTRAP`], [Default action; a daemon ended by one of them leaves the bind mount in place.],
+    [Signals of IF-SIG.1], [With `--pid_namespace`, the supervisor forwards the signals sent to it, and its end ends the daemon cleanly.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`NO_COLOR`], [If set and not empty, the log is not colored.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-cuse-random` and `esdm-cuse-urandom`],
+) <tab:tool-esdm-cuse-random-behavior>
 
 #paragraph[Example][The unit starts the daemon as follows:]
 
@@ -528,9 +557,10 @@ Man page: `esdm-cuse-random`(8).
 bind-mounts it over `/dev/urandom`. Its reads do not wait: while the
 #ac("ESDM") is not operational or the server cannot be reached, it serves
 them from the kernel's `/dev/urandom`, which it opened before the overlay.
-It takes the options, exit status and signals of `esdm-cuse-random` (table
-@tab:tool-esdm-cuse-random-options). Meson option `linux-devfiles`; systemd
-unit `esdm-cuse-urandom.service`, required by and part of
+It has the options, the exit status, the signals and the environment of
+`esdm-cuse-random` (tables @tab:tool-esdm-cuse-random-options and
+@tab:tool-esdm-cuse-random-behavior). The meson option `linux-devfiles` builds
+it; its systemd unit is `esdm-cuse-urandom.service`, required by and part of
 `esdm-linux-compat.target`.
 
 ```console
@@ -548,9 +578,9 @@ directory: `boot_id`, `uuid`, `entropy_avail`, `poolsize`, the writable
 `write_wakeup_threshold` and `urandom_min_reseed_secs`, and `esdm_type`,
 which the kernel does not have and which indicates to a consumer that the
 #ac("ESDM") answers. It must be started as root to mount there and runs as
-`nobody`, regaining its privileges for the writes. Meson option
-`linux-devfiles`; systemd unit `esdm-proc.service`, required by and part of
-`esdm-linux-compat.target`.
+`nobody`, regaining its privileges for the writes. The meson option
+`linux-devfiles` builds it; its systemd unit is `esdm-proc.service`, required
+by and part of `esdm-linux-compat.target`.
 
 ```console
 $ esdm-proc [OPTION]... [FUSE-OPTION]... MOUNTPOINT
@@ -576,11 +606,18 @@ $ esdm-proc [OPTION]... [FUSE-OPTION]... MOUNTPOINT
   caption: [Options of `esdm-proc`],
 ) <tab:tool-esdm-proc-options>
 
-#paragraph[Exit status][0 once the file system is unmounted, non-zero when
-the options or the mount fail.]
-
-#paragraph[Signals][`esdm-proc` installs no signal handler of its own; the
-signals are those `fuse_main` of libfuse handles.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [The file system is unmounted.],
+    [Non-zero], [The options or the mount fail.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [Signals `fuse_main` handles], [As libfuse handles them; `esdm-proc` installs no signal handler of its own.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`NO_COLOR`], [If set and not empty, the log is not colored.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-proc`],
+) <tab:tool-esdm-proc-behavior>
 
 #paragraph[Example][The unit mounts it as follows:]
 
@@ -597,14 +634,15 @@ Man page: `esdm-proc`(8).
 in which configurations the seeding is required. Each insertion is 64 bytes,
 i.e. 512 bits, from the
 full path of the #ac("ESDM"), credited with the `linux-reseed-entropy-count`
-bits of the build, 0 by default. It hands them to the #ac("CUSE") device
-`/dev/esdm`, which passes them on to the kernel, if that device exists, and
+bits of the build, 0 by default. It passes them to the #ac("CUSE") device
+`/dev/esdm`, which forwards them to the kernel, if that device exists, and
 otherwise to `/dev/random` with `RNDADDENTROPY`. Until the first insertion has
-succeeded, it retries every 2 seconds. It must be started as root. Meson option
-`esdm-server`, together with `esdm-server-rpc`, as it obtains the bytes over
-the #ac("RPC") interface; systemd unit `esdm-kernel-seeder.service`, which starts it as
-`esdm-kernel-seeder -i 10 --syslog -vvv`, which `esdm-linux-compat.target`
-requires and which a build with `systemd` reports ready after the first
+succeeded, it retries every 2 seconds. It must be started as root. The meson
+option `esdm-server` builds it, together with `esdm-server-rpc`, as it
+obtains the bytes over the #ac("RPC") interface. Its systemd unit
+`esdm-kernel-seeder.service` starts it as
+`esdm-kernel-seeder -i 10 --syslog -vvv`; `esdm-linux-compat.target` requires
+the unit, and a build with `systemd` reports it ready after the first
 insertion.
 
 ```console
@@ -619,7 +657,7 @@ $ esdm-kernel-seeder [OPTION]...
       first; default `linux-reseed-interval`, 120.],
     [`-p`, `--force-pr`], [Draw from the prediction resistance #ac("DRNG") and
       force a reseed of the kernel #ac("RNG") after every insertion. Always
-      on in a build with `ais2031_ntg1` or `es_jent_ntg1`, in which this path
+      on in a build with `es_jent_ntg1`, in which this path
       delivers the NTG.1 output that seeds another #ac("DRNG") (section
       @sec:drt1).],
     [`-v`, `--verbosity`], [Raise the log level, repeatable: the number of
@@ -629,13 +667,19 @@ $ esdm-kernel-seeder [OPTION]...
   caption: [Options of `esdm-kernel-seeder`],
 ) <tab:tool-esdm-kernel-seeder-options>
 
-#paragraph[Exit status][0 after a shutdown by signal. 1 after `--help`, for
-an interval that is not a number, when not started as root, and when its
-setup or the wait between two insertions fails.]
-
-#paragraph[Signals][`SIGHUP`, `SIGINT`, `SIGQUIT` and `SIGTERM` end the
-daemon at once, also during the wait between two insertions and while a
-request waits for the #ac("ESDM").]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [Shutdown by signal.],
+    [1], [`--help`, an interval that is not a number, not started as root, a failed setup or a failed wait between two insertions.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`], [End the daemon at once, also during the wait between two insertions and while a request waits for the #ac("ESDM").],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`NOTIFY_SOCKET`], [The readiness protocol of systemd.],
+    [`NO_COLOR`], [If set and not empty, the log is not colored.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-kernel-seeder`],
+) <tab:tool-esdm-kernel-seeder-behavior>
 
 #paragraph[Example][Seed the kernel every minute from the prediction
 resistance #ac("DRNG"), as root:]
@@ -651,23 +695,23 @@ Man page: `esdm-kernel-seeder`(8).
 `esdm-server-signal-helper` notifies `esdm-server` that the system suspends or
 has resumed. On suspend, it reads the #ac("PID") of the server from its
 #ac("PID") file and, if that process holds the lock of the file, sends it
-`SIGUSR1`, which wakes the clients waiting on the server. On resume, it asks
-the server over the privileged #ac("RPC") interface to reseed every
+`SIGUSR1`, which wakes the clients waiting on the server. On resume, it
+requests the server over the privileged #ac("RPC") interface to reseed every
 #ac("DRNG") (`esdm_rpcc_rnd_reseed_crng`, as the #ac("IOCTL") `RNDRESEEDCRNG`
 does). Both require root: the first for the right to send the server a signal,
 the second for a privileged call. In a build without the #ac("RPC")
 interface, the resume sends the reseed command 0xe8 of the #ac("EGD")
-interface instead (`esdm_egd_client_reseed`), to the socket the environment
-variable `ESDM_EGD_SOCKET` names or else the socket of
+interface instead (`esdm_egd_client_reseed`), to the socket named by the
+environment variable `ESDM_EGD_SOCKET` or otherwise the socket of
 `esdm-server-egd-socket-path`; the server carries it out for a peer
-connected as root. Meson option `esdm-server`; systemd units
-`esdm-server-suspend.service` and `esdm-server-resume.service` (section
-@sec:usage-systemd).
+connected as root. The meson option `esdm-server` builds it; its systemd
+units are `esdm-server-suspend.service` and `esdm-server-resume.service`
+(section @sec:usage-systemd).
 
 With the kernel module `esdm_es` loaded, the server learns of suspend,
 resume, shutdown and a change of the #ac("VM") generation from the module
 itself (section @sec:vm-clone, table @tab:system-events); this also holds for a
-module built without an entropy source, which needs no kernel patch. The
+module built without an entropy source, which requires no kernel patch. The
 helper and its units remain for systems without the module; both paths can
 be active together, in which case an event reported twice repeats its
 reaction.
@@ -691,13 +735,18 @@ $ esdm-server-signal-helper --resume
   caption: [Options of `esdm-server-signal-helper`],
 ) <tab:tool-esdm-server-signal-helper-options>
 
-#paragraph[Exit status][0 when the notification was delivered, 1 otherwise:
-no running server named in the #ac("PID") file, no `--pid` with
-`--suspend`, a server that cannot be reached or refuses the reseed on
-resume, no mode, `--help`.]
-
-#paragraph[Signals][The helper installs no signal handler: every signal has
-its default action.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [The notification was delivered.],
+    [1], [No running server named in the #ac("PID") file, no `--pid` with `--suspend`, a server that cannot be reached or refuses the reseed on resume, no mode, `--help`.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [Every signal], [Default action; the program installs no signal handler.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`ESDM_EGD_SOCKET`], [In a build without `esdm-server-rpc`, the #ac("EGD") socket the reseed is sent to; ignored in a process with raised privileges.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-server-signal-helper`],
+) <tab:tool-esdm-server-signal-helper-behavior>
 
 #paragraph[Example][The units call it as follows:]
 
@@ -741,15 +790,15 @@ card, a #ac("USB") token, an #ac("HSM"), SoftHSM – as an external entropy
 source, which `esdm-server --es_ext` reads (sections @sec:ext-es and
 @sec:hsm). It calls `C_GenerateRandom` through libp11 and runs the vendor's
 module in its own process. It uses the first slot holding an initialized
-token with an #ac("RNG"), of the given label if one is set, and looks for it
-again on demand, at most every 5 seconds. The source declares the name
+token with an #ac("RNG"), of the given label if one is set, and searches for
+it again on demand, at most every 5 seconds. The source declares the name
 "PKCS\#11", followed by the label configured with `--token_label` if that
-makes a valid name, and the
-rate `es_pkcs11_entropy_rate`, 128 bits per 256 bits by default. Meson option
-`es_pkcs11`, which requires `esdm-es-ext`; systemd unit
-`esdm-es-pkcs11.service`, which runs it as the system user `esdm-es-pkcs11`,
-ordered before `esdm-server.service`, as
-`esdm-es-pkcs11 -vvv $ESDM_ES_PKCS11_OPTIONS`.
+makes a valid name, and the rate `es_pkcs11_entropy_rate`, 128 bits per 256
+bits of data by default. The meson option `es_pkcs11`, which requires
+`esdm-es-ext`,
+builds it; its systemd unit `esdm-es-pkcs11.service`, ordered before
+`esdm-server.service`, runs it as the system user `esdm-es-pkcs11` with the
+command `esdm-es-pkcs11 -vvv $ESDM_ES_PKCS11_OPTIONS`.
 
 ```console
 $ esdm-es-pkcs11 [OPTION]...
@@ -757,13 +806,13 @@ $ esdm-es-pkcs11 [OPTION]...
 
 The #ac("PIN") is never taken from the command line, which every user can
 read in `/proc`. The #ac("PIN") is the single line of the file of `--pin_file`
-or of a systemd credential: that of `--pin_credential`, otherwise `pkcs11-pin`
-if the daemon has it. A file that is empty, longer than one line of 256 bytes or
-not a regular file is refused; a file that every user can read causes a warning.
-The daemon logs in only if the token requests it; a failed login is not repeated
-before a restart, as each one uses up a retry of the token. Errors in the
-command line are reported without repeating it, as it may hold a #ac("PIN") by
-mistake.
+or of a systemd credential: the credential of `--pin_credential`, otherwise
+`pkcs11-pin` if the daemon has it. A file that is empty, longer than one line
+of 256 bytes or not a regular file is refused; a file that every user can read
+causes a warning. The daemon logs in only if the token requests it; a failed
+login is not repeated before a restart, because each attempt consumes a retry
+of the token. Errors in the command line are reported without repeating it,
+because it may contain a #ac("PIN") by mistake.
 
 #figure(
   table(columns: (auto, 1.6fr),
@@ -786,18 +835,24 @@ mistake.
   caption: [Options of `esdm-es-pkcs11`],
 ) <tab:tool-esdm-es-pkcs11-options>
 
-#paragraph[Exit status][0 when a signal ended the service, and after
-`--help` and `--version`; 1 otherwise.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [A signal ended the service; `--help`; `--version`.],
+    [1], [Every other case, including a stop that had to be forced.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGTERM`, `SIGINT`, `SIGHUP`], [Stop the service between two requests. A source blocked in a call – a card another program holds, a token that does not answer – is granted 5 seconds (`PROVIDER_STOP_GRACE`); a second signal or the end of that time ends the daemon at once with status 1. The socket left behind is replaced by the next start. A signal while the source sets up ends it with status 1.],
+    [`SIGPIPE`], [Ignored, so that the end of a token daemon does not end the provider.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`CREDENTIALS_DIRECTORY`], [The directory of the systemd credential that holds the #ac("PIN").],
+    [`NOTIFY_SOCKET`], [The readiness protocol of systemd.],
+    [`NO_COLOR`], [If set and not empty, the log is not colored.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-es-pkcs11`],
+) <tab:tool-esdm-es-pkcs11-behavior>
 
-#paragraph[Signals][`SIGTERM`, `SIGINT` and `SIGHUP` stop the service between
-two requests. A source stuck in a call – a card another program holds, a
-token that does not answer – would keep the daemon until `SIGKILL`; it is
-therefore granted 5 seconds (`PROVIDER_STOP_GRACE`), and a second signal or
-the end of that time ends the daemon at once with status 1. The socket left
-behind is replaced by the next start. A signal while the
-source sets up ends it with status 1.]
-
-#paragraph[Example][A SoftHSM token, and the server reading it:]
+#paragraph[Example][The commands set up a SoftHSM token and a server that
+reads it:]
 
 ```sh
 softhsm2-util --init-token --free --label my-token --so-pin 1234 --pin 5678
@@ -805,12 +860,13 @@ softhsm2-util --init-token --free --label my-token --so-pin 1234 --pin 5678
 esdm-es-pkcs11 --module /usr/lib/softhsm/libsofthsm2.so \
   --token_label my-token --pin_file /etc/esdm/pkcs11-pin \
   --socket /run/esdm-es-pkcs11.socket --group "$(id -gn nobody)"
-esdm-server --es_ext /run/esdm-es-pkcs11.socket
+esdm-server --es_ext /run/esdm-es-pkcs11.socket   # in a second terminal
 ```
 
-Both run as root here. The socket has the mode 0660, and `--group` gives it
-to the primary group of `nobody`, as which the server connects again after
-its privilege drop.
+Both run as root here, the server in a second terminal, as the provider
+serves in the foreground. The socket has the mode 0660, and `--group` assigns
+it to the primary group of `nobody`, the user under which the server
+reconnects after its privilege drop.
 
 With systemd, drop-ins configure both units, as the head of
 `esdm-es-pkcs11.service` shows:
@@ -834,16 +890,16 @@ Man page: `esdm-es-pkcs11`(8); the options of every provider are in
 
 == esdm-es-pcsc <sec:tool-esdm-es-pcsc>
 
-`esdm-es-pcsc` asks a smart card for random bytes with the command GET
+`esdm-es-pcsc` requests random bytes from a smart card with the command GET
 CHALLENGE of ISO/IEC 7816-4 through `pcscd` and serves them as an external
 entropy source, which `esdm-server --es_ext` reads (section @sec:ext-es).
 It selects no application and presents no #ac("PIN")\; section @sec:hsm states
-the source of the command and how to find out whether a card answers it. `esdm-es-pcsc` uses the card in the first reader holding one and,
-on the next request, sets up anew a card that was removed, reset or lost
-through a restart of `pcscd`.
-The source declares the name "PC/SC" and no entropy rate unless started with
-`--entropy_rate`. Meson option `es_pcsc`, which requires `esdm-es-ext`; no
-systemd unit.
+the source of the command and how to determine whether a card answers it.
+`esdm-es-pcsc` uses the card in the first reader holding one and, on the next
+request, sets up again a card that was removed, reset or lost through a
+restart of `pcscd`. The source declares the name "PC/SC" and no entropy rate
+unless started with `--entropy_rate`. The meson option `es_pcsc`, which
+requires `esdm-es-ext`, builds it; it has no systemd unit.
 
 ```console
 $ esdm-es-pcsc --socket PATH [OPTION]...
@@ -854,7 +910,7 @@ $ esdm-es-pcsc --socket PATH [OPTION]...
     table.header([Option], [Description]),
     [`-r`, `--reader` _NAME_], [Use only the reader whose name contains
       _NAME_; default the first one holding a card.],
-    [`-l`, `--challenge_len` _N_], [Bytes asked for with one GET CHALLENGE, 1
+    [`-l`, `--challenge_len` _N_], [Bytes requested with one GET CHALLENGE, 1
       to 255; default 32.],
     [`-s`, `--socket` _PATH_], [Unix domain socket to serve on, replacing a
       socket there but no other file; required.],
@@ -863,20 +919,113 @@ $ esdm-es-pcsc --socket PATH [OPTION]...
   caption: [Options of `esdm-es-pcsc`],
 ) <tab:tool-esdm-es-pcsc-options>
 
-#paragraph[Exit status and signals][As for `esdm-es-pkcs11`.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0, 1], [As for `esdm-es-pkcs11` (table @tab:tool-esdm-es-pkcs11-behavior).],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGTERM`, `SIGINT`, `SIGHUP`, `SIGPIPE`], [As for `esdm-es-pkcs11`.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`PCSCLITE_NO_BLOCKING`], [Set to 1 by the program unless it is set already, so that libpcsclite fails during the transaction of another program and does not wait for its end.],
+    [`NOTIFY_SOCKET`], [The readiness protocol of systemd.],
+    [`NO_COLOR`], [If set and not empty, the log is not colored.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-es-pcsc`],
+) <tab:tool-esdm-es-pcsc-behavior>
 
-#paragraph[Example][Serve a card declared at 128 bits per 256 bits:]
+#paragraph[Example][Serve a card declared at 128 bits per 256 bits of data:]
 
 ```sh
 esdm-es-pcsc --socket /run/esdm-es-pcsc.socket --entropy_rate 128 \
   --group "$(id -gn nobody)"
-esdm-server --es_ext /run/esdm-es-pcsc.socket
+esdm-server --es_ext /run/esdm-es-pcsc.socket   # in a second terminal
 ```
 
 Both run as root here; `--group` is explained with the example of
 `esdm-es-pkcs11` (section @sec:tool-esdm-es-pkcs11).
 
 Man page: `esdm-es-pcsc`(8).
+
+== esdm-es-kmip <sec:tool-esdm-es-kmip>
+
+`esdm-es-kmip` requests random bytes from a #ac("KMIP") server with the
+operation RNG Retrieve, which #ac("KMIP") 1.2 introduced @kmip-spec. It
+supports the protocol versions 1.2, 1.3, 1.4, 2.0 and 2.1, for which the
+request is the same, and
+serves them as an external entropy source, which `esdm-server --es_ext` reads
+(section @sec:ext-es). The typical server is a key management system in
+front of an #ac("HSM"). The connection uses #ac("TLS") 1.2 or 1.3: the
+certificate of the server is verified against the given certificate
+authorities and against the host name, and the provider authenticates with a
+client certificate if one is given. The connection is kept open and set up
+again after a failure. The random bytes of the server are as trustworthy as
+the server, its certificate authority and the key of the client: protect the
+key file and name a dedicated certificate authority with `--kmip_ca`.
+
+The source declares the name "KMIP" and no entropy rate unless started with
+`--entropy_rate`. On every self test of the #ac("ESDM"), the provider reads
+32 bytes twice, and a third time after two equal reads; a server that
+returns the same bytes three times is credited with nothing until it passes
+again. The program is written in Rust. The meson option
+`es_kmip`, which requires `esdm-es-ext`, cargo and libclang, builds it; it
+has no systemd unit.
+
+```console
+$ esdm-es-kmip --kmip_server HOST[:PORT] --socket PATH [OPTION]...
+```
+
+#figure(
+  table(columns: (auto, 1.6fr),
+    table.header([Option], [Description]),
+    [`--kmip_server` _HOST[:PORT]_], [The #ac("KMIP") server; the name the
+      certificate is verified against. Port 5696 by default; required.],
+    [`--kmip_ca` _FILE_], [Certificate authorities the server is verified
+      against, in PEM; default the trust store of the system.],
+    [`--kmip_cert` _FILE_, `--kmip_key` _FILE_], [Certificate chain and
+      private key of the client, in PEM; given together.],
+    [`--kmip_version` _M.N_], [Protocol version announced: 1.2, 1.3, 1.4,
+      2.0 or 2.1; default 1.2.],
+    [`--kmip_timeout` _MS_], [Time a connect, a write and a read may each
+      take, 100 to 10000 ms; default 1000.],
+    [`-s`, `--socket` _PATH_], [Unix domain socket to serve on, replacing a
+      socket there but no other file; required.],
+    ..es-ext-provider-rows,
+  ),
+  caption: [Options of `esdm-es-kmip`],
+) <tab:tool-esdm-es-kmip-options>
+
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0, 1], [As for `esdm-es-pkcs11` (table @tab:tool-esdm-es-pkcs11-behavior). A server that cannot be reached is no error at the start: each request connects anew.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGTERM`, `SIGINT`, `SIGHUP`, `SIGPIPE`], [As for `esdm-es-pkcs11`.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [`SSL_CERT_FILE`, `SSL_CERT_DIR`], [Without `--kmip_ca`: the trust store read in place of the one of the system.],
+    [`NOTIFY_SOCKET`], [The readiness protocol of systemd.],
+    [`NO_COLOR`], [If set and not empty, the log is not colored.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-es-kmip`],
+) <tab:tool-esdm-es-kmip-behavior>
+
+#paragraph[Example][Serve the #ac("RNG") of a key management server,
+declared at 256 bits per 256 bits of data:]
+
+```sh
+esdm-es-kmip --kmip_server kms.example:5696 \
+  --kmip_ca /etc/esdm/kms-ca.pem \
+  --kmip_cert /etc/esdm/kms-client.pem \
+  --kmip_key /etc/esdm/kms-client.key \
+  --socket /run/esdm-es-kmip.socket --entropy_rate 256 \
+  --group "$(id -gn nobody)"
+esdm-server --es_ext /run/esdm-es-kmip.socket   # in a second terminal
+```
+
+The status of the source in `esdm-tool --status-json` shows the server, the
+state of the connection, the counts of requests and failures, the result of
+the repetition test and the last error.
+
+Man page: `esdm-es-kmip`(8).
 
 == esdm-getrawentropy <sec:tool-esdm-getrawentropy>
 
@@ -885,8 +1034,9 @@ entropy source from a debugfs file of the kernel module `esdm_es` and writes
 them as decimal numbers, one 64-bit sample per line – the input of
 `esdm-extractlsb` (section @sec:test-interfaces). The module provides the
 files only when built with its testing support; reading them requires root.
-Progress goes to standard error. Meson option `validation-helpers`, source
-in `tests/validation-helpers`; for measurements only.
+Progress is reported on standard error. The meson option `validation-helpers`
+builds it from the source in `tests/validation-helpers`; it is intended for
+measurements only.
 
 ```console
 $ esdm-getrawentropy [OPTION]...
@@ -909,10 +1059,18 @@ $ esdm-getrawentropy [OPTION]...
   caption: [Options of `esdm-getrawentropy`],
 ) <tab:tool-esdm-getrawentropy-options>
 
-#paragraph[Exit status][0 on success, non-zero otherwise.]
-
-#paragraph[Signals][Neither `esdm-getrawentropy` nor `esdm-extractlsb`
-installs a signal handler: every signal has its default action.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [Success.],
+    [Non-zero], [Every other case.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [Every signal], [Default action; the program installs no signal handler.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [–], [The program reads no environment variable.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-getrawentropy`],
+) <tab:tool-esdm-getrawentropy-behavior>
 
 #paragraph[Example][Collect and convert a million samples of the interrupt
 source and assess them with the #ac("NIST") tool:]
@@ -933,7 +1091,8 @@ Man page: `esdm-getrawentropy`(8).
 #ac("NIST") assess: from the first number of each line, it keeps the bits
 of a mask, packs them into one byte and writes that byte. The entropy of
 these sources lies in the low-order bits, so the examples of this chapter use
-the mask `FF`, the lowest 8 bits. Meson option `validation-helpers`; for measurements only.
+the mask `FF`, the lowest 8 bits. The meson option `validation-helpers` builds
+it; it is intended for measurements only.
 
 ```console
 $ esdm-extractlsb INPUTFILE OUTFILE MAXEVENTS MASK
@@ -957,9 +1116,18 @@ bits it selects, and the bits that were 0 or 1 in every sample. A selected
 bit that never changes carries no entropy; selected bits that are mostly
 constant indicate a clock too coarse for the source to be credited.
 
-#paragraph[Exit status][0 on success; 1 for a wrong number of arguments, a
-file that cannot be opened, a malformed mask, a mask with more than 8 bits
-set, or a failed write.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [Success.],
+    [1], [A wrong number of arguments, a file that cannot be opened, a malformed mask, a mask with more than 8 bits set or a failed write.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [Every signal], [Default action; the program installs no signal handler.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [–], [The program reads no environment variable.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-extractlsb`],
+) <tab:tool-esdm-extractlsb-behavior>
 
 #paragraph[Example][See `esdm-getrawentropy` and `esdm-ebpf-collect`.]
 
@@ -974,8 +1142,9 @@ and interrupt entropy sources for their #ac("SP") 800-90B assessment
 source, and writes one decimal delta per line, with the timer granularity
 already divided out, as the server does. It requires the privileges to load
 #ac("eBPF") programs, which root has, and refuses to run while the kernel is
-in #ac("FIPS") mode. Meson option `es_ebpf_testing`, which requires
-`es_sched_ebpf` or `es_irq_ebpf`; never for a production build.
+in #ac("FIPS") mode. The meson option `es_ebpf_testing`, which requires
+`es_sched_ebpf` or `es_irq_ebpf`, builds it; it is never to be used in a
+production build.
 
 ```console
 $ esdm-ebpf-collect --source sched|irq --out FILE [OPTION]...
@@ -999,12 +1168,18 @@ $ esdm-ebpf-collect --source sched|irq --out FILE [OPTION]...
   caption: [Options of `esdm-ebpf-collect`],
 ) <tab:tool-esdm-ebpf-collect-options>
 
-#paragraph[Exit status][0 when the deltas were written, also after a stop by
-signal; 1 for a missing or invalid option, in #ac("FIPS") mode, when the
-programs cannot be loaded or attached, and after write errors.]
-
-#paragraph[Signals][`SIGINT` and `SIGTERM` end the collection; the deltas
-collected so far are kept.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [The deltas were written, also after a stop by signal.],
+    [1], [A missing or invalid option, #ac("FIPS") mode, programs that cannot be loaded or attached, write errors.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGINT`, `SIGTERM`], [End the collection; the deltas collected so far are kept.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [–], [The program reads no environment variable.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-ebpf-collect`],
+) <tab:tool-esdm-ebpf-collect-behavior>
 
 #paragraph[Example][A million deltas of #ac("CPU") 0 of the scheduler source,
 converted and assessed:]
@@ -1025,8 +1200,8 @@ serves `/dev/esdm_random`, `/dev/esdm_urandom`, `/dev/esdm_pr` and
 subcommand that communicates with the loaded module and with the #ac("ESDM")
 serving it, reports what it found, and ends with a line starting with `FAIL:` if
 the module does not behave as specified. Most checks expect the #ac("ESDM") to
-be reachable over `/run/esdm-egd.socket`; some change its state and are meant
-for a machine set up for them, as in the virtual machine test of the flake
+be reachable over `/run/esdm-egd.socket`; some change its state and are intended
+for a machine prepared for them, as in the virtual machine test of the flake
 (section @sec:vm-tests). The program is built with the test suite, whose suite
 `esdm_cdev` runs the checks that hold next to an ordinary #ac("ESDM")\; the meson
 option `esdm-cdev-check` installs it. It is a test program.
@@ -1044,21 +1219,21 @@ $ esdm-cdev-check CHECK [ARG]...
       `sync`, opened with `O_SYNC` and served by the prediction resistance
       #ac("DRNG"), up to 64 bytes each.],
     [`nonblock`], [A read with `O_NONBLOCK` of an operational #ac("ESDM")
-      gets random data.],
+      returns random data.],
     [`poll`], [`/dev/esdm_random` is readable once the #ac("ESDM") is
       operational; `/dev/esdm_urandom` has no `poll()` and is readable and
       writable as any such file.],
     [`pr`], [`/dev/esdm_pr` serves the prediction resistance #ac("DRNG")
       without `O_SYNC`: blocking reads of up to 64 bytes are random and
-      differ; with `O_NONBLOCK`, a read gives data or `EAGAIN`, and `poll()`
+      differ; with `O_NONBLOCK`, a read returns data or `EAGAIN`, and `poll()`
       reports the device readable again within a second.],
     [`writes`], [Writes of zero bytes up to 300 KiB are accepted in full, each
       in one `write()`.],
     table.cell(colspan: 2)[_The ioctls and `/proc/esdm`_],
     [`ioctl-priv`], [Needs `CAP_SYS_ADMIN`. Every #ac("IOCTL") of `random(4)`
       does to the pool of the #ac("ESDM") what it does to the kernel's, and
-      the arguments the kernel refuses are refused. Credits entropy nobody
-      delivered and clears the pool of the #ac("ESDM").],
+      the arguments the kernel refuses are refused. Credits entropy that was
+      not delivered and clears the pool of the #ac("ESDM").],
     [`ioctl-unpriv`], [Without `CAP_SYS_ADMIN`, the entropy count can be read
       and nothing else is done. A caller with the capability gives it up
       first.],
@@ -1072,7 +1247,7 @@ $ esdm-cdev-check CHECK [ARG]...
       #ac("IOCTL", pl: true) and `/proc/esdm` fail with `ENOTCONN`.],
     table.cell(colspan: 2)[_Readers in the background, and speed_],
     [`loop` _DEV_ _SECONDS_], [Reads of 4096 bytes from _DEV_ for that long
-      get random data and no error, also across a restart of the
+      return random data and no error, also across a restart of the
       #ac("ESDM"). Ends with the line `loop reads=... errors=...`.],
     [`block` _DEV_], [A reader staying in `read()` until it is killed. Prints
       `blocking` once the device is open; from then on, the module cannot be
@@ -1087,26 +1262,33 @@ $ esdm-cdev-check CHECK [ARG]...
       Needs `CAP_SYS_PTRACE` or `vm.unprivileged_userfaultfd=1` for
       `userfaultfd(2)`.],
     table.cell(colspan: 2)[_Against a fake #ac("EGD") server_],
-    [`fake-egd` _SOCKET_ _LOG_ `notop`|`mute`], [An #ac("EGD") server on
-      _SOCKET_ in place of the #ac("ESDM"): answering like an #ac("ESDM") that
-      is not operational (`notop`), or accepting connections and never
-      answering (`mute`). Logs `listening`, then every connection, read and
-      changing command to _LOG_. The module parameter `egd_socket` points the
-      module at it.],
+    [`fake-egd` _SOCKET_ _LOG_ `notop`|`mute`|`restart`], [An #ac("EGD")
+      server on _SOCKET_ in place of the #ac("ESDM"): answering like an
+      #ac("ESDM") that is not operational (`notop`), accepting connections
+      and never answering (`mute`) or answering like `notop` and closing a
+      connection once it answered an insertion on it (`restart`). Logs
+      `listening`, then every connection, read and changing command to
+      _LOG_. The module parameter `egd_socket` points the module at it.],
     [`addentropy` _LOG_], [Needs `CAP_SYS_ADMIN`; against `notop`.
       `RNDADDENTROPY` inserts all data without an entropy claim and credits
-      it afterwards in a single step, with no more than the data has bits.],
+      it afterwards in a single step, with no more than the data has bits.
+      Of data above 65,536 bytes, the credit follows an insertion of 65,536
+      bytes.],
+    [`addentropy-restart` _LOG_], [Needs `CAP_SYS_ADMIN`; against `restart`.
+      `RNDADDENTROPY` with a credit fails with `EPIPE` or `ECONNRESET`, and
+      no connection receives a credit without the data before it.],
     [`write-notop` _LOG_], [Against `notop`: a `write()` of either device by
       root inserts all data and sends nothing else, no credit.],
     [`addtoentcnt-signal` _LOG_], [Needs `CAP_SYS_ADMIN`; against `notop`,
       which answers the credit a second late. A signal during the wait must
       not restart the #ac("IOCTL"), which would credit once more.],
-    [`poll-notop`], [Against `notop`: `poll()` of `/dev/esdm_random` reports it
-      readable only when a read with `O_NONBLOCK` gets data, that is, never.],
+    [`poll-notop`], [Against `notop`: `poll()` of `/dev/esdm_random` reports
+      it readable only when a read with `O_NONBLOCK` returns data, that is,
+      never.],
     [`block-notop` _LOG_], [Against `notop`: the reads of either device, also
       with `O_SYNC`, wait for the #ac("ESDM"). A signal with `SA_RESTART`
       restarts them, one without ends them with `EINTR` and no data; with
-      `O_NONBLOCK`, they give `EAGAIN`.],
+      `O_NONBLOCK`, they return `EAGAIN`.],
     [`proc-notop`], [Against `notop`: the files of `/proc/esdm` hold what the
       fake server reports.],
     [`backoff` _LOG_ _SECONDS_], [Against `mute`: the reads fail, with
@@ -1116,15 +1298,21 @@ $ esdm-cdev-check CHECK [ARG]...
   caption: [Checks of `esdm-cdev-check`],
 ) <tab:tool-esdm-cdev-check-options>
 
-#paragraph[Exit status][0: the check passed. 1: it failed, as the line
-`FAIL:` says. 2: unknown check or wrong arguments; the usage lists every
-check. 77: skipped, as the line `SKIP:` says – the module is not loaded, or
-the check needs a capability that the caller does not have; `meson test` counts
-77 as skipped.]
-
-#paragraph[Signals][The program changes the action of a signal only within
-single checks, such as `addtoentcnt-signal` and `block-notop`, which test how
-the module treats a signal; otherwise every signal has its default action.]
+#figure(
+  table(columns: (1fr, 1.7fr),
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
+    [0], [The check passed.],
+    [1], [The check failed, as the line `FAIL:` states.],
+    [2], [Unknown check or wrong arguments; the usage lists every check.],
+    [77], [Skipped, as the line `SKIP:` states: the module is not loaded, or the check needs a capability that the caller does not have. `meson test` counts 77 as skipped.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
+    [`SIGPIPE`], [Ignored.],
+    [Every other signal], [Default action, except within single checks such as `addtoentcnt-signal` and `block-notop`, which test how the module treats a signal.],
+    table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
+    [–], [The program reads no environment variable.],
+  ),
+  caption: [Exit status, signals and environment of `esdm-cdev-check`],
+) <tab:tool-esdm-cdev-check-behavior>
 
 #paragraph(keep: true)[Example][The checks of the meson suite, next to an #ac("ESDM")
 serving its #ac("EGD") socket, as root:]
