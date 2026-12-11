@@ -372,12 +372,12 @@ The ESDM consists of the following components:
   cannot express prediction resistance: a request explicitly asking for it is
   refused rather than served with ordinary random data.
 
-  `libesdm-egd-provider-pr.so` is the prediction resistance counterpart. Since
-  the protocol cannot select the generator per request, that is a property of
-  the socket - the ESDM serves a second EGD socket from
-  `esdm_get_random_bytes_pr()` - so this variant simply defaults to that socket
-  and accepts prediction resistance requests. Its algorithms carry
-  `provider=esdm-egd-pr`.
+  `libesdm-egd-provider-pr.so` is the prediction resistance counterpart. The
+  EGD protocol cannot select the generator per request, so this variant sends
+  every request as the ESDM's own read command for prediction resistance,
+  which is served so on either EGD socket. It therefore needs an ESDM as its
+  EGD server, defaults to the prediction resistance socket and accepts
+  prediction resistance requests. Its algorithms carry `provider=esdm-egd-pr`.
 
 * `libesdm_egd_client`: A small client library for the ESDM's EGD interface,
   used by the EGD OpenSSL provider and usable on its own (`esdm_egd_client.h`).

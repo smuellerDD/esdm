@@ -275,9 +275,9 @@ if get_option('openssl-rand-provider').enabled()
 				'link': [ esdm_common_static_lib ],
 				'c_args': [ '-DESDM_FUZZ_PROV_EGD=1' ],
 			},
-			# libesdm-egd-provider-pr: bound to the socket of the
-			# prediction resistance generator, so it accepts what its
-			# sibling refuses.
+			# libesdm-egd-provider-pr: sends every request as the read
+			# command of the ESDM for prediction resistance, so it
+			# accepts what its sibling refuses.
 			{
 				'name': 'ossl_egd_prov_pr',
 				'sources': openssl_prov_egd_src,

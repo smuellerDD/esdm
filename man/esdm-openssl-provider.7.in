@@ -64,9 +64,10 @@ for what the protocol can and cannot do.
 .B libesdm\-egd\-provider\-pr.so
 Property
 .BR provider=esdm\-egd\-pr .
-The EGD variant bound to the prediction\-resistance socket. The EGD protocol
-cannot select the generator per request, so this is purely a matter of which
-socket the provider connects to.
+The EGD variant for prediction resistance. The read commands of EGD cannot ask
+for it, so this variant sends every request as the read command of the ESDM for
+it, which is served so on either EGD socket. It therefore needs an ESDM as its
+EGD server and only defaults to the prediction\-resistance socket.
 .PP
 The distinct property strings mean several of these can be loaded side by side
 and be selected individually.
