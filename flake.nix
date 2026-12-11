@@ -1325,6 +1325,11 @@
                   machine.succeed("${check} write-notop /tmp/fake-egd.log")
                   real_egd()
 
+              with subtest("RNDADDENTROPY credits only the connection that took the data"):
+                  fake_egd("restart")
+                  machine.succeed("${check} addentropy-restart /tmp/fake-egd.log")
+                  real_egd()
+
               with subtest("RNDADDTOENTCNT is not carried out twice for a signal"):
                   fake_egd("notop")
                   machine.succeed("${check} addtoentcnt-signal /tmp/fake-egd.log")

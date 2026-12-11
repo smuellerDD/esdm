@@ -361,7 +361,7 @@ static ssize_t esdm_cdev_write(struct file *file, const char __user *ubuf,
 			       size_t count, loff_t *ppos)
 {
 	/* Without entropy credit, as for everybody */
-	return esdm_cdev_egd_insert_user(ubuf, count);
+	return esdm_cdev_egd_insert_user(ubuf, count, 0);
 }
 
 /*
@@ -471,31 +471,30 @@ static long esdm_cdev_ioctl(struct file *file, unsigned int cmd,
 			return 0;
 
 		/*
+		 * No more than the data has bits, where random.c credits the
+		 * count, up to the size of its pool
+		 */
+		bits = (u32)min_t(u64, (u64)ent_count, (u64)size * 8);
+
+		/*
 		 * As random_ioctl(): all of the data first, then the credit,
 		 * and none unless all of the data went in. The data goes in
 		 * without entropy, into every auxiliary pool of the ESDM, the
 		 * credit after it as that of RNDADDTOENTCNT, to the first one.
 		 * The insertions themselves carry no claim: given to the first
 		 * of several, it would be kept when a later one failed - a
-		 * caller trying again would be credited twice.
+		 * caller trying again would be credited twice. The credit
+		 * follows the last one on its connection: sent on its own, it
+		 * could reach an ESDM restarted since, without the data.
 		 */
 		written = esdm_cdev_egd_insert_user((const char __user *)p,
-						    (size_t)size);
+						    (size_t)size, bits);
 		if (written < 0)
 			return (long)written;
 		/* As the kernel: credited, so it has to be all of it */
 		if (written != size)
 			return -EFAULT;
-
-		/*
-		 * No more than the data has bits, where random.c credits the
-		 * count, up to the size of its pool
-		 */
-		bits = (u32)min_t(u64, (u64)ent_count, (u64)size * 8);
-		if (!bits)
-			return 0;
-		return esdm_cdev_egd_priv(ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT,
-					  true, bits);
+		return 0;
 	}
 	case RNDZAPENTCNT:
 	case RNDCLEARPOOL:

@@ -1574,6 +1574,14 @@ cmd_stalled_writers(int argc, char *argv[])
 static const char *fake_log_path;
 static pthread_mutex_t fake_log_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/*
+ * The restart mode: a connection is gone once its insertion is answered. Its
+ * log tells the connections apart, " c<n>" behind what each of them sent.
+ */
+static bool fake_restart;
+static atomic_uint fake_conns;
+static _Thread_local char fake_conn[16];
+
 /* A line in the log of the fake EGD, opened anew for every line */
 static void __attribute__((format(printf, 1, 2)))
 fake_note(const char *fmt, ...)
@@ -1641,7 +1649,7 @@ static int fake_egd_cmd(int fd, uint8_t cmd)
 		len = get_be32(data);
 		if (len > ESDM_EGD_MAX_BULK)
 			return -1;
-		fake_note("insert %u", len);
+		fake_note("insert %u%s", len, fake_conn);
 		while (len) {
 			uint32_t n = len < sizeof(data) ? len : sizeof(data);
 
@@ -1649,7 +1657,10 @@ static int fake_egd_cmd(int fd, uint8_t cmd)
 				return -1;
 			len -= n;
 		}
-		return send_all(fd, none, 4);
+		if (send_all(fd, none, 4))
+			return -1;
+		/* As an ESDM restarting before a credit follows the data */
+		return fake_restart ? -1 : 0;
 
 	case ESDM_EGD_CMD_ESDM_GET_STATE:
 		/* Not operational, nothing in the pool */
@@ -1671,7 +1682,8 @@ static int fake_egd_cmd(int fd, uint8_t cmd)
 	case ESDM_EGD_CMD_ESDM_SET_MIN_RESEED_SECS:
 		if (recv_exact(fd, data, 4))
 			return -1;
-		fake_note("%02x %u", (unsigned int)cmd, get_be32(data));
+		fake_note("%02x %u%s", (unsigned int)cmd, get_be32(data),
+			  fake_conn);
 		/* Time for a signal to arrive while the answer is due */
 		if (cmd == ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT)
 			sleep_seconds(1);
@@ -1697,6 +1709,10 @@ static void *fake_egd_serve(void *arg)
 	int fd = (int)(intptr_t)arg;
 	uint8_t cmd;
 
+	if (fake_restart)
+		snprintf(fake_conn, sizeof(fake_conn), " c%u",
+			 atomic_fetch_add(&fake_conns, 1));
+
 	while (!recv_exact(fd, &cmd, 1) && !fake_egd_cmd(fd, cmd))
 		;
 	close(fd);
@@ -1705,11 +1721,13 @@ static void *fake_egd_serve(void *arg)
 }
 
 /*
- * fake-egd <socket> <log> <notop|mute>: an EGD server in place of the ESDM,
- * for what the real one cannot be made to do: answer like an ESDM that is not
- * operational yet (notop), or accept connections and never answer (mute). It
- * logs "listening" once it does, every connection, every read and every
- * command that changes something to <log> - what the checks below look at.
+ * fake-egd <socket> <log> <notop|mute|restart>: an EGD server in place of the
+ * ESDM, for what the real one cannot be made to do: answer like an ESDM that
+ * is not operational yet (notop), accept connections and never answer (mute),
+ * or, else as notop, close a connection once it answered an insertion on it,
+ * as an ESDM restarting at that moment (restart). It logs "listening" once it
+ * does, every connection, every read and every command that changes something
+ * to <log> - what the checks below look at.
  */
 static void __attribute__((noreturn)) cmd_fake_egd(int argc, char *argv[])
 {
@@ -1722,12 +1740,11 @@ static void __attribute__((noreturn)) cmd_fake_egd(int argc, char *argv[])
 	(void)argc;
 
 	fake_log_path = argv[1];
-	if (!strcmp(mode, "mute"))
-		mute = true;
-	else if (!strcmp(mode, "notop"))
-		mute = false;
-	else
-		fail("fake-egd mode %s is neither notop nor mute", mode);
+	if (!strcmp(mode, "restart"))
+		fake_restart = true;
+	else if (strcmp(mode, "mute") && strcmp(mode, "notop"))
+		fail("fake-egd mode %s is none of notop, mute, restart", mode);
+	mute = !strcmp(mode, "mute");
 
 	if (strlen(path) >= sizeof(addr.sun_path))
 		fail("%s: path too long for a Unix socket", path);
@@ -1867,14 +1884,18 @@ static void fake_log_nothing_since(const char *path, size_t before,
 /*
  * addentropy <log>: against a notop fake-egd - RNDADDENTROPY inserts all of
  * the data, which carries no entropy claim, and credits it after that in one
- * go, with no more than the data has bits. A negative entropy count or size is refused, a size
- * of 0 taken, without anything sent to the ESDM.
+ * go, with no more than the data has bits. Of data beyond one insertion, the
+ * credit follows a full one. A negative entropy count or size is refused, a
+ * size of 0 taken, without anything sent to the ESDM.
  */
 static void cmd_addentropy(int argc, char *argv[])
 {
 	static const struct {
 		int bits, size, credit;
-	} cases[] = { { 256, 1000, 256 }, { 4096, 4, 32 }, { 0, 300, 0 } };
+	} cases[] = { { 256, 1000, 256 },
+		      { 4096, 4, 32 },
+		      { 0, 300, 0 },
+		      { 256, ESDM_EGD_MAX_BULK + 1, 256 } };
 	static const struct {
 		int bits, size, err;
 	} refused[] = { { -1, 16, EINVAL },
@@ -1882,9 +1903,9 @@ static void cmd_addentropy(int argc, char *argv[])
 			{ 64, -1, EINVAL },
 			{ 64, INT32_MIN, EINVAL },
 			{ 64, 0, 0 } };
+	static uint8_t data[ESDM_EGD_MAX_BULK + 1];
 	const char *path = argv[0];
 	int fd = open_or_fail(CDEV_RANDOM, O_RDWR);
-	uint8_t data[1000];
 	size_t c;
 
 	(void)argc;
@@ -1912,7 +1933,7 @@ static void cmd_addentropy(int argc, char *argv[])
 	for (c = 0; c < ARRAY_SIZE(cases); c++) {
 		struct fake_log_entry *entries, *last = NULL;
 		size_t before, n, i, credits = 0, credits_ok = 0;
-		unsigned long inserted = 0;
+		unsigned long inserted = 0, bound = 0;
 		char credit[16];
 		int err;
 
@@ -1937,7 +1958,8 @@ static void cmd_addentropy(int argc, char *argv[])
 			last = e;
 
 			if (!strcmp(e->word[0], "insert")) {
-				inserted += strtoul(e->word[1], NULL, 10);
+				bound = strtoul(e->word[1], NULL, 10);
+				inserted += bound;
 			} else if (!strcmp(e->word[0], "e6")) {
 				credits++;
 				credits_ok += fake_log_is(e, "e6", credit);
@@ -1947,6 +1969,11 @@ static void cmd_addentropy(int argc, char *argv[])
 
 		if (inserted != (unsigned long)cases[c].size)
 			fail("not all of the data inserted");
+		/* The last insertion, which the credit follows: a full one */
+		if (cases[c].credit && bound < (unsigned long)cases[c].size &&
+		    bound != ESDM_EGD_MAX_BULK)
+			fail("credit bound to an insertion of %lu bytes",
+			     bound);
 		if (cases[c].credit ? (credits != 1 || credits_ok != 1 ||
 				       !fake_log_is(last, "e6", credit)) :
 				      credits != 0)
@@ -1957,6 +1984,98 @@ static void cmd_addentropy(int argc, char *argv[])
 
 	close(fd);
 	printf("addentropy ok\n");
+}
+
+/*
+ * addentropy-restart <log>: against a restart fake-egd, gone from a connection
+ * once it answered the insertion there, as an ESDM restarting before the
+ * credit - RNDADDENTROPY fails then, and no connection gets a credit without
+ * the data before it: a credit sent on its own would reach the next ESDM, for
+ * data that one never got.
+ */
+static void cmd_addentropy_restart(int argc, char *argv[])
+{
+	static const struct {
+		int bits, size;
+	} cases[] = { { 256, 1000 }, { 4096, 100000 }, { 0, 300 } };
+	const char *path = argv[0];
+	int fd = open_or_fail(CDEV_RANDOM, O_RDWR);
+	uint8_t *data = xmalloc(100000);
+	size_t c;
+
+	(void)argc;
+
+	for (c = 0; c < ARRAY_SIZE(cases); c++) {
+		struct fake_log_entry *entries;
+		size_t before, n, i, j, astray = 0;
+		unsigned long inserted = 0;
+		double end = now() + 10;
+		int err, cnt;
+
+		/* Past the back-off the failure before left: answered again */
+		while ((err = rnd_ioctl(fd, RNDGETENTCNT, &cnt))) {
+			if (now() > end)
+				fail("RNDGETENTCNT: %s", strerror(err));
+			sleep_seconds(0.02);
+		}
+
+		free(fake_log(path, &before));
+		get_random(data, (size_t)cases[c].size);
+		err = rnd_add_entropy(fd, cases[c].bits, cases[c].size, data,
+				      (size_t)cases[c].size);
+
+		/* Logged before it is answered */
+		entries = fake_log(path, &n);
+		printf("RNDADDENTROPY of %d bits on %d bytes: %s:",
+		       cases[c].bits, cases[c].size,
+		       err ? strerror(err) : "taken");
+		for (i = before; i < n; i++) {
+			struct fake_log_entry *e = &entries[i];
+
+			if (e->words != 3)
+				continue;
+			fake_log_print(e);
+
+			if (!strcmp(e->word[0], "insert")) {
+				inserted += strtoul(e->word[1], NULL, 10);
+				continue;
+			}
+			if (strcmp(e->word[0], "e6") ||
+			    !strcmp(e->word[1], "0"))
+				continue;
+
+			/* A credit: the data before it on its connection */
+			for (j = before; j < i; j++) {
+				if (entries[j].words == 3 &&
+				    !strcmp(entries[j].word[0], "insert") &&
+				    !strcmp(entries[j].word[2], e->word[2]))
+					break;
+			}
+			astray += j == i;
+		}
+		printf("\n");
+		free(entries);
+
+		if (astray)
+			fail("credited on a connection without the data");
+		if (inserted < (unsigned long)cases[c].size)
+			fail("not all of the data inserted");
+
+		if (!cases[c].bits) {
+			if (err)
+				fail("RNDADDENTROPY without entropy: %s",
+				     strerror(err));
+			continue;
+		}
+		/* Nobody answered a credit, so none is reported */
+		if (err != EPIPE && err != ECONNRESET)
+			fail("RNDADDENTROPY: %s, want EPIPE or ECONNRESET",
+			     err ? strerror(err) : "success");
+	}
+
+	free(data);
+	close(fd);
+	printf("addentropy-restart ok\n");
 }
 
 /*
@@ -2512,9 +2631,12 @@ static const struct check {
 	{ "block", "<dev>", 1, 1, NEED_MODULE, cmd_block },
 	{ "throughput", "[egd socket]", 0, 1, NEED_MODULE, cmd_throughput },
 	{ "stalled-writers", "", 0, 0, NEED_MODULE, cmd_stalled_writers },
-	{ "fake-egd", "<socket> <log> <notop|mute>", 3, 3, 0, cmd_fake_egd },
+	{ "fake-egd", "<socket> <log> <notop|mute|restart>", 3, 3, 0,
+	  cmd_fake_egd },
 	{ "addentropy", "<log>", 1, 1, NEED_MODULE | NEED_CAP_SYS_ADMIN,
 	  cmd_addentropy },
+	{ "addentropy-restart", "<log>", 1, 1,
+	  NEED_MODULE | NEED_CAP_SYS_ADMIN, cmd_addentropy_restart },
 	{ "write-notop", "<log>", 1, 1, NEED_MODULE, cmd_write_notop },
 	{ "addtoentcnt-signal", "<log>", 1, 1, NEED_MODULE | NEED_CAP_SYS_ADMIN,
 	  cmd_addtoentcnt_signal },

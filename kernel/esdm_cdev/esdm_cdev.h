@@ -41,8 +41,16 @@ int esdm_cdev_egd_read(u8 read, u8 *buf, size_t len);
  * than @len when user memory was not readable, a signal or an error of the
  * ESDM came after some of them; without any, -EFAULT when user memory was not
  * readable, or another negative errno when the ESDM could not be reached.
+ *
+ * With @bits, all of the data is credited with that much entropy once it is
+ * in, as by ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT of esdm_cdev_egd_priv() and with
+ * its rules, but on the connection that took the last of the data: one ESDM
+ * process gets both, or no credit. A credit that failed is returned as its
+ * negative errno, although the data is in. @bits only on behalf of a caller
+ * holding CAP_SYS_ADMIN.
  */
-ssize_t esdm_cdev_egd_insert_user(const char __user *ubuf, size_t len);
+ssize_t esdm_cdev_egd_insert_user(const char __user *ubuf, size_t len,
+				  u32 bits);
 
 /* The state of the ESDM, see ESDM_EGD_STATE_* */
 int esdm_cdev_egd_get_state(u32 fields[ESDM_EGD_STATE_NUM_FIELDS]);

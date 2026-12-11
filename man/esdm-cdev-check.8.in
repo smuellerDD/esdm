@@ -154,14 +154,17 @@ needs CAP_SYS_PTRACE or
 .BR vm.unprivileged_userfaultfd=1 .
 .SS Against a fake EGD server
 .TP
-.BI fake\-egd " socket log " notop | mute
+.BI fake\-egd " socket log " notop | mute | restart
 An EGD server on
 .I socket
 in place of the ESDM, for what the real one cannot be made to do: answer like an
 ESDM that is not operational yet
 .RB ( notop ),
-or accept connections and never answer
-.RB ( mute ).
+accept connections and never answer
+.RB ( mute ),
+or close each connection after it confirmed an insertion, as an ESDM that is
+restarted
+.RB ( restart ).
 It writes
 .B listening
 to
@@ -176,7 +179,18 @@ Needs CAP_SYS_ADMIN; against a
 fake EGD server.
 .B RNDADDENTROPY
 inserts all of the data, which carries no entropy claim, and credits it after
-that in one go, with no more than the data has bits.
+that in one go, with no more than the data has bits. Data that does not fit
+into one insertion is sent with the short part first, so that the credit
+follows a full insertion.
+.TP
+.BI addentropy\-restart " log"
+Needs CAP_SYS_ADMIN; against a
+.B restart
+fake EGD server.
+.B RNDADDENTROPY
+sends its credit only on the connection that took the data: no connection
+gets a credit without the data before it, and the ioctl fails when the
+connection is gone in between.
 .TP
 .BI write\-notop " log"
 Against a

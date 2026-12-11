@@ -105,7 +105,7 @@ for the size of `RNDADDENTROPY`, see below:
 |----------------------------------|--------------------------------------|--------------------|
 | `RNDGETENTCNT`                   | everybody                            | entropy of the auxiliary pool in bits |
 | `RNDADDTOENTCNT`                 | `CAP_SYS_ADMIN`                      | credits the given bits to the auxiliary pool |
-| `RNDADDENTROPY`                  | `CAP_SYS_ADMIN`                      | inserts the data, then credits the given bits, no more than the data has, as `RNDADDTOENTCNT` |
+| `RNDADDENTROPY`                  | `CAP_SYS_ADMIN`                      | inserts the data, then credits the given bits, no more than the data has, as `RNDADDTOENTCNT`, on the connection that took the data |
 | `RNDZAPENTCNT`, `RNDCLEARPOOL`   | `CAP_SYS_ADMIN`                      | sets the entropy of the auxiliary pool to zero |
 | `RNDRESEEDCRNG`                  | `CAP_SYS_ADMIN`                      | reseeds the DRNGs at their next use |
 
@@ -124,11 +124,17 @@ With the size of the data of `RNDADDENTROPY`, the module is stricter than
 * no more bits are credited than the data has, 8 per byte, where `random.c`
   credits the entropy count, up to the size of its pool.
 
+The credit of `RNDADDENTROPY` follows the last of its data - of data beyond
+64 KiB, the last 64 KiB - on the same connection, both within one bound of
+`timeout_ms`: an ESDM restarted in between gets both or no credit, never a
+credit for data its predecessor took. While nothing of the credit went out,
+both are sent once more to it; data inserted twice is harmless.
+
 The ioctls that change something in the ESDM are carried out by the ESDM once
 their command went out, whether the module waits for the answer or not. So
-from then on, the module waits for the answer despite signals - bounded by
-`timeout_ms`, and a fatal signal still ends the wait - and never restarts the
-ioctl.
+from then on - for `RNDADDENTROPY`, once any of its credit went out -, the
+module waits for the answer despite signals - bounded by `timeout_ms`, and a
+fatal signal still ends the wait - and never restarts the ioctl.
 
 ## /proc/esdm
 
@@ -244,9 +250,11 @@ it. The fake EGD server of `esdm-cdev-check fake-egd` stands
 in for what the ESDM cannot be made to do: never answering, for the backoff;
 logging what the module sends, for the credit of writes, of `RNDADDENTROPY` -
 none for the arguments it refuses - of `RNDADDTOENTCNT` interrupted by a signal
-and for the read each device asks for; not being operational, for `poll()`, for
-`/proc/esdm` and for the reads, which have to wait for it until a signal ends
-them with `EINTR` or has them restarted:
+and for the read each device asks for; closing a connection once it took the
+data of `RNDADDENTROPY`, as an ESDM restarting before the credit, which then
+may reach no connection without the data; not being operational, for `poll()`,
+for `/proc/esdm` and for the reads, which have to wait for it until a signal
+ends them with `EINTR` or has them restarted:
 
     nix build .#checks.x86_64-linux.cdev_latest
 
