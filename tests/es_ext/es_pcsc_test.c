@@ -35,7 +35,8 @@
  *     reconnect pcscd would let wait for its end,
  *   - a card refusing GET CHALLENGE, the failure logged once and cleared once
  *     the card delivers,
- *   - every card connected tested, 16 bytes twice: one repeating itself is
+ *   - every card connected tested, 16 bytes twice and a third time after two
+ *     equal reads: one repeating itself is
  *     claimed with nothing until a self test passes; no card fails no self
  *     test,
  *   - the status, a reader name with a control character in it,
@@ -74,6 +75,8 @@ static struct {
 	bool refuse;
 	/* The same bytes every time */
 	bool stuck;
+	/* GET CHALLENGE still answered with the bytes of a stuck card */
+	unsigned int stuck_reads;
 	/* The next transmission fails with this */
 	LONG fail_once;
 	/* Another program's transaction, under PCSCLITE_NO_BLOCKING */
@@ -234,7 +237,11 @@ LONG SCardTransmit(SCARDHANDLE hCard, const SCARD_IO_REQUEST *pioSendPci,
 
 	CHECK(*pcbRecvLength >= le + 2, "a receive buffer too small");
 	for (i = 0; i < le; i++)
-		pbRecvBuffer[i] = card.stuck ? 0x42 : card.next++;
+		pbRecvBuffer[i] = card.stuck || card.stuck_reads ?
+					  0x42 :
+					  card.next++;
+	if (card.stuck_reads)
+		card.stuck_reads--;
 	pbRecvBuffer[le] = 0x90;
 	pbRecvBuffer[le + 1] = 0x00;
 	*pcbRecvLength = le + 2;
@@ -450,6 +457,24 @@ static void test_selftest(void)
 	CHECK_EQ(src->selftest(ctx), 0);
 	CHECK_EQ(src->get_entropy(ctx, buf, sizeof(buf), &bits), 0);
 	CHECK_EQ(bits, 128);
+	src->fini(ctx);
+
+	/*
+	 * Two equal reads can happen: a third one that differs passes. A read
+	 * of the test is two GET CHALLENGE of the 8 bytes configured.
+	 */
+	test_card_reset();
+	CHECK_EQ(src->init(&ctx), 0);
+	card.stuck_reads = 4;
+	CHECK_EQ(src->selftest(ctx), 0);
+	CHECK_EQ(card.stuck_reads, 0);
+	CHECK(test_status_has(ctx, "\"repetition_test\":\"passed\""),
+	      "two equal reads taken for a repetition");
+	CHECK_EQ(src->get_entropy(ctx, buf, sizeof(buf), &bits), 0);
+	CHECK_EQ(bits, 128);
+	card.stuck_reads = 6;
+	CHECK_EQ(src->selftest(ctx), -EFAULT);
+	CHECK_EQ(card.stuck_reads, 0);
 	src->fini(ctx);
 
 	/* No card is no failure; one put in is tested before it is claimed */

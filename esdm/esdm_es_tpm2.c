@@ -568,8 +568,10 @@ static void esdm_es_tpm2_es_state_json(char *buf, size_t buflen)
 }
 
 /*
- * Two reads of the TPM that have to succeed and have to differ. A repetition
- * is sticky: no entropy is credited until a later self test passes.
+ * Two reads of the TPM that have to succeed and differ. Equal reads can happen
+ * by chance, so they call for a third one: only three equal reads, or two and
+ * none to tell them apart, are a repetition. It is sticky: no entropy is
+ * credited until a later self test passes.
  */
 static int esdm_es_tpm2_selftest(void)
 {
@@ -600,7 +602,9 @@ static int esdm_es_tpm2_selftest(void)
 		goto out;
 	}
 
-	if (!memcmp(first, second, sizeof(first))) {
+	if (!memcmp(first, second, sizeof(first)) &&
+	    (esdm_es_tpm2_read(second, sizeof(second), deadline_ns, true) ||
+	     !memcmp(first, second, sizeof(first)))) {
 		atomic_store(&tpm2_selftest_failed, true);
 		esdm_logger(LOGGER_ERR, LOGGER_C_ES,
 			    "TPM2 ES: the TPM repeated its output\n");

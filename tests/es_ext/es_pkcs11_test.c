@@ -357,6 +357,14 @@ static void test_repetition(void)
 	CHECK_EQ(test_client.bits, credited);
 	test_status("passed again", "repetition_test", "passed", "last_error",
 		    "null", NULL);
+
+	/* Two equal reads can happen: a third one that differs passes */
+	CHECK(!pk_write_file("repeat-twice", "", 0600),
+	      "cannot repeat the token twice");
+	CHECK_EQ(test_ask(SELFTEST, 0), 0);
+	CHECK_EQ(test_ask(GET_ENTROPY, 32), 0);
+	CHECK_EQ(test_client.bits, credited);
+	unlink("repeat-twice");
 	test_stop();
 }
 

@@ -321,7 +321,11 @@ static bool esdm_cpu_active(void)
 #endif
 }
 
-/* Two reads of the CPU RNG that have to differ. */
+/*
+ * Two reads of the CPU RNG differ. Equal reads can happen by chance, so they
+ * call for a third one: only three equal reads, or two and none to tell them
+ * apart, are a repetition.
+ */
 static int esdm_cpu_selftest(void)
 {
 #ifdef ESDM_CPU_ES_IMPLEMENTED
@@ -351,7 +355,7 @@ static int esdm_cpu_selftest(void)
 	atomic_store(&esdm_cpu_read_failed, false);
 	atomic_store(&esdm_cpu_delivered, true);
 
-	if (first == second) {
+	if (first == second && (!esdm_cpu_read(&second) || first == second)) {
 		atomic_store(&esdm_cpu_selftest_failed, true);
 		esdm_logger(LOGGER_ERR, LOGGER_C_ES,
 			    "CPU ES: the CPU RNG repeated its output\n");

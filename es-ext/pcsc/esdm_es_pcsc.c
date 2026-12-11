@@ -23,8 +23,8 @@
  * or a PIN. Set up on demand, and anew after a failure: a card pulled, or
  * pcscd restarted, costs the requests in between only.
  *
- * A card is tested - two challenges that have to differ - when it is
- * connected and on every self test. Its data is claimed at 8 bits per byte
+ * A card is tested - two challenges that differ, three equal ones being a
+ * repetition - when it is connected and on every self test. Its data is claimed at 8 bits per byte
  * while the last test passed, but no rate is declared: what the card is worth
  * is for its assessment to say - configured in the ESDM, or --entropy_rate.
  */
@@ -52,7 +52,7 @@
 /* Within the 2 s of a request: a GET CHALLENGE takes 10 to 50 ms */
 #define PCSC_REQUEST_TIMEOUT_NS (1500 * 1000000ULL)
 
-/* Compared by the test: a healthy card hardly repeats as many by chance */
+/* Compared by the test, which asks again before it calls equal reads a fault */
 #define PCSC_TEST_BYTES 16
 
 struct esdm_es_pcsc_config esdm_es_pcsc_config = {
@@ -302,18 +302,24 @@ static int pcsc_transact(struct pcsc_ctx *c, uint8_t *buf, size_t buflen)
 }
 
 /*
- * Two reads of the card connected that have to differ: 0, -EFAULT if it
- * repeated itself, or why it did not deliver
+ * Two reads of the card connected differ. Equal reads can happen by chance,
+ * so they call for a third one, and only three equal reads are a repetition:
+ * 0, -EFAULT if the card repeated itself, or why it did not deliver
  */
 static int pcsc_test(struct pcsc_ctx *c)
 {
 	uint8_t first[PCSC_TEST_BYTES], second[PCSC_TEST_BYTES];
+	bool repeated = false;
 	int ret;
 
 	ret = pcsc_transact(c, first, sizeof(first));
 	if (!ret)
 		ret = pcsc_transact(c, second, sizeof(second));
 	if (!ret && !memcmp(first, second, sizeof(first))) {
+		ret = pcsc_transact(c, second, sizeof(second));
+		repeated = !ret && !memcmp(first, second, sizeof(first));
+	}
+	if (repeated) {
 		c->test = PCSC_TEST_FAILED;
 		pcsc_error(c, LOGGER_ERR, "the card repeats its challenge");
 		ret = -EFAULT;
