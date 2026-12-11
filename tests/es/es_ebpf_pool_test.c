@@ -19,7 +19,8 @@
 
 /*
  * Test of the conditioning pool of the eBPF entropy sources: the XDRBG-256 it
- * is, and its behaviour across an XOF failure.
+ * is, its behaviour across an XOF failure, and the credit of the events a
+ * health test failure or a reset finds waiting in the ring buffer.
  *
  * An extraction whose XDRBG fails loses what the pool absorbed, and the
  * entropy credited for it. It must not lose the source: the pool once stayed
@@ -75,15 +76,21 @@ static int ebpf_pool_xof_update(void *xof, const uint8_t *in, size_t inlen)
 }
 
 /* Hand the pool a record of @events deltas, as the ring buffer does */
-static void ebpf_pool_events(struct esdm_ebpf_es *es, uint32_t events)
+static void ebpf_pool_events_gen(struct esdm_ebpf_es *es, uint32_t reset_gen,
+				 uint32_t events)
 {
 	struct esdm_ebpf_event_rec rec;
 
 	memset(&rec, 0, sizeof(rec));
 	rec.type = esdm_ebpf_rec_event;
-	rec.reset_gen = es->reset_gen;
+	rec.reset_gen = reset_gen;
 	rec.events = events;
 	esdm_ebpf_handle_events(es, &rec, ESDM_EBPF_EVENT_REC_LEN(events));
+}
+
+static void ebpf_pool_events(struct esdm_ebpf_es *es, uint32_t events)
+{
+	ebpf_pool_events_gen(es, es->reset_gen, events);
 }
 
 static uint32_t ebpf_pool_rate_bits = ESDM_DRNG_SECURITY_STRENGTH_BITS;
@@ -251,6 +258,136 @@ static void ebpf_pool_strength(struct esdm_ebpf_es *es)
 	esdm_xdrbg_zero_free(&ref);
 }
 
+/* CPUs of the source whose events are voided */
+#define EBPF_POOL_VOID_CPUS 2
+
+/*
+ * A status read: the per-CPU state as the programs report it, evaluated as
+ * esdm_ebpf_update_status() does once it has read the map the test lacks.
+ */
+static void ebpf_pool_status(struct esdm_ebpf_es *es, uint64_t events,
+			     uint32_t failures)
+{
+	unsigned int i;
+
+	for (i = 0; i < es->nr_cpus; i++)
+		es->cpu_state[i].reset_gen = es->reset_gen;
+	es->cpu_state[0].events = events;
+	es->cpu_state[0].health_failures = failures;
+	es->cpu_state[0].health_test = esdm_ebpf_health_test_rct;
+	esdm_ebpf_eval_state(es);
+}
+
+/*
+ * A health test failure and a reset invalidate what the source collected, and
+ * that includes the events waiting in the ring buffer: they were once credited
+ * when the next fetch brought them in. A reset also starts the failure count
+ * over - it once kept the old one, and missed a failure of the new generation
+ * that did not exceed it - and leaves the pending events exact: they once
+ * stayed short by the backlog of every reset.
+ */
+static void ebpf_pool_void(struct esdm_ebpf_es *es)
+{
+	const uint32_t batch = ESDM_EBPF_BATCH_EVENTS;
+	uint64_t deposited;
+	unsigned int i;
+
+	es->nr_cpus = EBPF_POOL_VOID_CPUS;
+	es->cpu_state_sz = sizeof(*es->cpu_state) * es->nr_cpus;
+	es->cpu_state = calloc(es->nr_cpus, sizeof(*es->cpu_state));
+	CHECK(es->cpu_state, "no memory for the per-CPU state");
+	if (!es->cpu_state)
+		return;
+
+	/* As loaded; the test fetches nothing through the ring buffer */
+	CHECK_EQ(esdm_xdrbg_seed_init(&es->pool), 0);
+	es->credited_events = 0;
+	es->consumed_events = 0;
+	es->reset_gen = 1;
+	es->loaded = true;
+
+	/* Four batches deposited, the first of them fetched */
+	deposited = 4 * batch;
+	ebpf_pool_events(es, batch);
+	ebpf_pool_status(es, deposited, 0);
+	CHECK_EQ(es->credited_events, batch);
+	CHECK_EQ(es->pending_events, 3 * batch);
+
+	/* A failure voids the one in the pool and the three waiting */
+	ebpf_pool_status(es, deposited, 1);
+	CHECK_EQ(es->health_failures, 1);
+	CHECK_EQ(es->credited_events, 0);
+	CHECK_EQ(es->pending_events, 0);
+	CHECK_EQ(esdm_ebpf_avail_entropy(es), 0);
+
+	for (i = 0; i < 3; i++)
+		ebpf_pool_events(es, batch);
+	ebpf_pool_status(es, deposited, 1);
+	CHECK_EQ(es->credited_events, 0);
+	CHECK_EQ(esdm_ebpf_avail_entropy(es), 0);
+
+	/*
+	 * And a batch per CPU more: one the programs had put into the ring
+	 * buffer, but not counted yet when the failure was read.
+	 */
+	deposited += EBPF_POOL_VOID_CPUS * batch;
+	ebpf_pool_status(es, deposited, 1);
+	CHECK_EQ(es->pending_events, 0);
+	for (i = 0; i < EBPF_POOL_VOID_CPUS; i++)
+		ebpf_pool_events(es, batch);
+	CHECK_EQ(es->credited_events, 0);
+
+	/* What is deposited beyond that is entropy again */
+	deposited += 4 * batch;
+	ebpf_pool_status(es, deposited, 1);
+	CHECK_EQ(es->pending_events, 4 * batch);
+	CHECK(esdm_ebpf_avail_entropy(es),
+	      "no entropy reported for the events deposited after a failure");
+	ebpf_pool_events(es, batch);
+	CHECK_EQ(es->credited_events, batch);
+
+	/* A reset voids the batch in the pool and the three waiting */
+	esdm_ebpf_pool_reset(es);
+	CHECK_EQ(es->reset_gen, 2);
+	CHECK_EQ(es->credited_events, 0);
+	CHECK_EQ(es->pending_events, 0);
+	CHECK_EQ(esdm_ebpf_avail_entropy(es), 0);
+	for (i = 0; i < 3; i++)
+		ebpf_pool_events_gen(es, 1, batch);
+	CHECK_EQ(es->credited_events, 0);
+
+	/* What is deposited since is pending, all of it, and credited */
+	deposited += 2 * batch;
+	ebpf_pool_status(es, deposited, 0);
+	CHECK_EQ(es->pending_events, 2 * batch);
+	for (i = 0; i < 2; i++)
+		ebpf_pool_events(es, batch);
+	CHECK_EQ(es->credited_events, 2 * batch);
+
+	/* Two failures, then a reset: the count starts over */
+	ebpf_pool_status(es, deposited, 2);
+	CHECK_EQ(es->health_failures, 2);
+	CHECK_EQ(es->credited_events, 0);
+	esdm_ebpf_pool_reset(es);
+
+	/*
+	 * So the first failure of the new generation is one, also when the
+	 * first status read after the reset already reports it.
+	 */
+	deposited += batch;
+	ebpf_pool_events(es, batch);
+	CHECK_EQ(es->credited_events, batch);
+	ebpf_pool_status(es, deposited, 1);
+	CHECK_EQ(es->health_failures, 1);
+	CHECK_EQ(es->credited_events, 0);
+
+	es->loaded = false;
+	free(es->cpu_state);
+	es->cpu_state = NULL;
+	es->cpu_state_sz = 0;
+	es->nr_cpus = 0;
+}
+
 int main(void)
 {
 	struct esdm_ebpf_es es = {
@@ -341,6 +478,8 @@ int main(void)
 	CHECK_EQ(esdm_ebpf_collected_entropy(&es), 0);
 	CHECK_EQ(ebpf_pool_extract(&es), 0);
 	ebpf_pool_rate_bits = ESDM_DRNG_SECURITY_STRENGTH_BITS;
+
+	ebpf_pool_void(&es);
 
 	esdm_xdrbg_zero_free(&es.pool);
 	esdm_default_xof_cb = ebpf_pool_xof_real;

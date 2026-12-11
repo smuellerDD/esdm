@@ -399,24 +399,14 @@ out:
 /******************************** Status map **********************************/
 
 /*
- * Read the per-CPU state the eBPF programs maintain. This is what tells user
- * space how much entropy is still to be had - the events deposited but not yet
- * fetched - and the SP800-90B health state, which arrives here directly rather
- * than behind however many events are still in the ring buffer.
+ * Evaluate the per-CPU state read into es->cpu_state, and erase it. Apart from
+ * the map read so that it can be tested without the eBPF programs.
  */
-static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
+static void esdm_ebpf_eval_state(struct esdm_ebpf_es *es)
 {
-	uint64_t events = 0, failures = 0;
+	uint64_t events = 0, failures = 0, voided, fetched;
 	unsigned int i, startup_done = 0, test = 0;
 	bool permanent = false;
-	uint32_t zero = 0;
-
-	if (!es->state_map || !es->cpu_state)
-		return;
-
-	if (bpf_map__lookup_elem(es->state_map, &zero, sizeof(zero),
-				 es->cpu_state, es->cpu_state_sz, 0))
-		return;
 
 	for (i = 0; i < es->nr_cpus; i++) {
 		const struct esdm_ebpf_percpu_state *cpu = &es->cpu_state[i];
@@ -456,9 +446,6 @@ static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
 	memset_secure(es->cpu_state, 0, es->cpu_state_sz);
 
 	es->submitted_events = events;
-	es->pending_events = (events > es->consumed_events) ?
-				     events - es->consumed_events :
-				     0;
 
 	if (startup_done != es->startup_done_cpus) {
 		if (startup_done > es->startup_done_cpus)
@@ -471,12 +458,25 @@ static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
 
 	/*
 	 * SP800-90B fail-closed handling: a health test failure invalidates all
-	 * collected entropy. The data itself stays in the pool as uncredited
-	 * stirring input. A count that dropped is a reset having cleared the
-	 * per-CPU counters, which is no new failure.
+	 * collected entropy - what the pool holds and what was deposited in the
+	 * ring buffer before the failure was seen here, which the watermark
+	 * keeps from being credited when it is fetched. The data itself goes
+	 * into the pool as uncredited stirring input. The count sums the CPUs
+	 * of the current generation only and a reset starts it over, so every
+	 * increase is a new failure.
+	 *
+	 * The watermark is one batch per CPU above the deposited count: the
+	 * programs count a batch after they put it into the ring buffer, so
+	 * the count may lack one of each CPU. The records are fetched in the
+	 * order they were deposited, and an uncounted one would push a counted
+	 * batch of the failing CPU beyond the plain count. The price is as many
+	 * events deposited after the failure that are not credited either.
 	 */
+	voided = events + (uint64_t)ESDM_EBPF_BATCH_EVENTS * es->nr_cpus;
+
 	if (failures > es->health_failures) {
 		es->credited_events = 0;
+		es->voided_events = voided;
 		esdm_logger(
 			LOGGER_ERR, LOGGER_C_ES,
 			"%s ES: SP800-90B %s health test failure - invalidating all existing entropy\n",
@@ -488,11 +488,40 @@ static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
 	if (permanent && !es->perm_failure) {
 		es->perm_failure = true;
 		es->credited_events = 0;
+		es->voided_events = voided;
 		esdm_logger(
 			LOGGER_ERR, LOGGER_C_ES,
 			"%s ES: SP800-90B permanent health test failure - invalidating all existing entropy\n",
 			es->name);
 	}
+
+	/*
+	 * After the failure handling, so that the read which sees a failure
+	 * does not report the backlog it voids: void events are fetched, but
+	 * are no entropy to be had.
+	 */
+	fetched = max_uint64(es->consumed_events, es->voided_events);
+	es->pending_events = (events > fetched) ? events - fetched : 0;
+}
+
+/*
+ * Read the per-CPU state the eBPF programs maintain. This is what tells user
+ * space how much entropy is still to be had - the events deposited but not yet
+ * fetched - and the SP800-90B health state, which arrives here directly rather
+ * than behind however many events are still in the ring buffer.
+ */
+static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
+{
+	uint32_t zero = 0;
+
+	if (!es->state_map || !es->cpu_state)
+		return;
+
+	if (bpf_map__lookup_elem(es->state_map, &zero, sizeof(zero),
+				 es->cpu_state, es->cpu_state_sz, 0))
+		return;
+
+	esdm_ebpf_eval_state(es);
 }
 
 /* Write the status map: bump the reset generation and clear the failure */
@@ -793,28 +822,30 @@ void esdm_ebpf_pool_reset(struct esdm_ebpf_es *es)
 	 * as pending would have the reset report the very entropy it just
 	 * invalidated.
 	 *
-	 * Written off by moving the consumed count up to what was deposited,
-	 * rather than by zeroing the difference: the records are still in the
-	 * ring buffer and will still be consumed, and a fetch that ran after a
-	 * plain zeroing would count them a second time.
+	 * Written off by moving the watermark up to what was deposited, not
+	 * the consumed count: the records are still in the ring buffer and are
+	 * counted when they are consumed, so a consumed count moved ahead of
+	 * them would count them twice and report too little as pending from
+	 * then on. This also replaces a watermark a health test failure left
+	 * above the deposited count - what it covers is of the old generation.
 	 */
 	esdm_ebpf_update_status(es);
-	es->consumed_events = es->submitted_events;
+	es->voided_events = es->submitted_events;
 	es->pending_events = 0;
 
 	/*
-	 * es->health_failures is deliberately left alone: it mirrors the
-	 * counters of the programs, which clear them when they observe the new
-	 * generation. Zeroing it here would make the next status read see the
-	 * old count as a fresh failure.
-	 *
 	 * Clear a sticky permanent failure and announce a new reset
 	 * generation: the eBPF program reinitializes its per-CPU state and
 	 * restarts the SP800-90B startup test.
+	 *
+	 * The failure count starts over with the generation: the status read
+	 * sums the CPUs that observed the current one only, so a count kept
+	 * from the old one would hide the first failures of the new one.
 	 */
 	es->perm_failure = false;
 	if (es->loaded) {
 		es->reset_gen++;
+		es->health_failures = 0;
 		esdm_ebpf_write_status(es);
 	}
 
@@ -854,6 +885,14 @@ static void esdm_ebpf_handle_events(struct esdm_ebpf_es *es,
 		es->credited_events = 0;
 		return;
 	}
+
+	/*
+	 * Events up to the watermark were in the ring buffer when a health test
+	 * failure or a reset invalidated what the source had collected: their
+	 * data has been inserted as uncredited stirring input above.
+	 */
+	if (es->consumed_events <= es->voided_events)
+		return;
 
 	/*
 	 * Events observed under a previous reset generation were in flight in
@@ -1223,6 +1262,7 @@ void esdm_ebpf_fini_es(struct esdm_ebpf_es *es)
 	es->consumed_events = 0;
 	es->pending_events = 0;
 	es->submitted_events = 0;
+	es->voided_events = 0;
 	es->health_failures = 0;
 	es->startup_done_cpus = 0;
 }
