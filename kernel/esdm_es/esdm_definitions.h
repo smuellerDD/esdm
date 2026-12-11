@@ -7,7 +7,6 @@
 #define _ESDM_DEFINITIONS_H
 
 #include <linux/fips.h>
-#include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/slab.h>
 
@@ -61,8 +60,8 @@ static inline u32 esdm_data_to_entropy(u32 num, u32 entropy_rate)
 {
 	/* At most num, as the rate is at least ESDM_DRNG_SECURITY_STRENGTH_BITS */
 	return (u32)min_t(u64,
-			  div_u64((u64)num * ESDM_DRNG_SECURITY_STRENGTH_BITS,
-				  entropy_rate),
+			  (u64)num * ESDM_DRNG_SECURITY_STRENGTH_BITS /
+				  entropy_rate,
 			  U32_MAX);
 }
 

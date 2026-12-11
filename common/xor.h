@@ -67,7 +67,6 @@ static inline void xor_32(uint8_t *dst, const uint8_t *src, size_t size)
 		xor_8(dst, src, size);
 }
 
-#ifdef __LP64__
 static inline void xor_64_aligned(uint8_t *dst, const uint8_t *src, size_t size)
 {
 	/*
@@ -85,7 +84,6 @@ static inline void xor_64_aligned(uint8_t *dst, const uint8_t *src, size_t size)
 
 	xor_32_aligned((uint8_t *)dst_dword, (uint8_t *)src_dword, size);
 }
-#endif
 
 /**
  * @brief Perform XOR operation efficiently
@@ -96,12 +94,10 @@ static inline void xor_64_aligned(uint8_t *dst, const uint8_t *src, size_t size)
  */
 static inline void xor_64(uint8_t *dst, const uint8_t *src, size_t size)
 {
-#ifdef __LP64__
 	if (aligned(src, sizeof(uint64_t) - 1) &&
 	    aligned(dst, sizeof(uint64_t) - 1))
 		xor_64_aligned(dst, src, size);
 	else
-#endif
 		xor_32(dst, src, size);
 }
 

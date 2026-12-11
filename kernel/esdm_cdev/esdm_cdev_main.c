@@ -53,6 +53,11 @@
 
 #include "esdm_cdev.h"
 
+/* 64 bit only, as the ESDM: jiffies are taken not to wrap */
+#if BITS_PER_LONG != 64
+#error "esdm_cdev requires a 64 bit kernel"
+#endif
+
 /*
  * Whether the ESDM is operational, as far as the module knows - see the
  * watcher below. Not authoritative - the reads find out anew - but what the

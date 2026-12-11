@@ -20,7 +20,7 @@
 #ifndef _CPU_RANDOM_X86
 #define _CPU_RANDOM_X86
 
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__)
 
 #include <cpuid.h>
 #include <immintrin.h>
@@ -99,7 +99,6 @@ static inline int rdrand_available(void)
 	return rdrand_avail;
 }
 
-#ifdef __x86_64__
 __attribute__((target("rdseed"))) static inline int
 esdm_rdseed_step(unsigned long *buf)
 {
@@ -111,19 +110,6 @@ esdm_rdrand_step(unsigned long *buf)
 {
 	return _rdrand64_step((unsigned long long *)buf);
 }
-#else
-__attribute__((target("rdseed"))) static inline int
-esdm_rdseed_step(unsigned long *buf)
-{
-	return _rdseed32_step((unsigned int *)buf);
-}
-
-__attribute__((target("rdrnd"))) static inline int
-esdm_rdrand_step(unsigned long *buf)
-{
-	return _rdrand32_step((unsigned int *)buf);
-}
-#endif
 
 static inline bool cpu_es_x86_rdseed(unsigned long *buf)
 {

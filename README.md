@@ -68,7 +68,8 @@ specifications:
 
 ## Build
 
-Use the Meson/Ninja build infrastructure with the following steps:
+The ESDM is built for 64 bit targets only. Use the Meson/Ninja build
+infrastructure with the following steps:
 
 1. `meson setup build`
 

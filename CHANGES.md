@@ -329,6 +329,10 @@ leancrypto >= 1.6.0, reports failed leancrypto self tests and refuses
 unseeded output. The OpenSSL backend keeps no copy of a seed. The GnuTLS
 backend requires GnuTLS >= 3.6.7. SHA-3 init wipes absorbed data
 
+* 64 bit only: the build refuses a 32 bit target, the kernel modules esdm_es
+and esdm_cdev a 32 bit kernel. The code for 32 bits is removed, with it RDSEED
+and RDRAND on i386 and the ioctls of esdm_es for 32 bit tasks
+
 * Logging: the severities are colored only on a terminal and without NO_COLOR
 set
 

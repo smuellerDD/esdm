@@ -130,7 +130,7 @@ static void check_instruction(const char *name, draw_fn draw)
 		goto out;
 
 	/*
-	 * Every word distinct. With 512 draws of a 32 or 64 bit value a genuine
+	 * Every word distinct. With 512 draws of a 64 bit value a genuine
 	 * collision is far below any probability that matters, so a repeat means
 	 * a latched output register rather than bad luck.
 	 */

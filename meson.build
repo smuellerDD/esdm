@@ -33,6 +33,11 @@ project('esdm', 'c',
 
 cc = meson.get_compiler('c')
 
+# 64 bit only: long, size_t and pointers of 8 bytes are assumed throughout
+if cc.sizeof('long') != 8 or cc.sizeof('void *') != 8
+	error('The ESDM requires a 64 bit target (LP64)')
+endif
+
 # Hardening Compiler flags
 add_global_arguments([ '-fstack-protector-strong',
 		       '-fwrapv',
