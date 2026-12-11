@@ -1955,21 +1955,30 @@
                   # libgcov writes their counters into the build tree as the
                   # dropped user. mktemp's 0700 root owned directory is not even
                   # traversable for them, so those counters would be lost with
-                  # "Cannot create directory". Only needed as root, and the
-                  # directory is a throwaway that is removed again on exit.
+                  # "Cannot create directory". Only needed as root.
+                  #
+                  # Opened to the group of the dropped user and to nobody else:
+                  # root runs the programs of this tree, so no other user of
+                  # the machine may reach it. That group may create files in
+                  # the directories - setgid passes it on - and the sticky bit
+                  # keeps it from replacing what root owns.
                   if [ "$(id -u)" -eq 0 ]; then
-                    chmod -R a+rwX "$work"
+                    chgrp -R "$(id -g nobody 2>/dev/null || echo 65534)" "$work"
+                    chmod -R g+rX,g-w,o-rwx "$work"
+                    find "$work" -type d -exec chmod 3770 {} +
                   fi
 
-                  # The chmod above only covers what exists now; the .gcda files
-                  # appear during the run. Created 0644 by a root process, the
-                  # privilege-dropped ones cannot open them to merge their
-                  # counters, so make them 0666 for the duration and the merge
-                  # works in either order. The RPC sockets are unaffected - the
-                  # server chmod()s them explicitly rather than using the umask.
+                  # The .gcda files appear during the run. Created 0644 by a
+                  # root process, the privilege-dropped ones cannot open them
+                  # to merge their counters, so make them 0664 for the duration
+                  # and the merge works in either order. No stricter: the
+                  # tests check the modes of what the ESDM creates, and the
+                  # directories keep other users out. The RPC sockets are
+                  # unaffected - the server chmod()s them explicitly rather than
+                  # using the umask.
                   old_umask="$(umask)"
                   if [ "$(id -u)" -eq 0 ]; then
-                    umask 0000
+                    umask 0002
                   fi
 
                   # A failing test still leaves usable counters behind, so the
