@@ -23,6 +23,7 @@
 #include <sched.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -115,6 +116,50 @@ err:
 	ret = 1;
 	goto out;
 }
+
+/*
+ * A reseed interval of zero seconds: every request reseeds first and counts
+ * towards the maximum while the reseeds are not full ones.
+ */
+static int esdm_drng_mgr_max_wo_reseed_interval0(void)
+{
+	uint8_t buf[32];
+	unsigned int i;
+	int ret;
+
+	esdm_config_es_cpu_entropy_rate_set(ESDM_DRNG_SECURITY_STRENGTH_BITS);
+	esdm_config_es_jent_entropy_rate_set(ESDM_DRNG_SECURITY_STRENGTH_BITS);
+	esdm_config_max_nodes_set(1);
+
+	CKINT(esdm_init());
+
+	esdm_get_random_bytes(buf, sizeof(buf));
+	sleep(1);
+	if (!esdm_state_fully_seeded()) {
+		printf("ESDM is not fully seeded!\n");
+		goto err;
+	}
+
+	esdm_config_drng_max_wo_reseed_set(3);
+	esdm_test_es_rates_zero();
+	esdm_set_reseed_max_time(0);
+
+	for (i = 0; i < 8 && esdm_state_operational(); i++)
+		esdm_get_random_bytes(buf, sizeof(buf));
+	if (esdm_state_operational()) {
+		printf("%u requests without a full reseed did not reach the maximum of 3\n",
+		       i);
+		goto err;
+	}
+	printf("non-operational after %u requests\n", i);
+
+out:
+	esdm_fini();
+	return ret;
+err:
+	ret = 1;
+	goto out;
+}
 #endif
 
 int main(int argc, char *argv[])
@@ -128,6 +173,9 @@ int main(int argc, char *argv[])
 		printf("Provide number of DRNG instances to be created\n");
 		return 1;
 	}
+
+	if (!strcmp(argv[1], "interval0"))
+		return esdm_drng_mgr_max_wo_reseed_interval0();
 
 	drng_instances = strtoul(argv[1], NULL, 10);
 	if (drng_instances == ULONG_MAX)

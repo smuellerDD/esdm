@@ -30,11 +30,13 @@
  * the alarm.
  */
 
+#include <errno.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -64,6 +66,8 @@ static void sf_alarm(int sig)
 static int sf_test(void)
 {
 	int collections, ret = 0;
+	uint8_t buf[32];
+	ssize_t rc;
 
 	esdm_config_max_nodes_set(1);
 	esdm_test_drng_fail_seeds(UINT_MAX);
@@ -113,6 +117,27 @@ static int sf_test(void)
 		printf("the entropy sources do not seed the ESDM here\n");
 		if (!ret)
 			ret = 77;
+		goto out;
+	}
+
+	/*
+	 * A reseed interval of zero seconds promises a reseed before every
+	 * request: one whose seed operation fails gets no output of the old
+	 * seed, the next one is served.
+	 */
+	esdm_set_reseed_max_time(0);
+	esdm_test_drng_fail_seeds(1);
+	rc = esdm_get_random_bytes_full(buf, sizeof(buf));
+	if (rc != -EFAULT) {
+		printf("FAIL: interval 0, failed seed operation: %zd, expected %d\n",
+		       rc, -EFAULT);
+		ret = 1;
+	}
+	rc = esdm_get_random_bytes_full(buf, sizeof(buf));
+	if (rc != (ssize_t)sizeof(buf)) {
+		printf("FAIL: interval 0, request after the failure: %zd\n",
+		       rc);
+		ret = 1;
 	}
 
 out:

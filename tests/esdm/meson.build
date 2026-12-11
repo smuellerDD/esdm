@@ -162,6 +162,9 @@ if get_option('esdm-server').enabled()
 	test('ESDM DRNG manager max w/o reseed - 2 DRNG', esdm_drng_mgr_max_wo_reseed_test,
 		args : [ '2' ],
 		suite: 'core')
+	test('ESDM DRNG manager max w/o reseed - reseed interval of zero', esdm_drng_mgr_max_wo_reseed_test,
+		args : [ 'interval0' ],
+		suite: 'core')
 
 	test('ESDM DRNG manager max w/o reseed bits - 1 DRNG', esdm_drng_mgr_max_wo_reseed_bits_test,
 		args : [ '1' ],
