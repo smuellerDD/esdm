@@ -30,6 +30,7 @@
  * DAMAGE.
  */
 
+#include <inttypes.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -205,7 +206,7 @@ static int esdm_jent_only_security_test(void)
 	TEST_REQUIRE("exactly one DRNG instance serves ordinary requests");
 	if (!TEST_CHECK(counters.instances == 1, "%u", counters.instances))
 		goto err;
-	budget = counters.requests_since_fully_seeded + 1;
+	budget = (uint32_t)counters.requests_since_fully_seeded + 1;
 	TEST_STEP(
 		"limit the generate operations without a full reseed to those spent plus one");
 	esdm_config_drng_max_wo_reseed_set(budget);
@@ -262,11 +263,12 @@ static int esdm_jent_only_security_test(void)
 		"exactly one DRNG instance serves ordinary requests and has spent all generate operations of its limit");
 	if (!TEST_CHECK(counters.instances == 1, "%u", counters.instances) ||
 	    !TEST_CHECK(counters.requests_since_fully_seeded >= budget,
-			"%u of %u", counters.requests_since_fully_seeded,
-			budget))
+			"%" PRIu64 " of %u",
+			counters.requests_since_fully_seeded, budget))
 		goto err;
 
-	printf("no output %u request(s) after reseeds that collected nothing (%zd), %u of %u spent\n",
+	printf("no output %u request(s) after reseeds that collected nothing (%zd), %" PRIu64
+	       " of %u spent\n",
 	       i + 1, rc, counters.requests_since_fully_seeded, budget);
 
 	/* And it stays that way, on every interface */

@@ -395,7 +395,7 @@ static int esdm_openssl_jent_only_security_test(const char *provider_dir)
 	TEST_REQUIRE("exactly one DRNG instance serves ordinary requests");
 	if (!TEST_CHECK(counters.instances == 1, "%u", counters.instances))
 		goto err;
-	budget = counters.requests_since_fully_seeded + 1;
+	budget = (uint32_t)counters.requests_since_fully_seeded + 1;
 	TEST_STEP(
 		"limit the generate operations without a full reseed to those spent plus one");
 	esdm_config_drng_max_wo_reseed_set(budget);

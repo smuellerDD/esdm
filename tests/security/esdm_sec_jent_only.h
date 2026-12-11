@@ -40,7 +40,7 @@
 /* The counters of the DRNG serving ordinary requests */
 struct esdm_sec_counters {
 	unsigned int instances;
-	uint32_t requests_since_fully_seeded;
+	uint64_t requests_since_fully_seeded;
 };
 
 static inline void esdm_sec_counters_cb(const struct esdm_drng_stats *stats,

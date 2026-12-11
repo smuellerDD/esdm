@@ -42,10 +42,11 @@ struct esdm_drng {
 	void *drng; /* DRNG handle */
 	const struct esdm_drng_cb *drng_cb; /* DRNG callbacks */
 	const struct esdm_hash_cb *hash_cb; /* Hash callbacks */
-	atomic_int requests; /* Number of DRNG requests */
-	atomic_int requests_since_fully_seeded; /* Number DRNG requests since
-						 * last fully seeded
-						 */
+	/* 64 bit counters: none of the three wraps or needs to saturate */
+	atomic_llong requests; /* Number of DRNG requests */
+	atomic_ullong requests_since_fully_seeded; /* Number DRNG requests
+						    * since last fully seeded
+						    */
 	/* tracks number of bits this DRNG has output since beeing fully seeded for
 	 * the last time. This is used to implement AIS 20/31 Version 3.0, DRG.4.10.
 	 * This requirement states, that a DRG.4 should be reseeded after at max 2**17
@@ -53,7 +54,7 @@ struct esdm_drng {
 	 * requests without overestimating by a large margin (alway maximum request size)
 	 * and therefore reseeding way too often.
 	 */
-	atomic_int request_bits_since_fully_seeded;
+	atomic_ullong request_bits_since_fully_seeded;
 
 	/*
 	 * Number of completed seeding operations of this DRNG: it starts at
@@ -68,7 +69,7 @@ struct esdm_drng {
 	 * under the lock: entropy collected before a reset is given no credit
 	 * after it, see esdm_reset().
 	 */
-	atomic_uint reset_generation;
+	atomic_ullong reset_generation;
 
 	/*
 	 * Time of last seeding in whole seconds (CLOCK_MONOTONIC), atomic so
@@ -135,14 +136,14 @@ struct esdm_drng_stats {
 	bool force_reseed;
 	bool initiated;
 	/* Generate requests left before a reseed is due, may be negative */
-	int requests_until_reseed;
+	long long requests_until_reseed;
 	/*
 	 * Seconds until the reseed of this DRNG falls due, zero if it is due
 	 * already.
 	 */
 	long long seconds_until_reseed;
-	uint32_t requests_since_fully_seeded;
-	uint32_t bits_since_fully_seeded;
+	uint64_t requests_since_fully_seeded;
+	uint64_t bits_since_fully_seeded;
 	/* Completed seeding operations, see esdm_drng::seed_generation */
 	long long seed_generation;
 	/*

@@ -201,10 +201,10 @@ static void esdm_drng_set_seeded_now(struct esdm_drng *drng)
  * drng->requests. That counter runs down from ESDM_DRNG_RESEED_THRESH, so a
  * lower configured threshold is reached that much earlier.
  */
-static int esdm_drng_requests_left(int requests)
+static long long esdm_drng_requests_left(long long requests)
 {
-	return requests - (int)(ESDM_DRNG_RESEED_THRESH -
-				esdm_config_drng_reseed_thresh());
+	return requests - (long long)(ESDM_DRNG_RESEED_THRESH -
+				      esdm_config_drng_reseed_thresh());
 }
 
 /* The share of the reseed interval the seed times are spread over */
@@ -646,9 +646,9 @@ static void esdm_drng_stats_one(struct esdm_drng *drng, const char *type,
 	stats.requests_until_reseed =
 		esdm_drng_requests_left(atomic_load(&drng->requests));
 	stats.requests_since_fully_seeded =
-		atomic_read_u32(&drng->requests_since_fully_seeded);
+		atomic_load(&drng->requests_since_fully_seeded);
 	stats.bits_since_fully_seeded =
-		atomic_read_u32(&drng->request_bits_since_fully_seeded);
+		atomic_load(&drng->request_bits_since_fully_seeded);
 	stats.seed_generation = atomic_load(&drng->seed_generation);
 	stats.seconds_until_reseed = (long long)esdm_drng_reseed_in(drng);
 
@@ -803,11 +803,12 @@ static bool esdm_drng_inject(struct esdm_drng *drng, const uint8_t *inbuf,
 		atomic_store(&drng->force_reseed, true);
 		return false;
 	} else {
-		int gc = ESDM_DRNG_RESEED_THRESH - atomic_load(&drng->requests);
+		long long gc = (long long)ESDM_DRNG_RESEED_THRESH -
+			       atomic_load(&drng->requests);
 
 		esdm_logger(
 			LOGGER_DEBUG, LOGGER_C_DRNG,
-			"%s DRNG stats since last seeding: %lu secs; generate calls: %d\n",
+			"%s DRNG stats since last seeding: %lu secs; generate calls: %lld\n",
 			drng_type,
 			esdm_time_after_now(
 				(time_t)atomic_load(&drng->last_seeded_time)),
@@ -822,7 +823,8 @@ static bool esdm_drng_inject(struct esdm_drng *drng, const uint8_t *inbuf,
 			atomic_store(&drng->requests_since_fully_seeded, 0);
 			atomic_store(&drng->request_bits_since_fully_seeded, 0);
 		} else
-			atomic_fetch_add(&drng->requests_since_fully_seeded, gc);
+			atomic_fetch_add(&drng->requests_since_fully_seeded,
+					 (unsigned long long)gc);
 
 		esdm_drng_set_seeded_now(drng);
 		esdm_drng_stagger_seed_time(drng);
@@ -859,7 +861,8 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 			   addtl __aligned(ESDM_KCAPI_ALIGN),
 		collected_seedbuf;
 	uint32_t requested_bits, collected_entropy = 0, injected_entropy = 0;
-	unsigned int i, reset_generation;
+	unsigned long long reset_generation;
+	unsigned int i;
 	bool seeded = false, reached = false, stale = false, progress = false;
 	bool failed = false;
 	bool pr = (drng == &esdm_drng_pr);
@@ -1102,7 +1105,7 @@ static bool esdm_drng_reseed_seed_locked(struct esdm_drng *drng)
 	struct entropy_buf seedbuf __aligned(ESDM_KCAPI_ALIGN),
 		addtl __aligned(ESDM_KCAPI_ALIGN);
 	uint32_t entropy;
-	unsigned int reset_generation;
+	unsigned long long reset_generation;
 	bool fully_seeded, failed = false;
 
 	if (esdm_selftest_crypto_failed())
@@ -1323,11 +1326,11 @@ bool esdm_drng_seed_work_try(void)
 static bool esdm_drng_check_disable_threshold(struct esdm_drng *drng)
 {
 	bool request_limit_reached =
-		atomic_read_u32(&drng->requests_since_fully_seeded) >=
+		atomic_load(&drng->requests_since_fully_seeded) >=
 		esdm_config_drng_max_wo_reseed();
 	bool bit_limit_reached =
 		(esdm_config_drng_max_wo_reseed_bits() != UINT32_MAX) &&
-		(atomic_read_u32(&drng->request_bits_since_fully_seeded) >=
+		(atomic_load(&drng->request_bits_since_fully_seeded) >=
 		 esdm_config_drng_max_wo_reseed_bits());
 
 	return request_limit_reached || bit_limit_reached;
@@ -1396,7 +1399,7 @@ static bool esdm_drng_must_reseed(struct esdm_drng *drng, bool dec_requests)
 	time_t check_time = (time_t)atomic_load(&drng->last_seeded_time);
 	bool request_bits_since_fully_seeded_reached =
 		(ESDM_DRNG_RESEED_THRESH_BITS != UINT32_MAX) &&
-		(atomic_read_u32(&drng->request_bits_since_fully_seeded) >=
+		(atomic_load(&drng->request_bits_since_fully_seeded) >=
 		 ESDM_DRNG_RESEED_THRESH_BITS);
 	/*
 	 * The decrement-and-test will only trigger for zero, but we may also are
@@ -1965,7 +1968,7 @@ static void esdm_drng_reseed_kick(void)
 static uint32_t esdm_drng_budget(struct esdm_drng *drng)
 {
 	uint32_t max = esdm_config_drng_max_wo_reseed_bits();
-	uint32_t used = atomic_read_u32(&drng->request_bits_since_fully_seeded);
+	uint64_t used = atomic_load(&drng->request_bits_since_fully_seeded);
 
 	if (max == UINT32_MAX)
 		return UINT32_MAX;
@@ -2279,23 +2282,11 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 
 		if (ret > 0) {
 			/*
-			 * Saturate at INT_MAX so the counter cannot wrap: it is
-			 * only reset on a full-entropy reseed, so with disabled
-			 * max-reseed it grows without bound. atomic_read_u32()
-			 * reads it unsigned, so a saturated value still forces
-			 * a reseed. The test is unsigned: old + delta as signed
-			 * int is undefined exactly at the saturation point.
-			 *
 			 * Under the lock, so the next chunk's budget includes
 			 * this one, whoever generates it.
 			 */
-			if (((unsigned int)atomic_fetch_add(
-				     &drng->request_bits_since_fully_seeded,
-				     (int)ret << 3) +
-			     ((unsigned int)ret << 3)) > INT_MAX)
-				atomic_store(
-					&drng->request_bits_since_fully_seeded,
-					INT_MAX);
+			atomic_fetch_add(&drng->request_bits_since_fully_seeded,
+					 (unsigned long long)ret << 3);
 
 			/* The seed of the PR DRNG is spent */
 			if (pr) {

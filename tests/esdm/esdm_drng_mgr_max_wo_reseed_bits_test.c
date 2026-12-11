@@ -122,7 +122,7 @@ static int esdm_drng_mgr_max_wo_reseed_bits_crossing(void)
 	uint8_t buf[256];
 	struct esdm_drng *drng;
 	unsigned int i;
-	uint32_t used;
+	uint64_t used;
 	bool seeded;
 	ssize_t rc;
 	int ret;
@@ -148,10 +148,15 @@ static int esdm_drng_mgr_max_wo_reseed_bits_crossing(void)
 		goto err;
 	}
 
-	/* 64 bytes left below the maximum, no entropy for a reseed */
+	/*
+	 * 64 bytes left below a maximum of 2^31 bits, no entropy for a reseed:
+	 * the request takes the counter past what 31 bits hold
+	 */
 	drng = esdm_drng_node_instance();
-	used = atomic_read_u32(&drng->request_bits_since_fully_seeded);
-	esdm_config_drng_max_wo_reseed_bits_set(used + 64 * 8);
+	atomic_store(&drng->request_bits_since_fully_seeded,
+		     (1ULL << 31) - 64 * 8);
+	used = atomic_load(&drng->request_bits_since_fully_seeded);
+	esdm_config_drng_max_wo_reseed_bits_set((uint32_t)used + 64 * 8);
 	esdm_test_es_rates_zero();
 
 	rc = esdm_get_random_bytes(buf, sizeof(buf));
@@ -160,16 +165,16 @@ static int esdm_drng_mgr_max_wo_reseed_bits_crossing(void)
 		       rc, sizeof(buf));
 		goto err_put;
 	}
-	if (atomic_read_u32(&drng->request_bits_since_fully_seeded) <
-	    used + 64 * 8) {
-		printf("the request did not come from the node DRNG\n");
+	if (atomic_load(&drng->request_bits_since_fully_seeded) !=
+	    used + sizeof(buf) * 8) {
+		printf("the node DRNG did not count all bits of the request\n");
 		goto err_put;
 	}
 
 	/* Spent, it serves the next request no more: another instance does */
-	used = atomic_read_u32(&drng->request_bits_since_fully_seeded);
+	used = atomic_load(&drng->request_bits_since_fully_seeded);
 	esdm_get_random_bytes(buf, sizeof(buf));
-	if (atomic_read_u32(&drng->request_bits_since_fully_seeded) > used) {
+	if (atomic_load(&drng->request_bits_since_fully_seeded) > used) {
 		printf("the node DRNG serves past the maximum before a reseed\n");
 		goto err_put;
 	}
