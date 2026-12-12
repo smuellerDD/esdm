@@ -22,10 +22,12 @@
 #include <fcntl.h>
 #include <linux/random.h>
 #include <sys/ioctl.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "env.h"
@@ -65,6 +67,27 @@ static int status_value(int fd, const char *field, uint32_t *value)
 	}
 
 	return 0;
+}
+
+/*
+ * The reseed worker seeds the DRNGs of the further nodes in passes one second
+ * apart, each taking entropy out of the aux pool: a level reached once may
+ * fall below the threshold again during the poll. It holds when it stayed for
+ * three seconds.
+ */
+static bool level_holds(int fd, uint32_t threshold)
+{
+	const struct timespec pause = { .tv_sec = 0, .tv_nsec = 100000000 };
+	uint32_t ent = 0;
+	unsigned int i;
+
+	for (i = 0; i < 30; i++) {
+		nanosleep(&pause, NULL);
+		if (ioctl(fd, RNDGETENTCNT, &ent) != 0 || ent < threshold)
+			return false;
+	}
+
+	return true;
 }
 
 /*
@@ -120,7 +143,7 @@ static int fill_aux_pool(int fd)
 			goto out;
 		}
 
-		if (ent >= threshold) {
+		if (ent >= threshold && level_holds(fd, threshold)) {
 			ret = 0;
 			goto out;
 		}

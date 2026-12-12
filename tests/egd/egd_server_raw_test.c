@@ -1711,6 +1711,7 @@ static void test_esdm_priv(void)
 	uint32_t orig[ESDM_EGD_STATE_NUM_FIELDS];
 	uint32_t fields[ESDM_EGD_STATE_NUM_FIELDS];
 	uint32_t wakeup, secs, credited, credits, max_credits;
+	uint8_t data[64] = { 0 };
 	uint8_t count = 0;
 	int32_t status = 1;
 	int fd, wstatus;
@@ -1747,6 +1748,11 @@ static void test_esdm_priv(void)
 		      fields[ESDM_EGD_STATE_ENT_CNT] == 0,
 	      "the pool holds %u bits after clearing it",
 	      fields[ESDM_EGD_STATE_ENT_CNT]);
+
+	/* The preceding seeding may have consumed all uncredited input. */
+	CHECK(test_cmd_bulk_insert(fd, data, sizeof(data), &status,
+				   TEST_RESPONSE_MS) == 0 && status == 0,
+	      "inserting data for the two credits failed: %d", status);
 
 	CHECK(test_cmd_priv(fd, ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT, 64, &status,
 			    TEST_RESPONSE_MS) == 0 &&
@@ -1785,6 +1791,11 @@ static void test_esdm_priv(void)
 	 */
 	max_credits = esdm_config_online_nodes() + 3;
 	for (credits = 0; credits < max_credits; credits++) {
+		/* Closing a block consumes the data as well as the credit. */
+		CHECK(test_cmd_bulk_insert(fd, data, sizeof(data), &status,
+					   TEST_RESPONSE_MS) == 0 && status == 0,
+		      "inserting data for the largest credit failed: %d",
+		      status);
 		CHECK(test_cmd_priv(fd, ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT,
 				    UINT32_MAX, &status,
 				    TEST_RESPONSE_MS) == 0 &&
