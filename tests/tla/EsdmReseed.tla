@@ -6,15 +6,18 @@
 (* critical section; the labels name the C functions they come from.      *)
 (*                                                                         *)
 (* Abstractions:                                                           *)
-(* - Entropy is counted in units (128 bits, or 64 with SP800-90C           *)
-(*   oversampling); a collection credits any amount from Yield up to what  *)
-(*   it asks for, so that esdm_get_seed_buffers() skipping the sources is  *)
-(*   the yield 0.                                                          *)
+(* - Entropy is counted in units (128 bits, 64 with SP800-90C oversampling *)
+(*   in Osr.cfg, 16 where NtgMin = 15); a collection credits any amount    *)
+(*   from Yield up to what it asks for, so that esdm_get_seed_buffers()    *)
+(*   skipping the sources is the yield 0. Entropy only: the length of the  *)
+(*   seed material is not counted.                                         *)
 (* - Output is counted in units of 2^15 bits, the bit limits in the same.  *)
 (* - The reseed interval and the request counter are one flag, due, which *)
 (*   the environment raises at any time.                                   *)
 (*   With PerRequest the interval is zero seconds, the mode in which every *)
-(*   request reseeds its DRNG first; the mode is fixed per configuration.  *)
+(*   request reseeds its DRNG first: one that does not wait takes no      *)
+(*   chunk when it cannot, and none takes a chunk after a seed operation   *)
+(*   that failed. The mode is fixed per configuration.                     *)
 (* - The worker's waits and retry backoffs are left out: each reseed or    *)
 (*   bring-up runs on a task thread, and a pass that would start none is   *)
 (*   no step. Wakeups only shorten waits and are left out as well.         *)
@@ -32,6 +35,10 @@
 (*   any number of times until it stops. With all of it stopped the model  *)
 (*   comes to rest in the state Quiet, where only the stutter step of the  *)
 (*   environment is left; any other state without a step is a deadlock.    *)
+(* - A request to a node DRNG is one chunk, one to the initial DRNG is     *)
+(*   split where its budget ends a chunk: ESDM_DRNG_MAX_REQSIZE is left    *)
+(*   out. The ES monitor seeds whenever a DRNG is not fully seeded; in the *)
+(*   code only when a source it polls delivers.                            *)
 (* - Not modelled: the request count limit, esdm_get_seed(), shutdown,     *)
 (*   DRNG allocation, the node array lock and the self test gate.          *)
 (***************************************************************************)
@@ -46,11 +53,10 @@ CONSTANTS
     SS,         \* security strength, entropy units
     InitAdd,    \* initial seed oversampling, entropy units
     Osr,        \* entropy source oversampling, entropy units
-    ES,         \* entropy sources credited with entropy
-    Jent,       \* the Jitter RNG among them
+    ES,         \* entropy sources credited with entropy, "jent" the Jitter RNG
     Yield,      \* entropy one source may credit per collection, has 0
-    Ntg1,       \* ais2031_ntg1: two sources of NtgMin bits for a full seed
-    JentNtg1,   \* es_jent_ntg1: the Jitter RNG alone is NTG.1
+    Ntg1,       \* es_jent_ntg1: NtgMin bits of the Jitter RNG for a full
+                \* seed
     NtgMin,     \* ESDM_AIS2031_NPTRNG_MIN_ENTROPY, entropy units
     Budgeted,   \* drng_max_reseed_bits configured (SP800-90C, DRG.4)
     MaxBits,    \* drng_max_reseed_bits, output units
@@ -64,39 +70,16 @@ CONSTANTS
     MaxDue,     \* times a reseed falls due by time
     AnyDue,     \* ... or any number of times, until time stops
     InjectFail, \* drng_seed() may fail
-    CreditFailed, \* esdm_drng_seed_es() counts what a failed injection
-                  \* collected, as the code did before its fix
-    PRWaitInit,   \* the PR DRNG serves only once initially fully seeded
-    FullRetry,    \* esdm_get_random_bytes_full() waits again when the ESDM
-                  \* stopped since its wait
-    PerRequest,   \* the reseed interval is zero seconds
-    ResetEsFirst, \* esdm_reset() drops the entropy of the sources before it
-                  \* resets the DRNGs, not after as before its fix
-    ResetEpoch,   \* a collection begun before a reset of its DRNG is given
-                  \* no credit, which it was before the fix
-    WaitRetry,    \* a blocking request that waits seeds again itself while
-                  \* no reseed worker is on duty; before the fix it seeded
-                  \* once and then only waited
-    PartialResets, \* a defect the code never had: every injection resets
-                  \* the output count, not only one reaching the full seed
-    SeedProgress, \* the emergency reseeding goes on while a collection
-                  \* gets closer to the full seed by the rule that applies;
-                  \* before the fix, while one source delivered, or two
-                  \* with the NTG.1 strategy and no NTG.1 Jitter RNG, as
-                  \* the DRNG was found at the call
-    CountPasses,  \* a ghost counts the collections an emergency reseeding
-                  \* adds up; off, the count stays 0
-    SeedFailStop, \* a failed seed operation ends the seeding; before the
-                  \* fix, the emergency reseeding collected on
-    PRFullReseed, \* no PR chunk from a seeding that injected less than
-                  \* the security strength; before the fix, a chunk of
-                  \* what it injected less the oversampling
+    PerRequest, \* the reseed interval is zero seconds
+    CountPasses, \* a ghost counts the collections an emergency reseeding
+                \* adds up; off, the count stays 0
     Liveness    \* the environment eventually turns good
 
 PR == NN
 Nodes == 0..NN-1
 Drngs == 0..NN
 NoProc == "none"
+NoDrng == -1
 NoTask == -1
 Bringup == -2
 
@@ -114,30 +97,27 @@ Big == 1000
 UCap == MaxBits + SetMax(ReqSizes)
 \* Ghost entropy counters saturate above every threshold they are held to
 FCap == SS + InitAdd
-\* Per source only NtgMin matters, and only with the NTG.1 strategy
+\* Per source only NtgMin matters, and only with NTG.1
 ECap == IF Ntg1 THEN NtgMin ELSE 0
 
 RECURSIVE SumSet(_, _)
 SumSet(v, S) == IF S = {} THEN 0
                 ELSE LET x == CHOOSE x \in S : TRUE IN v[x] + SumSet(v, S \ {x})
-\* Entropy per source: the AIS 20/31 NTG.1 seeding rule of esdm_fully_seeded()
-Ntg1Full(v) == \/ JentNtg1 /\ v[Jent] >= NtgMin
-               \/ Cardinality({x \in ES : v[x] >= NtgMin}) >= 2
+\* The AIS 20/31 NTG.1 seeding rule of esdm_fully_seeded(): the Jitter RNG
+\* in its NTG.1 mode alone counts
+Ntg1Full(v) == v["jent"] >= NtgMin
 Delivered(v) == Cardinality({x \in ES : v[x] > 0})
 \* esdm_fully_seeded_progress(): collections like v get closer to the full
-\* seed. NTG.1 counts per source, so one source other than an NTG.1 Jitter
-\* RNG never gets there.
-Progress(dfi, v) == IF Ntg1 /\ dfi
-                    THEN \/ JentNtg1 /\ v[Jent] > 0
-                         \/ Delivered(v) >= 2
+\* seed. NTG.1 counts the Jitter RNG, so the other sources never get there.
+Progress(dfi, v) == IF Ntg1 /\ dfi THEN v["jent"] > 0
                     ELSE Delivered(v) >= 1
 \* Collections an emergency reseeding adds up at most: every one credits
-\* the smallest yield at least, towards the entropy in all and, with the
-\* NTG.1 strategy, to a source still short of NtgMin.
+\* the smallest yield at least, towards the entropy in all and, with
+\* NTG.1, to the Jitter RNG still short of NtgMin.
 MinYield == CHOOSE y \in Yield \ {0} : \A z \in Yield \ {0} : y <= z
 Ceil(a, b) == (a + b - 1) \div b
 PassBound == Ceil(SS + InitAdd + Osr, MinYield)
-             + (IF Ntg1 THEN Cardinality(ES) * Ceil(NtgMin, MinYield) ELSE 0)
+             + (IF Ntg1 THEN Ceil(NtgMin, MinYield) ELSE 0)
 AddV(a, b) == [x \in ES |-> IF a[x] + b[x] > ECap THEN ECap ELSE a[x] + b[x]]
 ZeroV == [x \in ES |-> 0]
 
@@ -179,14 +159,18 @@ variables
     \* return values of the procedures
     rv = [p \in AllProcs |-> 0],
     injRet = [p \in AllProcs |-> 0],
+    \* esdm_drng_get_reseed(): 0, -2 for -EAGAIN, -3 for -EFAULT
+    gret = [p \in Req |-> 0],
     \* ghosts: entropy injected since the last output or reset, in all and
     \* per source; whether the seed a DRNG serves from met the seeding rule;
-    \* the output since the last seed that met it; whether a requester
-    \* seeded for its next chunk; properties violated
+    \* the output since the last seed that met it; the DRNG a requester
+    \* asked the reseed of for its next chunk, and whether a seed operation
+    \* of that DRNG succeeded since; properties violated
     freshOut = [d \in Drngs |-> 0],
     freshES = [d \in Drngs |-> ZeroV],
     goodSeed = [d \in Drngs |-> FALSE],
     outSince = [d \in Drngs |-> 0],
+    watch = [p \in Req |-> NoDrng],
     tried = [p \in Req |-> FALSE],
     viol = {};
 
@@ -210,8 +194,6 @@ define {
         SS + (IF dfi THEN InitAdd ELSE 0) + (IF fe THEN Osr ELSE 0)
     \* do_full_init of esdm_drng_seed_es()
     Dfi(d) == IF d = PR THEN ~initiated[PR] ELSE ~fs[d]
-    \* es_delivered_threshold of esdm_drng_seed_es()
-    Thr(d) == IF Ntg1 /\ Dfi(d) /\ ~JentNtg1 THEN 2 ELSE 1
     \* Entropy needed to be declared fully seeded: an unseeded DRNG and the
     \* first seed of the PR DRNG need the initial seed size.
     Need(d) == SS + (IF Dfi(d) THEN InitAdd ELSE 0)
@@ -222,6 +204,8 @@ define {
     Collect(req) == IF good THEN {[x \in ES |-> req]}
                     ELSE [ES -> {y \in Yield : y <= req}]
     InjOK == IF InjectFail /\ ~good THEN BOOLEAN ELSE {TRUE}
+    \* tried after a seed operation of d succeeded
+    Fresh(d) == [p \in Req |-> tried[p] \/ watch[p] = d]
     \* The seeding rule met by the entropy injected since the last output,
     \* counting this injection of yv
     Legit(d, yv) ==
@@ -229,8 +213,8 @@ define {
         ELSE Min(freshOut[d] + SumSet(yv, ES), FCap) >= Need(d)
     \* Entropy only: the seed material is longer, every source fills its
     \* slot with the data of what is asked for. NTG.1 judges the seed of a
-    \* DRNG not fully seeded by its own rule, 240 bits of entropy from two
-    \* sources or an NTG.1 Jitter RNG, in at least 256 bits of material.
+    \* DRNG not fully seeded by its own rule, 240 bits of entropy from the
+    \* NTG.1 Jitter RNG, in at least 256 bits of material.
     CreditViol(d, full, yv) ==
         IF ~full THEN {}
         ELSE IF Ntg1 /\ Dfi(d)
@@ -275,14 +259,13 @@ na2: if (\E d \in Nodes : ~fs[d]) allSeeded := FALSE;
 
 \* esdm_drng_seed_es(): the caller holds lock[sd], or with lockMode it is
 \* taken for each injection, and passes do_full_init and forced as it finds
-\* them, and the number of sources that kept the emergency reseeding going
-\* before SeedProgress.
+\* them.
 \* Each pass of se1 is one collection and one esdm_drng_inject(). Returns
 \* the entropy injected in injRet. With lockMode the collections are made
 \* without the lock: ep is the reset generation of the DRNG and eg the one of
 \* the entropy sources when a collection begins, here with the call and with
 \* the step of the injection before.
-procedure seedEs(sd, lockMode, dfi, forced, thr, ep, eg)
+procedure seedEs(sd, lockMode, dfi, forced, ep, eg)
     variables coll = 0, collV = ZeroV, injd = 0, seeded = FALSE, passes = 0;
 {
 se1: if (lockMode) await lock[sd] = NoProc;
@@ -293,20 +276,17 @@ se1: if (lockMode) await lock[sd] = NoProc;
            ok \in InjOK,
            \* esdm_reset() since the collection began: no credit for it
            \* nor for the ones before
-           stale = ResetEpoch /\ lockMode /\ ep # resetGen[sd],
+           stale = lockMode /\ ep # resetGen[sd],
            y = IF stale THEN 0 ELSE SumSet(yv, ES),
            c = IF stale THEN 0 ELSE Min(coll + y, FCap + Osr),
            cv = IF stale THEN ZeroV ELSE AddV(collV, yv),
            full = FullTest(dfi2, c, cv) /\ (sd # PR \/ dfi2 \/ c >= req),
            \* the emergency reseeding loop goes on, not after a failed
            \* seed operation
-           again = /\ forced /\ ~(ok /\ full)
-                   /\ (ok \/ ~SeedFailStop)
-                   /\ IF SeedProgress THEN Progress(dfi2, yv)
-                      ELSE Delivered(yv) >= thr,
+           again = forced /\ ok /\ ~full /\ Progress(dfi2, yv),
            \* ghost: the collections added up, counted as coll is
            np = IF ~CountPasses \/ stale THEN 0
-                ELSE IF ok \/ CreditFailed THEN Min(passes + 1, PassBound + 1)
+                ELSE IF ok THEN Min(passes + 1, PassBound + 1)
                 ELSE passes,
            spin = IF again /\ np > PassBound THEN {"SeedSpins"} ELSE {},
            seeded2 = seeded \/ ok,
@@ -322,7 +302,7 @@ se1: if (lockMode) await lock[sd] = NoProc;
                              ELSE fs[sd] /\ goodSeed[sd];
              freshOut[sd] := Min(freshOut[sd] + g, FCap);
              freshES[sd] := AddV(freshES[sd], gv);
-             if (full \/ PartialResets) used[sd] := 0;
+             if (full) used[sd] := 0;
              if (full /\ Legit(sd, gv)) outSince[sd] := 0;
              due[sd] := FALSE;
              force[sd] := FALSE;
@@ -330,16 +310,15 @@ se1: if (lockMode) await lock[sd] = NoProc;
                  fs[sd] := TRUE;
                  initiated[sd] := TRUE;
              };
+             tried := Fresh(sd);
          } else {
              force[sd] := TRUE;
-             viol := viol \cup spin
-                     \cup (IF again THEN {"SeedAfterFail"} ELSE {});
          };
          if (again) {
              dfi := dfi2;
              passes := np;
-             coll := IF ok \/ CreditFailed \/ stale THEN c ELSE coll;
-             collV := IF ok \/ CreditFailed \/ stale THEN cv ELSE collV;
+             coll := c;
+             collV := cv;
              seeded := seeded2;
              injd := injd2;
              ep := resetGen[sd];
@@ -366,8 +345,7 @@ procedure seed(sdd)
 {
 sdA: await lock[sdd] = NoProc;
      lock[sdd] := self;
-     call seedEs(sdd, FALSE, Dfi(sdd), force[sdd] \/ Dfi(sdd), Thr(sdd),
-                 0, 0);
+     call seedEs(sdd, FALSE, Dfi(sdd), force[sdd] \/ Dfi(sdd), 0, 0);
 sdB: lock[sdd] := NoProc;
      return;
 }
@@ -376,15 +354,13 @@ sdB: lock[sdd] := NoProc;
 procedure reseedLocked(rsd)
     variables rep = 0, reg = 0;
 {
-rs0: if (PerRequest /\ self \in Req) tried[self] := TRUE;
-     if (rsd = PR \/ ~fs[rsd]) {
+rs0: if (rsd = PR \/ ~fs[rsd]) {
          call seed(rsd);
          return;
      } else if (Budget(rsd, used[rsd]) = 0) {
          \* spent: forced, adding up collections, locked per injection
          force[rsd] := TRUE;
-         call seedEs(rsd, TRUE, Dfi(rsd), TRUE, Thr(rsd), resetGen[rsd],
-                     esGen);
+         call seedEs(rsd, TRUE, Dfi(rsd), TRUE, resetGen[rsd], esGen);
          return;
      } else {
          \* the collection begins, without the lock
@@ -396,7 +372,7 @@ rs1: await lock[rsd] = NoProc;
      with (yv \in Collect(SS), ok \in InjOK,
            y = SumSet(yv, ES),
            \* esdm_reset() since the collection began: no credit
-           stale = ResetEpoch /\ rep # resetGen[rsd],
+           stale = rep # resetGen[rsd],
            full = ~stale /\ FullTest(~fs[rsd], y, yv),
            gv = IF reg < resetGen[rsd] THEN ZeroV ELSE yv,
            g = SumSet(gv, ES)) {
@@ -406,7 +382,7 @@ rs1: await lock[rsd] = NoProc;
                               ELSE fs[rsd] /\ goodSeed[rsd];
              freshOut[rsd] := Min(freshOut[rsd] + g, FCap);
              freshES[rsd] := AddV(freshES[rsd], gv);
-             if (full \/ PartialResets) used[rsd] := 0;
+             if (full) used[rsd] := 0;
              if (full /\ Legit(rsd, gv)) outSince[rsd] := 0;
              due[rsd] := FALSE;
              force[rsd] := FALSE;
@@ -415,8 +391,11 @@ rs1: await lock[rsd] = NoProc;
                  initiated[rsd] := TRUE;
              };
              if (rsd = 0 /\ (fs[rsd] \/ full)) operational := TRUE;
+             tried := Fresh(rsd);
          } else {
              force[rsd] := TRUE;
+             \* the result of a DRNG that keeps serving, for getReseed
+             if (PerRequest /\ self \in Req) gret[self] := -3;
          };
      };
      return;
@@ -506,9 +485,10 @@ fa2: with (avail \in IF good THEN {TRUE} ELSE BOOLEAN) {
      };
 }
 
-\* esdm_drng_get_reseed() of a node or the initial DRNG. The interval is
-\* read twice, by esdm_drng_must_reseed() and
-\* esdm_drng_reseed_async_capable(): one read here, the mode is fixed.
+\* esdm_drng_get_reseed() of a node or the initial DRNG, its result in
+\* gret. The interval is read several times, by esdm_drng_must_reseed(),
+\* esdm_drng_reseed_async_capable() and for the result: one read here, the
+\* mode is fixed.
 procedure getReseed(rd, rnb)
 {
 gr0: if (~MustReseed(rd)) {
@@ -525,6 +505,7 @@ gr0: if (~MustReseed(rd)) {
              \* being seeded, or no Jitter RNG collector free
              await seedLock[rd] # NoProc \/ ~good;
              force[rd] := TRUE;
+             if (PerRequest) gret[self] := -2;
              return;
          };
      } else {
@@ -552,12 +533,12 @@ dg1: while (glen > 0) {
              } else {
                  await lock[PR] = NoProc;
                  lock[PR] := self;
-                 call seedEs(PR, FALSE, Dfi(PR), force[PR] \/ Dfi(PR), Thr(PR),
-                             0, 0);
+                 call seedEs(PR, FALSE, Dfi(PR), force[PR] \/ Dfi(PR), 0, 0);
              };
-dgP:         with (t = IF PRWaitInit /\ ~initiated[PR] THEN 0
+             \* the PR DRNG serves only once initially fully seeded
+dgP:         with (t = IF ~initiated[PR] THEN 0
                        \* a reseed below the security strength: no chunk
-                       ELSE IF PRFullReseed /\ injRet[self] < SS THEN 0
+                       ELSE IF injRet[self] < SS THEN 0
                        ELSE Min(Min(glen, injRet[self] - Osr), SS)) {
                  if (t <= 0) {
                      stop := TRUE;
@@ -567,7 +548,8 @@ dgP:         with (t = IF PRWaitInit /\ ~initiated[PR] THEN 0
                                THEN {"PROutput"} ELSE {})
                          \cup (IF freshOut[PR] < SS
                                THEN {"PRReseed"} ELSE {})
-                         \cup (IF ~initiated[PR] THEN {"PRInitiated"} ELSE {});
+                         \cup (IF ~initiated[PR]
+                               THEN {"PRUnseeded"} ELSE {});
                      freshOut[PR] := 0;
                      freshES[PR] := ZeroV;
                      fs[PR] := FALSE;
@@ -581,52 +563,72 @@ dgP:         with (t = IF PRWaitInit /\ ~initiated[PR] THEN 0
              };
              if (stop) goto dg9;
          } else {
-             call getReseed(gd, gnb);
-             \* lock, then the checks before every chunk and the chunk
-dgN:         await lock[gd] = NoProc;
-             with (f = fs[gd],
-                   b = Budget(gd, used[gd]),
-                   t = IF ~f THEN 0
-                       ELSE IF gd = 0 THEN Min(glen, b)
-                       ELSE IF b = 0 THEN 0 ELSE glen,
-                   dis = Disable(gd),
-                   gen = f /\ t > 0 /\ ~dis,
-                   nu = IF gen THEN UsedAfter(used[gd], t) ELSE used[gd],
-                   spent = gen /\ gd # 0 /\ Budget(gd, nu) = 0,
-                   u = \/ f /\ ~gen /\ (IF gd = 0 THEN dis
-                                        ELSE (b > 0 \/ ~Worker))
-                       \/ spent /\ ~Worker) {
-                 if (gen) {
-                     viol := viol
-                         \cup (IF Budgeted /\ gd # 0 /\ used[gd] >= MaxBits
-                               THEN {"ChunkPastMax"} ELSE {})
-                         \cup (IF Budgeted /\ gd = 0
-                                  /\ nu > Min(MaxBits, ThreshBits)
-                               THEN {"InitPastBudget"} ELSE {})
-                         \cup (IF ~goodSeed[gd]
-                               THEN {"OutputUnseeded"} ELSE {})
-                         \cup (IF PerRequest /\ ~gnb /\ ~tried[self]
-                               THEN {"NoReseed"} ELSE {});
-                     used[gd] := nu;
-                     outSince[gd] := IF Budgeted
-                                     THEN Min(outSince[gd] + t, UCap) ELSE 0;
-                     freshOut[gd] := 0;
-                     freshES[gd] := ZeroV;
-                     processed := processed + t;
-                     glen := glen - t;
-                 };
-                 exhausted := exhausted \/ (f /\ ~gen) \/ spent;
-                 stop := ~gen;
-                 uns := u;
-                 if (u) lock[gd] := self;
-                 if (PerRequest) tried[self] := FALSE;
+             if (PerRequest) {
+                 gret[self] := 0;
+                 watch[self] := gd;
+                 tried[self] := FALSE;
              };
-             if (uns) {
-                 call unset(gd);
-             } else if (stop) {
+             call getReseed(gd, gnb);
+             \* interval zero: no chunk without its reseed
+dgN:         if (PerRequest /\ gret[self] = -2) {
+                 watch[self] := NoDrng;
                  goto dg9;
+             } else if (PerRequest /\ gret[self] = -3) {
+                 \* the seed operation failed: -EFAULT, or what was produced
+                 watch[self] := NoDrng;
+                 rv[self] := IF processed > 0 THEN processed ELSE -3;
+                 return;
              } else {
-                 goto dg1;
+                 \* lock, then the checks before every chunk and the chunk
+                 await lock[gd] = NoProc;
+                 with (f = fs[gd],
+                       b = Budget(gd, used[gd]),
+                       t = IF ~f THEN 0
+                           ELSE IF gd = 0 THEN Min(glen, b)
+                           ELSE IF b = 0 THEN 0 ELSE glen,
+                       dis = Disable(gd),
+                       gen = f /\ t > 0 /\ ~dis,
+                       nu = IF gen THEN UsedAfter(used[gd], t) ELSE used[gd],
+                       spent = gen /\ gd # 0 /\ Budget(gd, nu) = 0,
+                       u = \/ f /\ ~gen /\ (IF gd = 0 THEN dis
+                                            ELSE (b > 0 \/ ~Worker))
+                           \/ spent /\ ~Worker) {
+                     if (gen) {
+                         viol := viol
+                             \cup (IF Budgeted /\ gd # 0 /\ used[gd] >= MaxBits
+                                   THEN {"ChunkPastMax"} ELSE {})
+                             \cup (IF Budgeted /\ gd = 0
+                                      /\ nu > Min(MaxBits, ThreshBits)
+                                   THEN {"InitPastBudget"} ELSE {})
+                             \cup (IF ~goodSeed[gd]
+                                   THEN {"OutputUnseeded"} ELSE {})
+                             \cup (IF PerRequest /\ ~tried[self]
+                                   THEN {"NoReseed"} ELSE {});
+                         used[gd] := nu;
+                         outSince[gd] := IF Budgeted
+                                         THEN Min(outSince[gd] + t, UCap)
+                                         ELSE 0;
+                         freshOut[gd] := 0;
+                         freshES[gd] := ZeroV;
+                         processed := processed + t;
+                         glen := glen - t;
+                     };
+                     exhausted := exhausted \/ (f /\ ~gen) \/ spent;
+                     stop := ~gen;
+                     uns := u;
+                     if (u) lock[gd] := self;
+                     if (PerRequest) {
+                         tried[self] := FALSE;
+                         watch[self] := NoDrng;
+                     };
+                 };
+                 if (uns) {
+                     call unset(gd);
+                 } else if (stop) {
+                     goto dg9;
+                 } else {
+                     goto dg1;
+                 };
              };
 dgU:         lock[gd] := NoProc;
              if (stop) goto dg9;
@@ -680,7 +682,7 @@ sn1: if (snb2) {
      } else if (operational) {
          rv[self] := 0;
          return;
-     } else if (WaitRetry /\ ~Worker) {
+     } else if (~Worker) {
          \* esdm_drng_wait_retry(): nothing else brings the DRNGs up, the
          \* waiting request seeds again
          goto sn0;
@@ -719,13 +721,12 @@ rq0: while (TRUE) {
 rqF:         while (done < n) {
                  call sleepNonop(FALSE);
 rqF1:            call getSleep(FALSE, FALSE, n - done);
-rqF2:            if (rv[self] < 0 /\ FullRetry) {
+rqF2:            if (rv[self] = -3) {
+                     \* a failed seed operation fails the request
+                     goto rqE;
+                 } else if (rv[self] < 0) {
                      \* the ESDM stopped since the wait: wait again
                      goto rqF;
-                 } else if (rv[self] < 0) {
-                     \* a blocking request returns short or an error
-                     viol := viol \cup {"FullShort"};
-                     goto rqE;
                  } else {
                      done := done + rv[self];
                  };
@@ -762,7 +763,10 @@ rqQ1:        if (rv[self] < 0 \/ prLock # NoProc) {
              };
 rqQ2:        prLock := NoProc;
          };
-rqE:     rv[self] := 0;
+         \* a blocking request returns with all it asked for
+rqE:     if (kind = "full" /\ done < n /\ rv[self] # -3)
+             viol := viol \cup {"FullShort"};
+         rv[self] := 0;
          kind := "full";
          n := 0;
          done := 0;
@@ -831,7 +835,7 @@ ad0: while (resets < MaxResets \/ forces < MaxForces) {
              await resets < MaxResets;
              resets := resets + 1;
              \* esdm_es_reset(): the entropy of the sources is dropped
-             if (ResetEsFirst) esGen := esGen + 1;
+             esGen := esGen + 1;
              \* esdm_drng_reset_locked() of every node DRNG
 ad1:         while (ai < NN) {
                  await lock[ai] = NoProc;
@@ -863,7 +867,6 @@ ad2:         await lock[PR] = NoProc;
              \* esdm_reset_state()
 ad3:         allSeeded := FALSE;
              ai := 0;
-             if (~ResetEsFirst) esGen := esGen + 1;
              \* esdm_es_events_handle() seeds all DRNGs anew
              call forceAll();
          } or {
@@ -915,2003 +918,6 @@ enQ: while (TRUE) {
 
 } *)
 \* BEGIN TRANSLATION
-CONSTANT defaultInitValue
-VARIABLES fs, force, initiated, used, due, lock, seedLock, operational, 
-          allSeeded, reseedRunning, running, bringups, task, prLock, resets, 
-          forces, dues, resetGen, esGen, swRet, good, rv, injRet, freshOut, 
-          freshES, goodSeed, outSince, tried, viol, pc, stack
-
-(* define statement *)
-Budget(d, u) ==
-    IF ~Budgeted THEN Big
-    ELSE LET m == IF d = 0 THEN Min(MaxBits, ThreshBits) ELSE MaxBits
-         IN IF u < m THEN m - u ELSE 0
-UsedAfter(u, t) == IF Budgeted THEN Min(u + t, UCap) ELSE 0
-
-MustReseed(d) == \/ PerRequest \/ due[d] \/ force[d]
-                 \/ (Budgeted /\ used[d] >= ThreshBits)
-
-Disable(d) == Budgeted /\ used[d] >= MaxBits
-
-ReseedDue(d) == fs[d] /\ (\/ Budget(d, used[d]) = 0
-                          \/ ~PerRequest /\ MustReseed(d))
-
-SeedReq(dfi, fe) ==
-    SS + (IF dfi THEN InitAdd ELSE 0) + (IF fe THEN Osr ELSE 0)
-
-Dfi(d) == IF d = PR THEN ~initiated[PR] ELSE ~fs[d]
-
-Thr(d) == IF Ntg1 /\ Dfi(d) /\ ~JentNtg1 THEN 2 ELSE 1
-
-
-Need(d) == SS + (IF Dfi(d) THEN InitAdd ELSE 0)
-
-FullTest(dfi, ct, cv) ==
-    IF Ntg1 /\ dfi THEN Ntg1Full(cv) ELSE ct >= SeedReq(dfi, FALSE)
-
-Collect(req) == IF good THEN {[x \in ES |-> req]}
-                ELSE [ES -> {y \in Yield : y <= req}]
-InjOK == IF InjectFail /\ ~good THEN BOOLEAN ELSE {TRUE}
-
-
-Legit(d, yv) ==
-    IF Ntg1 /\ Dfi(d) THEN Ntg1Full(AddV(freshES[d], yv))
-    ELSE Min(freshOut[d] + SumSet(yv, ES), FCap) >= Need(d)
-
-
-
-
-CreditViol(d, full, yv) ==
-    IF ~full THEN {}
-    ELSE IF Ntg1 /\ Dfi(d)
-    THEN IF Ntg1Full(AddV(freshES[d], yv)) THEN {} ELSE {"Ntg1Seed"}
-    ELSE IF Min(freshOut[d] + SumSet(yv, ES), FCap) < Need(d)
-    THEN {"CreditSinceOutput"} ELSE {}
-
-
-
-FreeTasks == InSeq(TaskList, {x \in TaskProcs : task[x] = NoTask})
-Starts == FirstK({d \in Nodes : ~reseedRunning[d] /\ ReseedDue(d)},
-                 Len(FreeTasks), 1)
-Unseeded == Cardinality({d \in Nodes : ~fs[d]})
-NewBringups == Min(IF Unseeded > bringups THEN Unseeded - bringups ELSE 0,
-                   Len(FreeTasks) - Len(Starts))
-
-
-Quiet ==
-    /\ \A p \in Req \cup AdminProcs : pc[p] = "Done"
-    /\ \A p \in TaskProcs : pc[p] = "tk0" /\ task[p] = NoTask
-    /\ \A p \in WorkerProcs : pc[p] = "wk"
-    /\ \A p \in MonProcs : pc[p] = "mo0"
-
-VARIABLES ud, sd, lockMode, dfi, forced, thr, ep, eg, coll, collV, injd, 
-          seeded, passes, sdd, rsd, rep, reg, swForce, swWait, i, sel, busy, 
-          rd, rnb, gd, gnb, glen, processed, exhausted, stop, uns, spr, snb, 
-          slen, pick, snb2, od, kind, n, done, ai
-
-vars == << fs, force, initiated, used, due, lock, seedLock, operational, 
-           allSeeded, reseedRunning, running, bringups, task, prLock, resets, 
-           forces, dues, resetGen, esGen, swRet, good, rv, injRet, freshOut, 
-           freshES, goodSeed, outSince, tried, viol, pc, stack, ud, sd, 
-           lockMode, dfi, forced, thr, ep, eg, coll, collV, injd, seeded, 
-           passes, sdd, rsd, rep, reg, swForce, swWait, i, sel, busy, rd, rnb, 
-           gd, gnb, glen, processed, exhausted, stop, uns, spr, snb, slen, 
-           pick, snb2, od, kind, n, done, ai >>
-
-ProcSet == (Req) \cup (WorkerProcs) \cup (TaskProcs) \cup (MonProcs) \cup (AdminProcs) \cup {"env"}
-
-Init == (* Global variables *)
-        /\ fs = [d \in Drngs |-> FALSE]
-        /\ force = [d \in Drngs |-> FALSE]
-        /\ initiated = [d \in Drngs |-> FALSE]
-        /\ used = [d \in Drngs |-> 0]
-        /\ due = [d \in Drngs |-> FALSE]
-        /\ lock = [d \in Drngs |-> NoProc]
-        /\ seedLock = [d \in Drngs |-> NoProc]
-        /\ operational = FALSE
-        /\ allSeeded = FALSE
-        /\ reseedRunning = [d \in Drngs |-> FALSE]
-        /\ running = 0
-        /\ bringups = 0
-        /\ task = [t \in TaskProcs |-> NoTask]
-        /\ prLock = NoProc
-        /\ resets = 0
-        /\ forces = 0
-        /\ dues = 0
-        /\ resetGen = [d \in Drngs |-> 0]
-        /\ esGen = 0
-        /\ swRet = [p \in AdminProcs |-> FALSE]
-        /\ good = FALSE
-        /\ rv = [p \in AllProcs |-> 0]
-        /\ injRet = [p \in AllProcs |-> 0]
-        /\ freshOut = [d \in Drngs |-> 0]
-        /\ freshES = [d \in Drngs |-> ZeroV]
-        /\ goodSeed = [d \in Drngs |-> FALSE]
-        /\ outSince = [d \in Drngs |-> 0]
-        /\ tried = [p \in Req |-> FALSE]
-        /\ viol = {}
-        (* Procedure unset *)
-        /\ ud = [ self \in ProcSet |-> defaultInitValue]
-        (* Procedure seedEs *)
-        /\ sd = [ self \in ProcSet |-> defaultInitValue]
-        /\ lockMode = [ self \in ProcSet |-> defaultInitValue]
-        /\ dfi = [ self \in ProcSet |-> defaultInitValue]
-        /\ forced = [ self \in ProcSet |-> defaultInitValue]
-        /\ thr = [ self \in ProcSet |-> defaultInitValue]
-        /\ ep = [ self \in ProcSet |-> defaultInitValue]
-        /\ eg = [ self \in ProcSet |-> defaultInitValue]
-        /\ coll = [ self \in ProcSet |-> 0]
-        /\ collV = [ self \in ProcSet |-> ZeroV]
-        /\ injd = [ self \in ProcSet |-> 0]
-        /\ seeded = [ self \in ProcSet |-> FALSE]
-        /\ passes = [ self \in ProcSet |-> 0]
-        (* Procedure seed *)
-        /\ sdd = [ self \in ProcSet |-> defaultInitValue]
-        (* Procedure reseedLocked *)
-        /\ rsd = [ self \in ProcSet |-> defaultInitValue]
-        /\ rep = [ self \in ProcSet |-> 0]
-        /\ reg = [ self \in ProcSet |-> 0]
-        (* Procedure seedWork *)
-        /\ swForce = [ self \in ProcSet |-> defaultInitValue]
-        /\ swWait = [ self \in ProcSet |-> defaultInitValue]
-        /\ i = [ self \in ProcSet |-> 0]
-        /\ sel = [ self \in ProcSet |-> NoTask]
-        /\ busy = [ self \in ProcSet |-> NoTask]
-        (* Procedure getReseed *)
-        /\ rd = [ self \in ProcSet |-> defaultInitValue]
-        /\ rnb = [ self \in ProcSet |-> defaultInitValue]
-        (* Procedure drngGet *)
-        /\ gd = [ self \in ProcSet |-> defaultInitValue]
-        /\ gnb = [ self \in ProcSet |-> defaultInitValue]
-        /\ glen = [ self \in ProcSet |-> defaultInitValue]
-        /\ processed = [ self \in ProcSet |-> 0]
-        /\ exhausted = [ self \in ProcSet |-> FALSE]
-        /\ stop = [ self \in ProcSet |-> FALSE]
-        /\ uns = [ self \in ProcSet |-> FALSE]
-        (* Procedure getSleep *)
-        /\ spr = [ self \in ProcSet |-> defaultInitValue]
-        /\ snb = [ self \in ProcSet |-> defaultInitValue]
-        /\ slen = [ self \in ProcSet |-> defaultInitValue]
-        /\ pick = [ self \in ProcSet |-> 0]
-        (* Procedure sleepNonop *)
-        /\ snb2 = [ self \in ProcSet |-> defaultInitValue]
-        (* Procedure reseedOne *)
-        /\ od = [ self \in ProcSet |-> defaultInitValue]
-        (* Process r *)
-        /\ kind = [self \in Req |-> "full"]
-        /\ n = [self \in Req |-> 0]
-        /\ done = [self \in Req |-> 0]
-        (* Process a *)
-        /\ ai = [self \in AdminProcs |-> 0]
-        /\ stack = [self \in ProcSet |-> << >>]
-        /\ pc = [self \in ProcSet |-> CASE self \in Req -> "rq0"
-                                        [] self \in WorkerProcs -> "wk"
-                                        [] self \in TaskProcs -> "tk0"
-                                        [] self \in MonProcs -> "mo0"
-                                        [] self \in AdminProcs -> "ad0"
-                                        [] self = "env" -> "en0"]
-
-us1(self) == /\ pc[self] = "us1"
-             /\ fs' = [fs EXCEPT ![ud[self]] = FALSE]
-             /\ goodSeed' = [goodSeed EXCEPT ![ud[self]] = FALSE]
-             /\ pc' = [pc EXCEPT ![self] = "us2"]
-             /\ UNCHANGED << force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, outSince, tried, viol, stack, 
-                             ud, sd, lockMode, dfi, forced, thr, ep, eg, coll, 
-                             collV, injd, seeded, passes, sdd, rsd, rep, reg, 
-                             swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                             glen, processed, exhausted, stop, uns, spr, snb, 
-                             slen, pick, snb2, od, kind, n, done, ai >>
-
-us2(self) == /\ pc[self] = "us2"
-             /\ allSeeded' = FALSE
-             /\ IF ud[self] = 0
-                   THEN /\ operational' = FALSE
-                   ELSE /\ TRUE
-                        /\ UNCHANGED operational
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ ud' = [ud EXCEPT ![self] = Head(stack[self]).ud]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             reseedRunning, running, bringups, task, prLock, 
-                             resets, forces, dues, resetGen, esGen, swRet, 
-                             good, rv, injRet, freshOut, freshES, goodSeed, 
-                             outSince, tried, viol, sd, lockMode, dfi, forced, 
-                             thr, ep, eg, coll, collV, injd, seeded, passes, 
-                             sdd, rsd, rep, reg, swForce, swWait, i, sel, busy, 
-                             rd, rnb, gd, gnb, glen, processed, exhausted, 
-                             stop, uns, spr, snb, slen, pick, snb2, od, kind, 
-                             n, done, ai >>
-
-unset(self) == us1(self) \/ us2(self)
-
-na1(self) == /\ pc[self] = "na1"
-             /\ allSeeded' = TRUE
-             /\ pc' = [pc EXCEPT ![self] = "na2"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, reseedRunning, running, bringups, 
-                             task, prLock, resets, forces, dues, resetGen, 
-                             esGen, swRet, good, rv, injRet, freshOut, freshES, 
-                             goodSeed, outSince, tried, viol, stack, ud, sd, 
-                             lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                             injd, seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-na2(self) == /\ pc[self] = "na2"
-             /\ IF \E d \in Nodes : ~fs[d]
-                   THEN /\ allSeeded' = FALSE
-                   ELSE /\ TRUE
-                        /\ UNCHANGED allSeeded
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, reseedRunning, running, bringups, 
-                             task, prLock, resets, forces, dues, resetGen, 
-                             esGen, swRet, good, rv, injRet, freshOut, freshES, 
-                             goodSeed, outSince, tried, viol, ud, sd, lockMode, 
-                             dfi, forced, thr, ep, eg, coll, collV, injd, 
-                             seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-noteAll(self) == na1(self) \/ na2(self)
-
-se1(self) == /\ pc[self] = "se1"
-             /\ IF lockMode[self]
-                   THEN /\ lock[sd[self]] = NoProc
-                   ELSE /\ TRUE
-             /\ LET req == SeedReq(dfi[self], ~dfi[self] /\ sd[self] = PR) IN
-                  LET dfi2 == dfi[self] \/ (lockMode[self] /\ ~fs[sd[self]]) IN
-                    \E yv \in Collect(req):
-                      \E ok \in InjOK:
-                        LET stale == ResetEpoch /\ lockMode[self] /\ ep[self] # resetGen[sd[self]] IN
-                          LET y == IF stale THEN 0 ELSE SumSet(yv, ES) IN
-                            LET c == IF stale THEN 0 ELSE Min(coll[self] + y, FCap + Osr) IN
-                              LET cv == IF stale THEN ZeroV ELSE AddV(collV[self], yv) IN
-                                LET full == FullTest(dfi2, c, cv) /\ (sd[self] # PR \/ dfi2 \/ c >= req) IN
-                                  LET again == /\ forced[self] /\ ~(ok /\ full)
-                                               /\ (ok \/ ~SeedFailStop)
-                                               /\ IF SeedProgress THEN Progress(dfi2, yv)
-                                                  ELSE Delivered(yv) >= thr[self] IN
-                                    LET np == IF ~CountPasses \/ stale THEN 0
-                                              ELSE IF ok \/ CreditFailed THEN Min(passes[self] + 1, PassBound + 1)
-                                              ELSE passes[self] IN
-                                      LET spin == IF again /\ np > PassBound THEN {"SeedSpins"} ELSE {} IN
-                                        LET seeded2 == seeded[self] \/ ok IN
-                                          LET injd2 == IF ok THEN Min(injd[self] + y, FCap + Osr) ELSE injd[self] IN
-                                            LET gv == IF (IF lockMode[self] THEN eg[self] ELSE esGen) < resetGen[sd[self]]
-                                                      THEN ZeroV ELSE yv IN
-                                              LET g == SumSet(gv, ES) IN
-                                                /\ IF ok
-                                                      THEN /\ viol' = (viol \cup CreditViol(sd[self], full, gv) \cup spin)
-                                                           /\ goodSeed' = [goodSeed EXCEPT ![sd[self]] = IF full THEN Legit(sd[self], gv)
-                                                                                                         ELSE fs[sd[self]] /\ goodSeed[sd[self]]]
-                                                           /\ freshOut' = [freshOut EXCEPT ![sd[self]] = Min(freshOut[sd[self]] + g, FCap)]
-                                                           /\ freshES' = [freshES EXCEPT ![sd[self]] = AddV(freshES[sd[self]], gv)]
-                                                           /\ IF full \/ PartialResets
-                                                                 THEN /\ used' = [used EXCEPT ![sd[self]] = 0]
-                                                                 ELSE /\ TRUE
-                                                                      /\ used' = used
-                                                           /\ IF full /\ Legit(sd[self], gv)
-                                                                 THEN /\ outSince' = [outSince EXCEPT ![sd[self]] = 0]
-                                                                 ELSE /\ TRUE
-                                                                      /\ UNCHANGED outSince
-                                                           /\ due' = [due EXCEPT ![sd[self]] = FALSE]
-                                                           /\ force' = [force EXCEPT ![sd[self]] = FALSE]
-                                                           /\ IF ~fs[sd[self]] /\ full
-                                                                 THEN /\ fs' = [fs EXCEPT ![sd[self]] = TRUE]
-                                                                      /\ initiated' = [initiated EXCEPT ![sd[self]] = TRUE]
-                                                                 ELSE /\ TRUE
-                                                                      /\ UNCHANGED << fs, 
-                                                                                      initiated >>
-                                                      ELSE /\ force' = [force EXCEPT ![sd[self]] = TRUE]
-                                                           /\ viol' = (viol \cup spin
-                                                                       \cup (IF again THEN {"SeedAfterFail"} ELSE {}))
-                                                           /\ UNCHANGED << fs, 
-                                                                           initiated, 
-                                                                           used, 
-                                                                           due, 
-                                                                           freshOut, 
-                                                                           freshES, 
-                                                                           goodSeed, 
-                                                                           outSince >>
-                                                /\ IF again
-                                                      THEN /\ dfi' = [dfi EXCEPT ![self] = dfi2]
-                                                           /\ passes' = [passes EXCEPT ![self] = np]
-                                                           /\ coll' = [coll EXCEPT ![self] = IF ok \/ CreditFailed \/ stale THEN c ELSE coll[self]]
-                                                           /\ collV' = [collV EXCEPT ![self] = IF ok \/ CreditFailed \/ stale THEN cv ELSE collV[self]]
-                                                           /\ seeded' = [seeded EXCEPT ![self] = seeded2]
-                                                           /\ injd' = [injd EXCEPT ![self] = injd2]
-                                                           /\ ep' = [ep EXCEPT ![self] = resetGen[sd[self]]]
-                                                           /\ eg' = [eg EXCEPT ![self] = esGen]
-                                                           /\ pc' = [pc EXCEPT ![self] = "se1"]
-                                                           /\ UNCHANGED << operational, 
-                                                                           injRet, 
-                                                                           stack, 
-                                                                           sd, 
-                                                                           lockMode, 
-                                                                           forced, 
-                                                                           thr >>
-                                                      ELSE /\ IF lockMode[self] /\ seeded2 /\ sd[self] = 0
-                                                                 THEN /\ pc' = [pc EXCEPT ![self] = "se2"]
-                                                                      /\ UNCHANGED << operational, 
-                                                                                      injRet, 
-                                                                                      stack, 
-                                                                                      sd, 
-                                                                                      lockMode, 
-                                                                                      dfi, 
-                                                                                      forced, 
-                                                                                      thr, 
-                                                                                      ep, 
-                                                                                      eg, 
-                                                                                      coll, 
-                                                                                      collV, 
-                                                                                      injd, 
-                                                                                      seeded, 
-                                                                                      passes >>
-                                                                 ELSE /\ IF seeded2 /\ sd[self] = 0 /\ (fs'[0] \/ (ok /\ full))
-                                                                            THEN /\ operational' = TRUE
-                                                                            ELSE /\ TRUE
-                                                                                 /\ UNCHANGED operational
-                                                                      /\ IF sd[self] = PR
-                                                                            THEN /\ injRet' = [injRet EXCEPT ![self] = injd2]
-                                                                            ELSE /\ TRUE
-                                                                                 /\ UNCHANGED injRet
-                                                                      /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                                                      /\ coll' = [coll EXCEPT ![self] = Head(stack[self]).coll]
-                                                                      /\ collV' = [collV EXCEPT ![self] = Head(stack[self]).collV]
-                                                                      /\ injd' = [injd EXCEPT ![self] = Head(stack[self]).injd]
-                                                                      /\ seeded' = [seeded EXCEPT ![self] = Head(stack[self]).seeded]
-                                                                      /\ passes' = [passes EXCEPT ![self] = Head(stack[self]).passes]
-                                                                      /\ sd' = [sd EXCEPT ![self] = Head(stack[self]).sd]
-                                                                      /\ lockMode' = [lockMode EXCEPT ![self] = Head(stack[self]).lockMode]
-                                                                      /\ dfi' = [dfi EXCEPT ![self] = Head(stack[self]).dfi]
-                                                                      /\ forced' = [forced EXCEPT ![self] = Head(stack[self]).forced]
-                                                                      /\ thr' = [thr EXCEPT ![self] = Head(stack[self]).thr]
-                                                                      /\ ep' = [ep EXCEPT ![self] = Head(stack[self]).ep]
-                                                                      /\ eg' = [eg EXCEPT ![self] = Head(stack[self]).eg]
-                                                                      /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << lock, seedLock, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, tried, ud, sdd, 
-                             rsd, rep, reg, swForce, swWait, i, sel, busy, rd, 
-                             rnb, gd, gnb, glen, processed, exhausted, stop, 
-                             uns, spr, snb, slen, pick, snb2, od, kind, n, 
-                             done, ai >>
-
-se2(self) == /\ pc[self] = "se2"
-             /\ lock[0] = NoProc
-             /\ IF fs[0]
-                   THEN /\ operational' = TRUE
-                   ELSE /\ TRUE
-                        /\ UNCHANGED operational
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ coll' = [coll EXCEPT ![self] = Head(stack[self]).coll]
-             /\ collV' = [collV EXCEPT ![self] = Head(stack[self]).collV]
-             /\ injd' = [injd EXCEPT ![self] = Head(stack[self]).injd]
-             /\ seeded' = [seeded EXCEPT ![self] = Head(stack[self]).seeded]
-             /\ passes' = [passes EXCEPT ![self] = Head(stack[self]).passes]
-             /\ sd' = [sd EXCEPT ![self] = Head(stack[self]).sd]
-             /\ lockMode' = [lockMode EXCEPT ![self] = Head(stack[self]).lockMode]
-             /\ dfi' = [dfi EXCEPT ![self] = Head(stack[self]).dfi]
-             /\ forced' = [forced EXCEPT ![self] = Head(stack[self]).forced]
-             /\ thr' = [thr EXCEPT ![self] = Head(stack[self]).thr]
-             /\ ep' = [ep EXCEPT ![self] = Head(stack[self]).ep]
-             /\ eg' = [eg EXCEPT ![self] = Head(stack[self]).eg]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             allSeeded, reseedRunning, running, bringups, task, 
-                             prLock, resets, forces, dues, resetGen, esGen, 
-                             swRet, good, rv, injRet, freshOut, freshES, 
-                             goodSeed, outSince, tried, viol, ud, sdd, rsd, 
-                             rep, reg, swForce, swWait, i, sel, busy, rd, rnb, 
-                             gd, gnb, glen, processed, exhausted, stop, uns, 
-                             spr, snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-seedEs(self) == se1(self) \/ se2(self)
-
-sdA(self) == /\ pc[self] = "sdA"
-             /\ lock[sdd[self]] = NoProc
-             /\ lock' = [lock EXCEPT ![sdd[self]] = self]
-             /\ /\ dfi' = [dfi EXCEPT ![self] = Dfi(sdd[self])]
-                /\ eg' = [eg EXCEPT ![self] = 0]
-                /\ ep' = [ep EXCEPT ![self] = 0]
-                /\ forced' = [forced EXCEPT ![self] = force[sdd[self]] \/ Dfi(sdd[self])]
-                /\ lockMode' = [lockMode EXCEPT ![self] = FALSE]
-                /\ sd' = [sd EXCEPT ![self] = sdd[self]]
-                /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedEs",
-                                                         pc        |->  "sdB",
-                                                         coll      |->  coll[self],
-                                                         collV     |->  collV[self],
-                                                         injd      |->  injd[self],
-                                                         seeded    |->  seeded[self],
-                                                         passes    |->  passes[self],
-                                                         sd        |->  sd[self],
-                                                         lockMode  |->  lockMode[self],
-                                                         dfi       |->  dfi[self],
-                                                         forced    |->  forced[self],
-                                                         thr       |->  thr[self],
-                                                         ep        |->  ep[self],
-                                                         eg        |->  eg[self] ] >>
-                                                     \o stack[self]]
-                /\ thr' = [thr EXCEPT ![self] = Thr(sdd[self])]
-             /\ coll' = [coll EXCEPT ![self] = 0]
-             /\ collV' = [collV EXCEPT ![self] = ZeroV]
-             /\ injd' = [injd EXCEPT ![self] = 0]
-             /\ seeded' = [seeded EXCEPT ![self] = FALSE]
-             /\ passes' = [passes EXCEPT ![self] = 0]
-             /\ pc' = [pc EXCEPT ![self] = "se1"]
-             /\ UNCHANGED << fs, force, initiated, used, due, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sdd, rsd, rep, reg, swForce, swWait, i, 
-                             sel, busy, rd, rnb, gd, gnb, glen, processed, 
-                             exhausted, stop, uns, spr, snb, slen, pick, snb2, 
-                             od, kind, n, done, ai >>
-
-sdB(self) == /\ pc[self] = "sdB"
-             /\ lock' = [lock EXCEPT ![sdd[self]] = NoProc]
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ sdd' = [sdd EXCEPT ![self] = Head(stack[self]).sdd]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, rsd, rep, reg, 
-                             swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                             glen, processed, exhausted, stop, uns, spr, snb, 
-                             slen, pick, snb2, od, kind, n, done, ai >>
-
-seed(self) == sdA(self) \/ sdB(self)
-
-rs0(self) == /\ pc[self] = "rs0"
-             /\ IF PerRequest /\ self \in Req
-                   THEN /\ tried' = [tried EXCEPT ![self] = TRUE]
-                   ELSE /\ TRUE
-                        /\ tried' = tried
-             /\ IF rsd[self] = PR \/ ~fs[rsd[self]]
-                   THEN /\ /\ reg' = [reg EXCEPT ![self] = Head(stack[self]).reg]
-                           /\ rep' = [rep EXCEPT ![self] = Head(stack[self]).rep]
-                           /\ sdd' = [sdd EXCEPT ![self] = rsd[self]]
-                           /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seed",
-                                                                    pc        |->  Head(stack[self]).pc,
-                                                                    sdd       |->  sdd[self] ] >>
-                                                                \o Tail(stack[self])]
-                        /\ pc' = [pc EXCEPT ![self] = "sdA"]
-                        /\ UNCHANGED << force, sd, lockMode, dfi, forced, thr, 
-                                        ep, eg, coll, collV, injd, seeded, 
-                                        passes >>
-                   ELSE /\ IF Budget(rsd[self], used[rsd[self]]) = 0
-                              THEN /\ force' = [force EXCEPT ![rsd[self]] = TRUE]
-                                   /\ /\ dfi' = [dfi EXCEPT ![self] = Dfi(rsd[self])]
-                                      /\ eg' = [eg EXCEPT ![self] = esGen]
-                                      /\ ep' = [ep EXCEPT ![self] = resetGen[rsd[self]]]
-                                      /\ forced' = [forced EXCEPT ![self] = TRUE]
-                                      /\ lockMode' = [lockMode EXCEPT ![self] = TRUE]
-                                      /\ reg' = [reg EXCEPT ![self] = Head(stack[self]).reg]
-                                      /\ rep' = [rep EXCEPT ![self] = Head(stack[self]).rep]
-                                      /\ sd' = [sd EXCEPT ![self] = rsd[self]]
-                                      /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedEs",
-                                                                               pc        |->  Head(stack[self]).pc,
-                                                                               coll      |->  coll[self],
-                                                                               collV     |->  collV[self],
-                                                                               injd      |->  injd[self],
-                                                                               seeded    |->  seeded[self],
-                                                                               passes    |->  passes[self],
-                                                                               sd        |->  sd[self],
-                                                                               lockMode  |->  lockMode[self],
-                                                                               dfi       |->  dfi[self],
-                                                                               forced    |->  forced[self],
-                                                                               thr       |->  thr[self],
-                                                                               ep        |->  ep[self],
-                                                                               eg        |->  eg[self] ] >>
-                                                                           \o Tail(stack[self])]
-                                      /\ thr' = [thr EXCEPT ![self] = Thr(rsd[self])]
-                                   /\ coll' = [coll EXCEPT ![self] = 0]
-                                   /\ collV' = [collV EXCEPT ![self] = ZeroV]
-                                   /\ injd' = [injd EXCEPT ![self] = 0]
-                                   /\ seeded' = [seeded EXCEPT ![self] = FALSE]
-                                   /\ passes' = [passes EXCEPT ![self] = 0]
-                                   /\ pc' = [pc EXCEPT ![self] = "se1"]
-                              ELSE /\ rep' = [rep EXCEPT ![self] = resetGen[rsd[self]]]
-                                   /\ reg' = [reg EXCEPT ![self] = esGen]
-                                   /\ pc' = [pc EXCEPT ![self] = "rs1"]
-                                   /\ UNCHANGED << force, stack, sd, lockMode, 
-                                                   dfi, forced, thr, ep, eg, 
-                                                   coll, collV, injd, seeded, 
-                                                   passes >>
-                        /\ sdd' = sdd
-             /\ UNCHANGED << fs, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, viol, ud, 
-                             rsd, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, glen, processed, exhausted, stop, uns, spr, 
-                             snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-rs1(self) == /\ pc[self] = "rs1"
-             /\ lock[rsd[self]] = NoProc
-             /\ \E yv \in Collect(SS):
-                  \E ok \in InjOK:
-                    LET y == SumSet(yv, ES) IN
-                      LET stale == ResetEpoch /\ rep[self] # resetGen[rsd[self]] IN
-                        LET full == ~stale /\ FullTest(~fs[rsd[self]], y, yv) IN
-                          LET gv == IF reg[self] < resetGen[rsd[self]] THEN ZeroV ELSE yv IN
-                            LET g == SumSet(gv, ES) IN
-                              IF ok
-                                 THEN /\ viol' = (viol \cup CreditViol(rsd[self], full, gv))
-                                      /\ goodSeed' = [goodSeed EXCEPT ![rsd[self]] = IF full THEN Legit(rsd[self], gv)
-                                                                                     ELSE fs[rsd[self]] /\ goodSeed[rsd[self]]]
-                                      /\ freshOut' = [freshOut EXCEPT ![rsd[self]] = Min(freshOut[rsd[self]] + g, FCap)]
-                                      /\ freshES' = [freshES EXCEPT ![rsd[self]] = AddV(freshES[rsd[self]], gv)]
-                                      /\ IF full \/ PartialResets
-                                            THEN /\ used' = [used EXCEPT ![rsd[self]] = 0]
-                                            ELSE /\ TRUE
-                                                 /\ used' = used
-                                      /\ IF full /\ Legit(rsd[self], gv)
-                                            THEN /\ outSince' = [outSince EXCEPT ![rsd[self]] = 0]
-                                            ELSE /\ TRUE
-                                                 /\ UNCHANGED outSince
-                                      /\ due' = [due EXCEPT ![rsd[self]] = FALSE]
-                                      /\ force' = [force EXCEPT ![rsd[self]] = FALSE]
-                                      /\ IF ~fs[rsd[self]] /\ full
-                                            THEN /\ fs' = [fs EXCEPT ![rsd[self]] = TRUE]
-                                                 /\ initiated' = [initiated EXCEPT ![rsd[self]] = TRUE]
-                                            ELSE /\ TRUE
-                                                 /\ UNCHANGED << fs, initiated >>
-                                      /\ IF rsd[self] = 0 /\ (fs'[rsd[self]] \/ full)
-                                            THEN /\ operational' = TRUE
-                                            ELSE /\ TRUE
-                                                 /\ UNCHANGED operational
-                                 ELSE /\ force' = [force EXCEPT ![rsd[self]] = TRUE]
-                                      /\ UNCHANGED << fs, initiated, used, due, 
-                                                      operational, freshOut, 
-                                                      freshES, goodSeed, 
-                                                      outSince, viol >>
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ rep' = [rep EXCEPT ![self] = Head(stack[self]).rep]
-             /\ reg' = [reg EXCEPT ![self] = Head(stack[self]).reg]
-             /\ rsd' = [rsd EXCEPT ![self] = Head(stack[self]).rsd]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << lock, seedLock, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, tried, 
-                             ud, sd, lockMode, dfi, forced, thr, ep, eg, coll, 
-                             collV, injd, seeded, passes, sdd, swForce, swWait, 
-                             i, sel, busy, rd, rnb, gd, gnb, glen, processed, 
-                             exhausted, stop, uns, spr, snb, slen, pick, snb2, 
-                             od, kind, n, done, ai >>
-
-reseedLocked(self) == rs0(self) \/ rs1(self)
-
-sw1(self) == /\ pc[self] = "sw1"
-             /\ IF i[self] < NN
-                   THEN /\ IF fs[i[self]]
-                              THEN /\ i' = [i EXCEPT ![self] = i[self] + 1]
-                                   /\ UNCHANGED << seedLock, sel, busy >>
-                              ELSE /\ IF seedLock[i[self]] # NoProc
-                                         THEN /\ IF busy[self] = NoTask
-                                                    THEN /\ busy' = [busy EXCEPT ![self] = i[self]]
-                                                    ELSE /\ TRUE
-                                                         /\ busy' = busy
-                                              /\ i' = [i EXCEPT ![self] = i[self] + 1]
-                                              /\ UNCHANGED << seedLock, sel >>
-                                         ELSE /\ seedLock' = [seedLock EXCEPT ![i[self]] = self]
-                                              /\ sel' = [sel EXCEPT ![self] = i[self]]
-                                              /\ i' = [i EXCEPT ![self] = NN]
-                                              /\ busy' = busy
-                        /\ pc' = [pc EXCEPT ![self] = "sw1"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "sw2"]
-                        /\ UNCHANGED << seedLock, i, sel, busy >>
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, stack, ud, sd, lockMode, dfi, forced, thr, 
-                             ep, eg, coll, collV, injd, seeded, passes, sdd, 
-                             rsd, rep, reg, swForce, swWait, rd, rnb, gd, gnb, 
-                             glen, processed, exhausted, stop, uns, spr, snb, 
-                             slen, pick, snb2, od, kind, n, done, ai >>
-
-sw2(self) == /\ pc[self] = "sw2"
-             /\ IF sel[self] # NoTask
-                   THEN /\ IF ~fs[sel[self]]
-                              THEN /\ IF swForce[self]
-                                         THEN /\ force' = [force EXCEPT ![sel[self]] = TRUE]
-                                         ELSE /\ TRUE
-                                              /\ force' = force
-                                   /\ /\ sdd' = [sdd EXCEPT ![self] = sel[self]]
-                                      /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seed",
-                                                                               pc        |->  "sw3",
-                                                                               sdd       |->  sdd[self] ] >>
-                                                                           \o stack[self]]
-                                   /\ pc' = [pc EXCEPT ![self] = "sdA"]
-                              ELSE /\ pc' = [pc EXCEPT ![self] = "sw3"]
-                                   /\ UNCHANGED << force, stack, sdd >>
-                        /\ UNCHANGED << seedLock, swRet, swForce, swWait, i, 
-                                        sel, busy >>
-                   ELSE /\ IF busy[self] # NoTask /\ swWait[self]
-                              THEN /\ seedLock[busy[self]] = NoProc
-                                   /\ seedLock' = [seedLock EXCEPT ![busy[self]] = self]
-                                   /\ sel' = [sel EXCEPT ![self] = busy[self]]
-                                   /\ pc' = [pc EXCEPT ![self] = "sw2"]
-                                   /\ UNCHANGED << swRet, stack, swForce, 
-                                                   swWait, i, busy >>
-                              ELSE /\ IF busy[self] # NoTask
-                                         THEN /\ IF self \in AdminProcs
-                                                    THEN /\ swRet' = [swRet EXCEPT ![self] = FALSE]
-                                                    ELSE /\ TRUE
-                                                         /\ swRet' = swRet
-                                              /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                              /\ i' = [i EXCEPT ![self] = Head(stack[self]).i]
-                                              /\ sel' = [sel EXCEPT ![self] = Head(stack[self]).sel]
-                                              /\ busy' = [busy EXCEPT ![self] = Head(stack[self]).busy]
-                                              /\ swForce' = [swForce EXCEPT ![self] = Head(stack[self]).swForce]
-                                              /\ swWait' = [swWait EXCEPT ![self] = Head(stack[self]).swWait]
-                                              /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                                         ELSE /\ IF self \in AdminProcs
-                                                    THEN /\ swRet' = [swRet EXCEPT ![self] = TRUE]
-                                                    ELSE /\ TRUE
-                                                         /\ swRet' = swRet
-                                              /\ /\ busy' = [busy EXCEPT ![self] = Head(stack[self]).busy]
-                                                 /\ i' = [i EXCEPT ![self] = Head(stack[self]).i]
-                                                 /\ sel' = [sel EXCEPT ![self] = Head(stack[self]).sel]
-                                                 /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "noteAll",
-                                                                                          pc        |->  Head(stack[self]).pc ] >>
-                                                                                      \o Tail(stack[self])]
-                                              /\ pc' = [pc EXCEPT ![self] = "na1"]
-                                              /\ UNCHANGED << swForce, swWait >>
-                                   /\ UNCHANGED seedLock
-                        /\ UNCHANGED << force, sdd >>
-             /\ UNCHANGED << fs, initiated, used, due, lock, operational, 
-                             allSeeded, reseedRunning, running, bringups, task, 
-                             prLock, resets, forces, dues, resetGen, esGen, 
-                             good, rv, injRet, freshOut, freshES, goodSeed, 
-                             outSince, tried, viol, ud, sd, lockMode, dfi, 
-                             forced, thr, ep, eg, coll, collV, injd, seeded, 
-                             passes, rsd, rep, reg, rd, rnb, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-sw3(self) == /\ pc[self] = "sw3"
-             /\ seedLock' = [seedLock EXCEPT ![sel[self]] = NoProc]
-             /\ IF self \in AdminProcs
-                   THEN /\ swRet' = [swRet EXCEPT ![self] = fs[sel[self]]]
-                   ELSE /\ TRUE
-                        /\ swRet' = swRet
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ i' = [i EXCEPT ![self] = Head(stack[self]).i]
-             /\ sel' = [sel EXCEPT ![self] = Head(stack[self]).sel]
-             /\ busy' = [busy EXCEPT ![self] = Head(stack[self]).busy]
-             /\ swForce' = [swForce EXCEPT ![self] = Head(stack[self]).swForce]
-             /\ swWait' = [swWait EXCEPT ![self] = Head(stack[self]).swWait]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, good, rv, injRet, freshOut, 
-                             freshES, goodSeed, outSince, tried, viol, ud, sd, 
-                             lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                             injd, seeded, passes, sdd, rsd, rep, reg, rd, rnb, 
-                             gd, gnb, glen, processed, exhausted, stop, uns, 
-                             spr, snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-seedWork(self) == sw1(self) \/ sw2(self) \/ sw3(self)
-
-swt(self) == /\ pc[self] = "swt"
-             /\ \/ /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedWork",
-                                                               pc        |->  Head(stack[self]).pc,
-                                                               i         |->  i[self],
-                                                               sel       |->  sel[self],
-                                                               busy      |->  busy[self],
-                                                               swForce   |->  swForce[self],
-                                                               swWait    |->  swWait[self] ] >>
-                                                           \o Tail(stack[self])]
-                      /\ swForce' = [swForce EXCEPT ![self] = FALSE]
-                      /\ swWait' = [swWait EXCEPT ![self] = FALSE]
-                   /\ i' = [i EXCEPT ![self] = 0]
-                   /\ sel' = [sel EXCEPT ![self] = NoTask]
-                   /\ busy' = [busy EXCEPT ![self] = NoTask]
-                   /\ pc' = [pc EXCEPT ![self] = "sw1"]
-                \/ /\ ~good
-                   /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                   /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                   /\ UNCHANGED <<swForce, swWait, i, sel, busy>>
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, rd, rnb, gd, gnb, glen, processed, exhausted, 
-                             stop, uns, spr, snb, slen, pick, snb2, od, kind, 
-                             n, done, ai >>
-
-seedWorkTry(self) == swt(self)
-
-ff(self) == /\ pc[self] = "ff"
-            /\ IF allSeeded
-                  THEN /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                       /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                       /\ UNCHANGED << swForce, swWait, i, sel, busy >>
-                  ELSE /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedWork",
-                                                                   pc        |->  Head(stack[self]).pc,
-                                                                   i         |->  i[self],
-                                                                   sel       |->  sel[self],
-                                                                   busy      |->  busy[self],
-                                                                   swForce   |->  swForce[self],
-                                                                   swWait    |->  swWait[self] ] >>
-                                                               \o Tail(stack[self])]
-                          /\ swForce' = [swForce EXCEPT ![self] = TRUE]
-                          /\ swWait' = [swWait EXCEPT ![self] = TRUE]
-                       /\ i' = [i EXCEPT ![self] = 0]
-                       /\ sel' = [sel EXCEPT ![self] = NoTask]
-                       /\ busy' = [busy EXCEPT ![self] = NoTask]
-                       /\ pc' = [pc EXCEPT ![self] = "sw1"]
-            /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                            operational, allSeeded, reseedRunning, running, 
-                            bringups, task, prLock, resets, forces, dues, 
-                            resetGen, esGen, swRet, good, rv, injRet, freshOut, 
-                            freshES, goodSeed, outSince, tried, viol, ud, sd, 
-                            lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                            injd, seeded, passes, sdd, rsd, rep, reg, rd, rnb, 
-                            gd, gnb, glen, processed, exhausted, stop, uns, 
-                            spr, snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-forceFS(self) == ff(self)
-
-fa0(self) == /\ pc[self] = "fa0"
-             /\ IF allSeeded
-                   THEN /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "fa1"]
-                        /\ stack' = stack
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, glen, processed, exhausted, stop, uns, spr, 
-                             snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-fa1(self) == /\ pc[self] = "fa1"
-             /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedWork",
-                                                         pc        |->  "fa2",
-                                                         i         |->  i[self],
-                                                         sel       |->  sel[self],
-                                                         busy      |->  busy[self],
-                                                         swForce   |->  swForce[self],
-                                                         swWait    |->  swWait[self] ] >>
-                                                     \o stack[self]]
-                /\ swForce' = [swForce EXCEPT ![self] = TRUE]
-                /\ swWait' = [swWait EXCEPT ![self] = TRUE]
-             /\ i' = [i EXCEPT ![self] = 0]
-             /\ sel' = [sel EXCEPT ![self] = NoTask]
-             /\ busy' = [busy EXCEPT ![self] = NoTask]
-             /\ pc' = [pc EXCEPT ![self] = "sw1"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, rd, rnb, gd, gnb, glen, processed, exhausted, 
-                             stop, uns, spr, snb, slen, pick, snb2, od, kind, 
-                             n, done, ai >>
-
-fa2(self) == /\ pc[self] = "fa2"
-             /\ \E avail \in IF good THEN {TRUE} ELSE BOOLEAN:
-                  IF swRet[self] /\ ~allSeeded /\ avail
-                     THEN /\ pc' = [pc EXCEPT ![self] = "fa1"]
-                          /\ stack' = stack
-                     ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                          /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, glen, processed, exhausted, stop, uns, spr, 
-                             snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-forceAll(self) == fa0(self) \/ fa1(self) \/ fa2(self)
-
-gr0(self) == /\ pc[self] = "gr0"
-             /\ IF ~MustReseed(rd[self])
-                   THEN /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ rd' = [rd EXCEPT ![self] = Head(stack[self]).rd]
-                        /\ rnb' = [rnb EXCEPT ![self] = Head(stack[self]).rnb]
-                        /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                        /\ UNCHANGED << force, seedLock, rsd, rep, reg >>
-                   ELSE /\ IF rd[self] # 0 /\ Worker /\ ~PerRequest
-                              THEN /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                   /\ rd' = [rd EXCEPT ![self] = Head(stack[self]).rd]
-                                   /\ rnb' = [rnb EXCEPT ![self] = Head(stack[self]).rnb]
-                                   /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                                   /\ UNCHANGED << force, seedLock, rsd, rep, 
-                                                   reg >>
-                              ELSE /\ IF rnb[self]
-                                         THEN /\ \/ /\ seedLock[rd[self]] = NoProc
-                                                    /\ seedLock' = [seedLock EXCEPT ![rd[self]] = self]
-                                                    /\ IF MustReseed(rd[self])
-                                                          THEN /\ /\ rsd' = [rsd EXCEPT ![self] = rd[self]]
-                                                                  /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "reseedLocked",
-                                                                                                           pc        |->  "gr1",
-                                                                                                           rep       |->  rep[self],
-                                                                                                           reg       |->  reg[self],
-                                                                                                           rsd       |->  rsd[self] ] >>
-                                                                                                       \o stack[self]]
-                                                               /\ rep' = [rep EXCEPT ![self] = 0]
-                                                               /\ reg' = [reg EXCEPT ![self] = 0]
-                                                               /\ pc' = [pc EXCEPT ![self] = "rs0"]
-                                                          ELSE /\ pc' = [pc EXCEPT ![self] = "gr1"]
-                                                               /\ UNCHANGED << stack, 
-                                                                               rsd, 
-                                                                               rep, 
-                                                                               reg >>
-                                                    /\ UNCHANGED <<force, rd, rnb>>
-                                                 \/ /\ seedLock[rd[self]] # NoProc \/ ~good
-                                                    /\ force' = [force EXCEPT ![rd[self]] = TRUE]
-                                                    /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                                    /\ rd' = [rd EXCEPT ![self] = Head(stack[self]).rd]
-                                                    /\ rnb' = [rnb EXCEPT ![self] = Head(stack[self]).rnb]
-                                                    /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                                                    /\ UNCHANGED <<seedLock, rsd, rep, reg>>
-                                         ELSE /\ seedLock[rd[self]] = NoProc
-                                              /\ seedLock' = [seedLock EXCEPT ![rd[self]] = self]
-                                              /\ IF MustReseed(rd[self])
-                                                    THEN /\ /\ rsd' = [rsd EXCEPT ![self] = rd[self]]
-                                                            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "reseedLocked",
-                                                                                                     pc        |->  "gr1",
-                                                                                                     rep       |->  rep[self],
-                                                                                                     reg       |->  reg[self],
-                                                                                                     rsd       |->  rsd[self] ] >>
-                                                                                                 \o stack[self]]
-                                                         /\ rep' = [rep EXCEPT ![self] = 0]
-                                                         /\ reg' = [reg EXCEPT ![self] = 0]
-                                                         /\ pc' = [pc EXCEPT ![self] = "rs0"]
-                                                    ELSE /\ pc' = [pc EXCEPT ![self] = "gr1"]
-                                                         /\ UNCHANGED << stack, 
-                                                                         rsd, 
-                                                                         rep, 
-                                                                         reg >>
-                                              /\ UNCHANGED << force, rd, rnb >>
-             /\ UNCHANGED << fs, initiated, used, due, lock, operational, 
-                             allSeeded, reseedRunning, running, bringups, task, 
-                             prLock, resets, forces, dues, resetGen, esGen, 
-                             swRet, good, rv, injRet, freshOut, freshES, 
-                             goodSeed, outSince, tried, viol, ud, sd, lockMode, 
-                             dfi, forced, thr, ep, eg, coll, collV, injd, 
-                             seeded, passes, sdd, swForce, swWait, i, sel, 
-                             busy, gd, gnb, glen, processed, exhausted, stop, 
-                             uns, spr, snb, slen, pick, snb2, od, kind, n, 
-                             done, ai >>
-
-gr1(self) == /\ pc[self] = "gr1"
-             /\ seedLock' = [seedLock EXCEPT ![rd[self]] = NoProc]
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ rd' = [rd EXCEPT ![self] = Head(stack[self]).rd]
-             /\ rnb' = [rnb EXCEPT ![self] = Head(stack[self]).rnb]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-getReseed(self) == gr0(self) \/ gr1(self)
-
-dg0(self) == /\ pc[self] = "dg0"
-             /\ IF ~operational
-                   THEN /\ rv' = [rv EXCEPT ![self] = -1]
-                        /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ processed' = [processed EXCEPT ![self] = Head(stack[self]).processed]
-                        /\ exhausted' = [exhausted EXCEPT ![self] = Head(stack[self]).exhausted]
-                        /\ stop' = [stop EXCEPT ![self] = Head(stack[self]).stop]
-                        /\ uns' = [uns EXCEPT ![self] = Head(stack[self]).uns]
-                        /\ gd' = [gd EXCEPT ![self] = Head(stack[self]).gd]
-                        /\ gnb' = [gnb EXCEPT ![self] = Head(stack[self]).gnb]
-                        /\ glen' = [glen EXCEPT ![self] = Head(stack[self]).glen]
-                        /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "dg1"]
-                        /\ UNCHANGED << rv, stack, gd, gnb, glen, processed, 
-                                        exhausted, stop, uns >>
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, injRet, freshOut, 
-                             freshES, goodSeed, outSince, tried, viol, ud, sd, 
-                             lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                             injd, seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-dg1(self) == /\ pc[self] = "dg1"
-             /\ IF glen[self] > 0
-                   THEN /\ IF gd[self] = PR
-                              THEN /\ IF gnb[self] /\ lock[PR] # NoProc
-                                         THEN /\ pc' = [pc EXCEPT ![self] = "dg9"]
-                                              /\ UNCHANGED << lock, stack, sd, 
-                                                              lockMode, dfi, 
-                                                              forced, thr, ep, 
-                                                              eg, coll, collV, 
-                                                              injd, seeded, 
-                                                              passes >>
-                                         ELSE /\ lock[PR] = NoProc
-                                              /\ lock' = [lock EXCEPT ![PR] = self]
-                                              /\ /\ dfi' = [dfi EXCEPT ![self] = Dfi(PR)]
-                                                 /\ eg' = [eg EXCEPT ![self] = 0]
-                                                 /\ ep' = [ep EXCEPT ![self] = 0]
-                                                 /\ forced' = [forced EXCEPT ![self] = force[PR] \/ Dfi(PR)]
-                                                 /\ lockMode' = [lockMode EXCEPT ![self] = FALSE]
-                                                 /\ sd' = [sd EXCEPT ![self] = PR]
-                                                 /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedEs",
-                                                                                          pc        |->  "dgP",
-                                                                                          coll      |->  coll[self],
-                                                                                          collV     |->  collV[self],
-                                                                                          injd      |->  injd[self],
-                                                                                          seeded    |->  seeded[self],
-                                                                                          passes    |->  passes[self],
-                                                                                          sd        |->  sd[self],
-                                                                                          lockMode  |->  lockMode[self],
-                                                                                          dfi       |->  dfi[self],
-                                                                                          forced    |->  forced[self],
-                                                                                          thr       |->  thr[self],
-                                                                                          ep        |->  ep[self],
-                                                                                          eg        |->  eg[self] ] >>
-                                                                                      \o stack[self]]
-                                                 /\ thr' = [thr EXCEPT ![self] = Thr(PR)]
-                                              /\ coll' = [coll EXCEPT ![self] = 0]
-                                              /\ collV' = [collV EXCEPT ![self] = ZeroV]
-                                              /\ injd' = [injd EXCEPT ![self] = 0]
-                                              /\ seeded' = [seeded EXCEPT ![self] = FALSE]
-                                              /\ passes' = [passes EXCEPT ![self] = 0]
-                                              /\ pc' = [pc EXCEPT ![self] = "se1"]
-                                   /\ UNCHANGED << rd, rnb >>
-                              ELSE /\ /\ rd' = [rd EXCEPT ![self] = gd[self]]
-                                      /\ rnb' = [rnb EXCEPT ![self] = gnb[self]]
-                                      /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "getReseed",
-                                                                               pc        |->  "dgN",
-                                                                               rd        |->  rd[self],
-                                                                               rnb       |->  rnb[self] ] >>
-                                                                           \o stack[self]]
-                                   /\ pc' = [pc EXCEPT ![self] = "gr0"]
-                                   /\ UNCHANGED << lock, sd, lockMode, dfi, 
-                                                   forced, thr, ep, eg, coll, 
-                                                   collV, injd, seeded, passes >>
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "dg9"]
-                        /\ UNCHANGED << lock, stack, sd, lockMode, dfi, forced, 
-                                        thr, ep, eg, coll, collV, injd, seeded, 
-                                        passes, rd, rnb >>
-             /\ UNCHANGED << fs, force, initiated, used, due, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sdd, rsd, rep, reg, swForce, swWait, i, 
-                             sel, busy, gd, gnb, glen, processed, exhausted, 
-                             stop, uns, spr, snb, slen, pick, snb2, od, kind, 
-                             n, done, ai >>
-
-dgP(self) == /\ pc[self] = "dgP"
-             /\ LET t == IF PRWaitInit /\ ~initiated[PR] THEN 0
-                         
-                         ELSE IF PRFullReseed /\ injRet[self] < SS THEN 0
-                         ELSE Min(Min(glen[self], injRet[self] - Osr), SS) IN
-                  /\ IF t <= 0
-                        THEN /\ stop' = [stop EXCEPT ![self] = TRUE]
-                             /\ UNCHANGED << fs, freshOut, freshES, goodSeed, 
-                                             viol, glen, processed >>
-                        ELSE /\ viol' =     viol
-                                        \cup (IF t > freshOut[PR] - Osr
-                                              THEN {"PROutput"} ELSE {})
-                                        \cup (IF freshOut[PR] < SS
-                                              THEN {"PRReseed"} ELSE {})
-                                        \cup (IF ~initiated[PR] THEN {"PRInitiated"} ELSE {})
-                             /\ freshOut' = [freshOut EXCEPT ![PR] = 0]
-                             /\ freshES' = [freshES EXCEPT ![PR] = ZeroV]
-                             /\ fs' = [fs EXCEPT ![PR] = FALSE]
-                             /\ goodSeed' = [goodSeed EXCEPT ![PR] = FALSE]
-                             /\ processed' = [processed EXCEPT ![self] = processed[self] + t]
-                             /\ glen' = [glen EXCEPT ![self] = glen[self] - t]
-                             /\ stop' = [stop EXCEPT ![self] = FALSE]
-                  /\ lock' = [lock EXCEPT ![PR] = NoProc]
-                  /\ injRet' = [injRet EXCEPT ![self] = 0]
-             /\ IF stop'[self]
-                   THEN /\ pc' = [pc EXCEPT ![self] = "dg9"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "dg1"]
-             /\ UNCHANGED << force, initiated, used, due, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, outSince, tried, 
-                             stack, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, exhausted, uns, spr, snb, slen, pick, snb2, 
-                             od, kind, n, done, ai >>
-
-dgN(self) == /\ pc[self] = "dgN"
-             /\ lock[gd[self]] = NoProc
-             /\ LET f == fs[gd[self]] IN
-                  LET b == Budget(gd[self], used[gd[self]]) IN
-                    LET t == IF ~f THEN 0
-                             ELSE IF gd[self] = 0 THEN Min(glen[self], b)
-                             ELSE IF b = 0 THEN 0 ELSE glen[self] IN
-                      LET dis == Disable(gd[self]) IN
-                        LET gen == f /\ t > 0 /\ ~dis IN
-                          LET nu == IF gen THEN UsedAfter(used[gd[self]], t) ELSE used[gd[self]] IN
-                            LET spent == gen /\ gd[self] # 0 /\ Budget(gd[self], nu) = 0 IN
-                              LET u == \/ f /\ ~gen /\ (IF gd[self] = 0 THEN dis
-                                                        ELSE (b > 0 \/ ~Worker))
-                                       \/ spent /\ ~Worker IN
-                                /\ IF gen
-                                      THEN /\ viol' =     viol
-                                                      \cup (IF Budgeted /\ gd[self] # 0 /\ used[gd[self]] >= MaxBits
-                                                            THEN {"ChunkPastMax"} ELSE {})
-                                                      \cup (IF Budgeted /\ gd[self] = 0
-                                                               /\ nu > Min(MaxBits, ThreshBits)
-                                                            THEN {"InitPastBudget"} ELSE {})
-                                                      \cup (IF ~goodSeed[gd[self]]
-                                                            THEN {"OutputUnseeded"} ELSE {})
-                                                      \cup (IF PerRequest /\ ~gnb[self] /\ ~tried[self]
-                                                            THEN {"NoReseed"} ELSE {})
-                                           /\ used' = [used EXCEPT ![gd[self]] = nu]
-                                           /\ outSince' = [outSince EXCEPT ![gd[self]] = IF Budgeted
-                                                                                         THEN Min(outSince[gd[self]] + t, UCap) ELSE 0]
-                                           /\ freshOut' = [freshOut EXCEPT ![gd[self]] = 0]
-                                           /\ freshES' = [freshES EXCEPT ![gd[self]] = ZeroV]
-                                           /\ processed' = [processed EXCEPT ![self] = processed[self] + t]
-                                           /\ glen' = [glen EXCEPT ![self] = glen[self] - t]
-                                      ELSE /\ TRUE
-                                           /\ UNCHANGED << used, freshOut, 
-                                                           freshES, outSince, 
-                                                           viol, glen, 
-                                                           processed >>
-                                /\ exhausted' = [exhausted EXCEPT ![self] = exhausted[self] \/ (f /\ ~gen) \/ spent]
-                                /\ stop' = [stop EXCEPT ![self] = ~gen]
-                                /\ uns' = [uns EXCEPT ![self] = u]
-                                /\ IF u
-                                      THEN /\ lock' = [lock EXCEPT ![gd[self]] = self]
-                                      ELSE /\ TRUE
-                                           /\ lock' = lock
-                                /\ IF PerRequest
-                                      THEN /\ tried' = [tried EXCEPT ![self] = FALSE]
-                                      ELSE /\ TRUE
-                                           /\ tried' = tried
-             /\ IF uns'[self]
-                   THEN /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "unset",
-                                                                    pc        |->  "dgU",
-                                                                    ud        |->  ud[self] ] >>
-                                                                \o stack[self]]
-                           /\ ud' = [ud EXCEPT ![self] = gd[self]]
-                        /\ pc' = [pc EXCEPT ![self] = "us1"]
-                   ELSE /\ IF stop'[self]
-                              THEN /\ pc' = [pc EXCEPT ![self] = "dg9"]
-                              ELSE /\ pc' = [pc EXCEPT ![self] = "dg1"]
-                        /\ UNCHANGED << stack, ud >>
-             /\ UNCHANGED << fs, force, initiated, due, seedLock, operational, 
-                             allSeeded, reseedRunning, running, bringups, task, 
-                             prLock, resets, forces, dues, resetGen, esGen, 
-                             swRet, good, rv, injRet, goodSeed, sd, lockMode, 
-                             dfi, forced, thr, ep, eg, coll, collV, injd, 
-                             seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, gd, gnb, spr, snb, 
-                             slen, pick, snb2, od, kind, n, done, ai >>
-
-dgU(self) == /\ pc[self] = "dgU"
-             /\ lock' = [lock EXCEPT ![gd[self]] = NoProc]
-             /\ IF stop[self]
-                   THEN /\ pc' = [pc EXCEPT ![self] = "dg9"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "dg1"]
-             /\ UNCHANGED << fs, force, initiated, used, due, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, stack, ud, sd, lockMode, dfi, forced, thr, 
-                             ep, eg, coll, collV, injd, seeded, passes, sdd, 
-                             rsd, rep, reg, swForce, swWait, i, sel, busy, rd, 
-                             rnb, gd, gnb, glen, processed, exhausted, stop, 
-                             uns, spr, snb, slen, pick, snb2, od, kind, n, 
-                             done, ai >>
-
-dg9(self) == /\ pc[self] = "dg9"
-             /\ IF exhausted[self] /\ ~Worker
-                   THEN /\ IF gnb[self]
-                              THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedWorkTry",
-                                                                            pc        |->  "dgR" ] >>
-                                                                        \o stack[self]]
-                                   /\ pc' = [pc EXCEPT ![self] = "swt"]
-                              ELSE /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "forceFS",
-                                                                            pc        |->  "dgR" ] >>
-                                                                        \o stack[self]]
-                                   /\ pc' = [pc EXCEPT ![self] = "ff"]
-                        /\ UNCHANGED << rv, gd, gnb, glen, processed, 
-                                        exhausted, stop, uns >>
-                   ELSE /\ rv' = [rv EXCEPT ![self] = processed[self]]
-                        /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ processed' = [processed EXCEPT ![self] = Head(stack[self]).processed]
-                        /\ exhausted' = [exhausted EXCEPT ![self] = Head(stack[self]).exhausted]
-                        /\ stop' = [stop EXCEPT ![self] = Head(stack[self]).stop]
-                        /\ uns' = [uns EXCEPT ![self] = Head(stack[self]).uns]
-                        /\ gd' = [gd EXCEPT ![self] = Head(stack[self]).gd]
-                        /\ gnb' = [gnb EXCEPT ![self] = Head(stack[self]).gnb]
-                        /\ glen' = [glen EXCEPT ![self] = Head(stack[self]).glen]
-                        /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, injRet, freshOut, 
-                             freshES, goodSeed, outSince, tried, viol, ud, sd, 
-                             lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                             injd, seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-dgR(self) == /\ pc[self] = "dgR"
-             /\ rv' = [rv EXCEPT ![self] = processed[self]]
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ processed' = [processed EXCEPT ![self] = Head(stack[self]).processed]
-             /\ exhausted' = [exhausted EXCEPT ![self] = Head(stack[self]).exhausted]
-             /\ stop' = [stop EXCEPT ![self] = Head(stack[self]).stop]
-             /\ uns' = [uns EXCEPT ![self] = Head(stack[self]).uns]
-             /\ gd' = [gd EXCEPT ![self] = Head(stack[self]).gd]
-             /\ gnb' = [gnb EXCEPT ![self] = Head(stack[self]).gnb]
-             /\ glen' = [glen EXCEPT ![self] = Head(stack[self]).glen]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, injRet, freshOut, 
-                             freshES, goodSeed, outSince, tried, viol, ud, sd, 
-                             lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                             injd, seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-drngGet(self) == dg0(self) \/ dg1(self) \/ dgP(self) \/ dgN(self)
-                    \/ dgU(self) \/ dg9(self) \/ dgR(self)
-
-gs0(self) == /\ pc[self] = "gs0"
-             /\ IF spr[self]
-                   THEN /\ pick' = [pick EXCEPT ![self] = PR]
-                   ELSE /\ LET c == {j \in 1..NN-1 :
-                                     lock[j] = NoProc /\ fs[j] /\ Budget(j, used[j]) > 0} IN
-                             \E j \in IF c = {} THEN {0} ELSE c:
-                               pick' = [pick EXCEPT ![self] = j]
-             /\ pc' = [pc EXCEPT ![self] = "gs1"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, stack, ud, sd, lockMode, dfi, forced, thr, 
-                             ep, eg, coll, collV, injd, seeded, passes, sdd, 
-                             rsd, rep, reg, swForce, swWait, i, sel, busy, rd, 
-                             rnb, gd, gnb, glen, processed, exhausted, stop, 
-                             uns, spr, snb, slen, snb2, od, kind, n, done, ai >>
-
-gs1(self) == /\ pc[self] = "gs1"
-             /\ /\ gd' = [gd EXCEPT ![self] = pick[self]]
-                /\ glen' = [glen EXCEPT ![self] = slen[self]]
-                /\ gnb' = [gnb EXCEPT ![self] = snb[self]]
-                /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "drngGet",
-                                                         pc        |->  "gs2",
-                                                         processed |->  processed[self],
-                                                         exhausted |->  exhausted[self],
-                                                         stop      |->  stop[self],
-                                                         uns       |->  uns[self],
-                                                         gd        |->  gd[self],
-                                                         gnb       |->  gnb[self],
-                                                         glen      |->  glen[self] ] >>
-                                                     \o stack[self]]
-             /\ processed' = [processed EXCEPT ![self] = 0]
-             /\ exhausted' = [exhausted EXCEPT ![self] = FALSE]
-             /\ stop' = [stop EXCEPT ![self] = FALSE]
-             /\ uns' = [uns EXCEPT ![self] = FALSE]
-             /\ pc' = [pc EXCEPT ![self] = "dg0"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, spr, 
-                             snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-gs2(self) == /\ pc[self] = "gs2"
-             /\ IF ~spr[self] /\ pick[self] # 0 /\ rv[self] = 0
-                   THEN /\ /\ gd' = [gd EXCEPT ![self] = 0]
-                           /\ glen' = [glen EXCEPT ![self] = slen[self]]
-                           /\ gnb' = [gnb EXCEPT ![self] = snb[self]]
-                           /\ pick' = [pick EXCEPT ![self] = Head(stack[self]).pick]
-                           /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "drngGet",
-                                                                    pc        |->  Head(stack[self]).pc,
-                                                                    processed |->  processed[self],
-                                                                    exhausted |->  exhausted[self],
-                                                                    stop      |->  stop[self],
-                                                                    uns       |->  uns[self],
-                                                                    gd        |->  gd[self],
-                                                                    gnb       |->  gnb[self],
-                                                                    glen      |->  glen[self] ] >>
-                                                                \o Tail(stack[self])]
-                        /\ processed' = [processed EXCEPT ![self] = 0]
-                        /\ exhausted' = [exhausted EXCEPT ![self] = FALSE]
-                        /\ stop' = [stop EXCEPT ![self] = FALSE]
-                        /\ uns' = [uns EXCEPT ![self] = FALSE]
-                        /\ pc' = [pc EXCEPT ![self] = "dg0"]
-                        /\ UNCHANGED << spr, snb, slen >>
-                   ELSE /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ pick' = [pick EXCEPT ![self] = Head(stack[self]).pick]
-                        /\ spr' = [spr EXCEPT ![self] = Head(stack[self]).spr]
-                        /\ snb' = [snb EXCEPT ![self] = Head(stack[self]).snb]
-                        /\ slen' = [slen EXCEPT ![self] = Head(stack[self]).slen]
-                        /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                        /\ UNCHANGED << gd, gnb, glen, processed, exhausted, 
-                                        stop, uns >>
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, snb2, 
-                             od, kind, n, done, ai >>
-
-getSleep(self) == gs0(self) \/ gs1(self) \/ gs2(self)
-
-sn0(self) == /\ pc[self] = "sn0"
-             /\ IF snb2[self]
-                   THEN /\ IF ~allSeeded
-                              THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedWorkTry",
-                                                                            pc        |->  "sn1" ] >>
-                                                                        \o stack[self]]
-                                   /\ pc' = [pc EXCEPT ![self] = "swt"]
-                              ELSE /\ pc' = [pc EXCEPT ![self] = "sn1"]
-                                   /\ stack' = stack
-                   ELSE /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "forceFS",
-                                                                 pc        |->  "sn1" ] >>
-                                                             \o stack[self]]
-                        /\ pc' = [pc EXCEPT ![self] = "ff"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, glen, processed, exhausted, stop, uns, spr, 
-                             snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-sn1(self) == /\ pc[self] = "sn1"
-             /\ IF snb2[self]
-                   THEN /\ rv' = [rv EXCEPT ![self] = IF operational THEN 0 ELSE -2]
-                        /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ snb2' = [snb2 EXCEPT ![self] = Head(stack[self]).snb2]
-                        /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                   ELSE /\ IF operational
-                              THEN /\ rv' = [rv EXCEPT ![self] = 0]
-                                   /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                   /\ snb2' = [snb2 EXCEPT ![self] = Head(stack[self]).snb2]
-                                   /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                              ELSE /\ IF WaitRetry /\ ~Worker
-                                         THEN /\ pc' = [pc EXCEPT ![self] = "sn0"]
-                                              /\ UNCHANGED << rv, stack, snb2 >>
-                                         ELSE /\ operational
-                                              /\ rv' = [rv EXCEPT ![self] = 0]
-                                              /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                              /\ snb2' = [snb2 EXCEPT ![self] = Head(stack[self]).snb2]
-                                              /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, injRet, freshOut, 
-                             freshES, goodSeed, outSince, tried, viol, ud, sd, 
-                             lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                             injd, seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, od, kind, n, done, ai >>
-
-sleepNonop(self) == sn0(self) \/ sn1(self)
-
-ro0(self) == /\ pc[self] = "ro0"
-             /\ seedLock[od[self]] = NoProc
-             /\ seedLock' = [seedLock EXCEPT ![od[self]] = self]
-             /\ IF MustReseed(od[self])
-                   THEN /\ /\ rsd' = [rsd EXCEPT ![self] = od[self]]
-                           /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "reseedLocked",
-                                                                    pc        |->  "ro1",
-                                                                    rep       |->  rep[self],
-                                                                    reg       |->  reg[self],
-                                                                    rsd       |->  rsd[self] ] >>
-                                                                \o stack[self]]
-                        /\ rep' = [rep EXCEPT ![self] = 0]
-                        /\ reg' = [reg EXCEPT ![self] = 0]
-                        /\ pc' = [pc EXCEPT ![self] = "rs0"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "ro1"]
-                        /\ UNCHANGED << stack, rsd, rep, reg >>
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, swForce, 
-                             swWait, i, sel, busy, rd, rnb, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-ro1(self) == /\ pc[self] = "ro1"
-             /\ seedLock' = [seedLock EXCEPT ![od[self]] = NoProc]
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ od' = [od EXCEPT ![self] = Head(stack[self]).od]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, glen, processed, exhausted, stop, uns, spr, 
-                             snb, slen, pick, snb2, kind, n, done, ai >>
-
-reseedOne(self) == ro0(self) \/ ro1(self)
-
-rq0(self) == /\ pc[self] = "rq0"
-             /\ \E k \in ReqKinds \cup {"stop"}:
-                  \E s \in IF k = "stop" THEN {0}
-                           ELSE IF k \in {"pr", "prnb"} THEN PRSizes ELSE ReqSizes:
-                    /\ kind' = [kind EXCEPT ![self] = k]
-                    /\ n' = [n EXCEPT ![self] = s]
-             /\ IF kind'[self] = "stop"
-                   THEN /\ pc' = [pc EXCEPT ![self] = "Done"]
-                        /\ UNCHANGED << stack, spr, snb, slen, pick, snb2 >>
-                   ELSE /\ IF kind'[self] = "full"
-                              THEN /\ pc' = [pc EXCEPT ![self] = "rqF"]
-                                   /\ UNCHANGED << stack, spr, snb, slen, pick, 
-                                                   snb2 >>
-                              ELSE /\ IF kind'[self] = "fnb"
-                                         THEN /\ /\ snb2' = [snb2 EXCEPT ![self] = TRUE]
-                                                 /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "sleepNonop",
-                                                                                          pc        |->  "rqG1",
-                                                                                          snb2      |->  snb2[self] ] >>
-                                                                                      \o stack[self]]
-                                              /\ pc' = [pc EXCEPT ![self] = "sn0"]
-                                              /\ UNCHANGED << spr, snb, slen, 
-                                                              pick >>
-                                         ELSE /\ IF kind'[self] = "nb"
-                                                    THEN /\ /\ slen' = [slen EXCEPT ![self] = n'[self]]
-                                                            /\ snb' = [snb EXCEPT ![self] = TRUE]
-                                                            /\ spr' = [spr EXCEPT ![self] = FALSE]
-                                                            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "getSleep",
-                                                                                                     pc        |->  "rqE",
-                                                                                                     pick      |->  pick[self],
-                                                                                                     spr       |->  spr[self],
-                                                                                                     snb       |->  snb[self],
-                                                                                                     slen      |->  slen[self] ] >>
-                                                                                                 \o stack[self]]
-                                                         /\ pick' = [pick EXCEPT ![self] = 0]
-                                                         /\ pc' = [pc EXCEPT ![self] = "gs0"]
-                                                         /\ snb2' = snb2
-                                                    ELSE /\ IF kind'[self] = "pr"
-                                                               THEN /\ /\ snb2' = [snb2 EXCEPT ![self] = FALSE]
-                                                                       /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "sleepNonop",
-                                                                                                                pc        |->  "rqP1",
-                                                                                                                snb2      |->  snb2[self] ] >>
-                                                                                                            \o stack[self]]
-                                                                    /\ pc' = [pc EXCEPT ![self] = "sn0"]
-                                                               ELSE /\ /\ snb2' = [snb2 EXCEPT ![self] = TRUE]
-                                                                       /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "sleepNonop",
-                                                                                                                pc        |->  "rqQ1",
-                                                                                                                snb2      |->  snb2[self] ] >>
-                                                                                                            \o stack[self]]
-                                                                    /\ pc' = [pc EXCEPT ![self] = "sn0"]
-                                                         /\ UNCHANGED << spr, 
-                                                                         snb, 
-                                                                         slen, 
-                                                                         pick >>
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, glen, processed, exhausted, stop, uns, od, 
-                             done, ai >>
-
-rqE(self) == /\ pc[self] = "rqE"
-             /\ rv' = [rv EXCEPT ![self] = 0]
-             /\ kind' = [kind EXCEPT ![self] = "full"]
-             /\ n' = [n EXCEPT ![self] = 0]
-             /\ done' = [done EXCEPT ![self] = 0]
-             /\ pc' = [pc EXCEPT ![self] = "rq0"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, injRet, freshOut, 
-                             freshES, goodSeed, outSince, tried, viol, stack, 
-                             ud, sd, lockMode, dfi, forced, thr, ep, eg, coll, 
-                             collV, injd, seeded, passes, sdd, rsd, rep, reg, 
-                             swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                             glen, processed, exhausted, stop, uns, spr, snb, 
-                             slen, pick, snb2, od, ai >>
-
-rqF(self) == /\ pc[self] = "rqF"
-             /\ IF done[self] < n[self]
-                   THEN /\ /\ snb2' = [snb2 EXCEPT ![self] = FALSE]
-                           /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "sleepNonop",
-                                                                    pc        |->  "rqF1",
-                                                                    snb2      |->  snb2[self] ] >>
-                                                                \o stack[self]]
-                        /\ pc' = [pc EXCEPT ![self] = "sn0"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "rqE"]
-                        /\ UNCHANGED << stack, snb2 >>
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, glen, processed, exhausted, stop, uns, spr, 
-                             snb, slen, pick, od, kind, n, done, ai >>
-
-rqF1(self) == /\ pc[self] = "rqF1"
-              /\ /\ slen' = [slen EXCEPT ![self] = n[self] - done[self]]
-                 /\ snb' = [snb EXCEPT ![self] = FALSE]
-                 /\ spr' = [spr EXCEPT ![self] = FALSE]
-                 /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "getSleep",
-                                                          pc        |->  "rqF2",
-                                                          pick      |->  pick[self],
-                                                          spr       |->  spr[self],
-                                                          snb       |->  snb[self],
-                                                          slen      |->  slen[self] ] >>
-                                                      \o stack[self]]
-              /\ pick' = [pick EXCEPT ![self] = 0]
-              /\ pc' = [pc EXCEPT ![self] = "gs0"]
-              /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                              operational, allSeeded, reseedRunning, running, 
-                              bringups, task, prLock, resets, forces, dues, 
-                              resetGen, esGen, swRet, good, rv, injRet, 
-                              freshOut, freshES, goodSeed, outSince, tried, 
-                              viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                              coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                              reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                              gnb, glen, processed, exhausted, stop, uns, snb2, 
-                              od, kind, n, done, ai >>
-
-rqF2(self) == /\ pc[self] = "rqF2"
-              /\ IF rv[self] < 0 /\ FullRetry
-                    THEN /\ pc' = [pc EXCEPT ![self] = "rqF"]
-                         /\ UNCHANGED << viol, done >>
-                    ELSE /\ IF rv[self] < 0
-                               THEN /\ viol' = (viol \cup {"FullShort"})
-                                    /\ pc' = [pc EXCEPT ![self] = "rqE"]
-                                    /\ done' = done
-                               ELSE /\ done' = [done EXCEPT ![self] = done[self] + rv[self]]
-                                    /\ pc' = [pc EXCEPT ![self] = "rqF"]
-                                    /\ viol' = viol
-              /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                              operational, allSeeded, reseedRunning, running, 
-                              bringups, task, prLock, resets, forces, dues, 
-                              resetGen, esGen, swRet, good, rv, injRet, 
-                              freshOut, freshES, goodSeed, outSince, tried, 
-                              stack, ud, sd, lockMode, dfi, forced, thr, ep, 
-                              eg, coll, collV, injd, seeded, passes, sdd, rsd, 
-                              rep, reg, swForce, swWait, i, sel, busy, rd, rnb, 
-                              gd, gnb, glen, processed, exhausted, stop, uns, 
-                              spr, snb, slen, pick, snb2, od, kind, n, ai >>
-
-rqG1(self) == /\ pc[self] = "rqG1"
-              /\ IF rv[self] < 0
-                    THEN /\ pc' = [pc EXCEPT ![self] = "rqE"]
-                         /\ UNCHANGED << stack, spr, snb, slen, pick >>
-                    ELSE /\ /\ slen' = [slen EXCEPT ![self] = n[self]]
-                            /\ snb' = [snb EXCEPT ![self] = TRUE]
-                            /\ spr' = [spr EXCEPT ![self] = FALSE]
-                            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "getSleep",
-                                                                     pc        |->  "rqE",
-                                                                     pick      |->  pick[self],
-                                                                     spr       |->  spr[self],
-                                                                     snb       |->  snb[self],
-                                                                     slen      |->  slen[self] ] >>
-                                                                 \o stack[self]]
-                         /\ pick' = [pick EXCEPT ![self] = 0]
-                         /\ pc' = [pc EXCEPT ![self] = "gs0"]
-              /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                              operational, allSeeded, reseedRunning, running, 
-                              bringups, task, prLock, resets, forces, dues, 
-                              resetGen, esGen, swRet, good, rv, injRet, 
-                              freshOut, freshES, goodSeed, outSince, tried, 
-                              viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                              coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                              reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                              gnb, glen, processed, exhausted, stop, uns, snb2, 
-                              od, kind, n, done, ai >>
-
-rqP1(self) == /\ pc[self] = "rqP1"
-              /\ IF prLock # NoProc
-                    THEN /\ pc' = [pc EXCEPT ![self] = "rqE"]
-                         /\ UNCHANGED << prLock, stack, spr, snb, slen, pick >>
-                    ELSE /\ prLock' = self
-                         /\ /\ slen' = [slen EXCEPT ![self] = n[self]]
-                            /\ snb' = [snb EXCEPT ![self] = FALSE]
-                            /\ spr' = [spr EXCEPT ![self] = TRUE]
-                            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "getSleep",
-                                                                     pc        |->  "rqP2",
-                                                                     pick      |->  pick[self],
-                                                                     spr       |->  spr[self],
-                                                                     snb       |->  snb[self],
-                                                                     slen      |->  slen[self] ] >>
-                                                                 \o stack[self]]
-                         /\ pick' = [pick EXCEPT ![self] = 0]
-                         /\ pc' = [pc EXCEPT ![self] = "gs0"]
-              /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                              operational, allSeeded, reseedRunning, running, 
-                              bringups, task, resets, forces, dues, resetGen, 
-                              esGen, swRet, good, rv, injRet, freshOut, 
-                              freshES, goodSeed, outSince, tried, viol, ud, sd, 
-                              lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                              injd, seeded, passes, sdd, rsd, rep, reg, 
-                              swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                              glen, processed, exhausted, stop, uns, snb2, od, 
-                              kind, n, done, ai >>
-
-rqP2(self) == /\ pc[self] = "rqP2"
-              /\ prLock' = NoProc
-              /\ pc' = [pc EXCEPT ![self] = "rqE"]
-              /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                              operational, allSeeded, reseedRunning, running, 
-                              bringups, task, resets, forces, dues, resetGen, 
-                              esGen, swRet, good, rv, injRet, freshOut, 
-                              freshES, goodSeed, outSince, tried, viol, stack, 
-                              ud, sd, lockMode, dfi, forced, thr, ep, eg, coll, 
-                              collV, injd, seeded, passes, sdd, rsd, rep, reg, 
-                              swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                              glen, processed, exhausted, stop, uns, spr, snb, 
-                              slen, pick, snb2, od, kind, n, done, ai >>
-
-rqQ1(self) == /\ pc[self] = "rqQ1"
-              /\ IF rv[self] < 0 \/ prLock # NoProc
-                    THEN /\ pc' = [pc EXCEPT ![self] = "rqE"]
-                         /\ UNCHANGED << prLock, stack, spr, snb, slen, pick >>
-                    ELSE /\ prLock' = self
-                         /\ /\ slen' = [slen EXCEPT ![self] = n[self]]
-                            /\ snb' = [snb EXCEPT ![self] = TRUE]
-                            /\ spr' = [spr EXCEPT ![self] = TRUE]
-                            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "getSleep",
-                                                                     pc        |->  "rqQ2",
-                                                                     pick      |->  pick[self],
-                                                                     spr       |->  spr[self],
-                                                                     snb       |->  snb[self],
-                                                                     slen      |->  slen[self] ] >>
-                                                                 \o stack[self]]
-                         /\ pick' = [pick EXCEPT ![self] = 0]
-                         /\ pc' = [pc EXCEPT ![self] = "gs0"]
-              /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                              operational, allSeeded, reseedRunning, running, 
-                              bringups, task, resets, forces, dues, resetGen, 
-                              esGen, swRet, good, rv, injRet, freshOut, 
-                              freshES, goodSeed, outSince, tried, viol, ud, sd, 
-                              lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                              injd, seeded, passes, sdd, rsd, rep, reg, 
-                              swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                              glen, processed, exhausted, stop, uns, snb2, od, 
-                              kind, n, done, ai >>
-
-rqQ2(self) == /\ pc[self] = "rqQ2"
-              /\ prLock' = NoProc
-              /\ pc' = [pc EXCEPT ![self] = "rqE"]
-              /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                              operational, allSeeded, reseedRunning, running, 
-                              bringups, task, resets, forces, dues, resetGen, 
-                              esGen, swRet, good, rv, injRet, freshOut, 
-                              freshES, goodSeed, outSince, tried, viol, stack, 
-                              ud, sd, lockMode, dfi, forced, thr, ep, eg, coll, 
-                              collV, injd, seeded, passes, sdd, rsd, rep, reg, 
-                              swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                              glen, processed, exhausted, stop, uns, spr, snb, 
-                              slen, pick, snb2, od, kind, n, done, ai >>
-
-r(self) == rq0(self) \/ rqE(self) \/ rqF(self) \/ rqF1(self) \/ rqF2(self)
-              \/ rqG1(self) \/ rqP1(self) \/ rqP2(self) \/ rqQ1(self)
-              \/ rqQ2(self)
-
-wk(self) == /\ pc[self] = "wk"
-            /\ \/ Len(Starts) + NewBringups > 0
-               \/ (\A d \in Nodes : fs[d]) /\ ~allSeeded
-            /\ LET free == FreeTasks IN
-                 LET starts == Starts IN
-                   LET nb == NewBringups IN
-                     /\ task' = [x \in TaskProcs |->
-                                 IF \E j \in 1..Len(starts) : free[j] = x
-                                 THEN starts[CHOOSE j \in 1..Len(starts) : free[j] = x]
-                                 ELSE IF \E j \in Len(starts)+1..Len(starts)+nb : free[j] = x
-                                 THEN Bringup ELSE task[x]]
-                     /\ reseedRunning' = [d \in Drngs |->
-                                          reseedRunning[d] \/ \E j \in 1..Len(starts) :
-                                                                starts[j] = d]
-                     /\ running' = running + Len(starts) + nb
-                     /\ bringups' = bringups + nb
-            /\ IF (\A d \in Nodes : fs[d]) /\ ~allSeeded
-                  THEN /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "noteAll",
-                                                                pc        |->  "wk" ] >>
-                                                            \o stack[self]]
-                       /\ pc' = [pc EXCEPT ![self] = "na1"]
-                  ELSE /\ pc' = [pc EXCEPT ![self] = "wk"]
-                       /\ stack' = stack
-            /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                            operational, allSeeded, prLock, resets, forces, 
-                            dues, resetGen, esGen, swRet, good, rv, injRet, 
-                            freshOut, freshES, goodSeed, outSince, tried, viol, 
-                            ud, sd, lockMode, dfi, forced, thr, ep, eg, coll, 
-                            collV, injd, seeded, passes, sdd, rsd, rep, reg, 
-                            swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                            glen, processed, exhausted, stop, uns, spr, snb, 
-                            slen, pick, snb2, od, kind, n, done, ai >>
-
-w(self) == wk(self)
-
-tk0(self) == /\ pc[self] = "tk0"
-             /\ task[self] # NoTask
-             /\ IF task[self] = Bringup
-                   THEN /\ /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedWork",
-                                                                    pc        |->  "tk1",
-                                                                    i         |->  i[self],
-                                                                    sel       |->  sel[self],
-                                                                    busy      |->  busy[self],
-                                                                    swForce   |->  swForce[self],
-                                                                    swWait    |->  swWait[self] ] >>
-                                                                \o stack[self]]
-                           /\ swForce' = [swForce EXCEPT ![self] = TRUE]
-                           /\ swWait' = [swWait EXCEPT ![self] = FALSE]
-                        /\ i' = [i EXCEPT ![self] = 0]
-                        /\ sel' = [sel EXCEPT ![self] = NoTask]
-                        /\ busy' = [busy EXCEPT ![self] = NoTask]
-                        /\ pc' = [pc EXCEPT ![self] = "sw1"]
-                        /\ od' = od
-                   ELSE /\ /\ od' = [od EXCEPT ![self] = task[self]]
-                           /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "reseedOne",
-                                                                    pc        |->  "tk1",
-                                                                    od        |->  od[self] ] >>
-                                                                \o stack[self]]
-                        /\ pc' = [pc EXCEPT ![self] = "ro0"]
-                        /\ UNCHANGED << swForce, swWait, i, sel, busy >>
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, rd, rnb, gd, gnb, glen, processed, exhausted, 
-                             stop, uns, spr, snb, slen, pick, snb2, kind, n, 
-                             done, ai >>
-
-tk1(self) == /\ pc[self] = "tk1"
-             /\ IF task[self] = Bringup
-                   THEN /\ bringups' = bringups - 1
-                        /\ UNCHANGED reseedRunning
-                   ELSE /\ reseedRunning' = [reseedRunning EXCEPT ![task[self]] = FALSE]
-                        /\ UNCHANGED bringups
-             /\ running' = running - 1
-             /\ task' = [task EXCEPT ![self] = NoTask]
-             /\ pc' = [pc EXCEPT ![self] = "tk0"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, prLock, resets, forces, 
-                             dues, resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, stack, ud, sd, lockMode, dfi, forced, thr, 
-                             ep, eg, coll, collV, injd, seeded, passes, sdd, 
-                             rsd, rep, reg, swForce, swWait, i, sel, busy, rd, 
-                             rnb, gd, gnb, glen, processed, exhausted, stop, 
-                             uns, spr, snb, slen, pick, snb2, od, kind, n, 
-                             done, ai >>
-
-t(self) == tk0(self) \/ tk1(self)
-
-mo0(self) == /\ pc[self] = "mo0"
-             /\ ~allSeeded
-             /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "seedWorkTry",
-                                                      pc        |->  "mo0" ] >>
-                                                  \o stack[self]]
-             /\ pc' = [pc EXCEPT ![self] = "swt"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                             coll, collV, injd, seeded, passes, sdd, rsd, rep, 
-                             reg, swForce, swWait, i, sel, busy, rd, rnb, gd, 
-                             gnb, glen, processed, exhausted, stop, uns, spr, 
-                             snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-m(self) == mo0(self)
-
-ad0(self) == /\ pc[self] = "ad0"
-             /\ IF resets < MaxResets \/ forces < MaxForces
-                   THEN /\ \/ /\ resets < MaxResets
-                              /\ resets' = resets + 1
-                              /\ IF ResetEsFirst
-                                    THEN /\ esGen' = esGen + 1
-                                    ELSE /\ TRUE
-                                         /\ esGen' = esGen
-                              /\ pc' = [pc EXCEPT ![self] = "ad1"]
-                              /\ UNCHANGED <<force, forces>>
-                           \/ /\ forces < MaxForces
-                              /\ forces' = forces + 1
-                              /\ IF Disable(0)
-                                    THEN /\ force' = [force EXCEPT ![0] = fs[0]]
-                                         /\ pc' = [pc EXCEPT ![self] = "ad0"]
-                                    ELSE /\ pc' = [pc EXCEPT ![self] = "ad4"]
-                                         /\ force' = force
-                              /\ UNCHANGED <<resets, esGen>>
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
-                        /\ UNCHANGED << force, resets, forces, esGen >>
-             /\ UNCHANGED << fs, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, dues, resetGen, swRet, 
-                             good, rv, injRet, freshOut, freshES, goodSeed, 
-                             outSince, tried, viol, stack, ud, sd, lockMode, 
-                             dfi, forced, thr, ep, eg, coll, collV, injd, 
-                             seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-ad1(self) == /\ pc[self] = "ad1"
-             /\ IF ai[self] < NN
-                   THEN /\ lock[ai[self]] = NoProc
-                        /\ used' = [used EXCEPT ![ai[self]] = 0]
-                        /\ fs' = [fs EXCEPT ![ai[self]] = FALSE]
-                        /\ goodSeed' = [goodSeed EXCEPT ![ai[self]] = FALSE]
-                        /\ force' = [force EXCEPT ![ai[self]] = FALSE]
-                        /\ initiated' = [initiated EXCEPT ![ai[self]] = FALSE]
-                        /\ due' = [due EXCEPT ![ai[self]] = TRUE]
-                        /\ resetGen' = [resetGen EXCEPT ![ai[self]] = resetGen[ai[self]] + 1]
-                        /\ freshOut' = [freshOut EXCEPT ![ai[self]] = 0]
-                        /\ freshES' = [freshES EXCEPT ![ai[self]] = ZeroV]
-                        /\ IF ai[self] = 0
-                              THEN /\ allSeeded' = FALSE
-                                   /\ operational' = FALSE
-                              ELSE /\ TRUE
-                                   /\ UNCHANGED << operational, allSeeded >>
-                        /\ ai' = [ai EXCEPT ![self] = ai[self] + 1]
-                        /\ pc' = [pc EXCEPT ![self] = "ad1"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "ad2"]
-                        /\ UNCHANGED << fs, force, initiated, used, due, 
-                                        operational, allSeeded, resetGen, 
-                                        freshOut, freshES, goodSeed, ai >>
-             /\ UNCHANGED << lock, seedLock, reseedRunning, running, bringups, 
-                             task, prLock, resets, forces, dues, esGen, swRet, 
-                             good, rv, injRet, outSince, tried, viol, stack, 
-                             ud, sd, lockMode, dfi, forced, thr, ep, eg, coll, 
-                             collV, injd, seeded, passes, sdd, rsd, rep, reg, 
-                             swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, 
-                             glen, processed, exhausted, stop, uns, spr, snb, 
-                             slen, pick, snb2, od, kind, n, done >>
-
-ad2(self) == /\ pc[self] = "ad2"
-             /\ lock[PR] = NoProc
-             /\ used' = [used EXCEPT ![PR] = 0]
-             /\ fs' = [fs EXCEPT ![PR] = FALSE]
-             /\ goodSeed' = [goodSeed EXCEPT ![PR] = FALSE]
-             /\ force' = [force EXCEPT ![PR] = FALSE]
-             /\ initiated' = [initiated EXCEPT ![PR] = FALSE]
-             /\ due' = [due EXCEPT ![PR] = TRUE]
-             /\ resetGen' = [resetGen EXCEPT ![PR] = resetGen[PR] + 1]
-             /\ freshOut' = [freshOut EXCEPT ![PR] = 0]
-             /\ freshES' = [freshES EXCEPT ![PR] = ZeroV]
-             /\ pc' = [pc EXCEPT ![self] = "ad3"]
-             /\ UNCHANGED << lock, seedLock, operational, allSeeded, 
-                             reseedRunning, running, bringups, task, prLock, 
-                             resets, forces, dues, esGen, swRet, good, rv, 
-                             injRet, outSince, tried, viol, stack, ud, sd, 
-                             lockMode, dfi, forced, thr, ep, eg, coll, collV, 
-                             injd, seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done, ai >>
-
-ad3(self) == /\ pc[self] = "ad3"
-             /\ allSeeded' = FALSE
-             /\ ai' = [ai EXCEPT ![self] = 0]
-             /\ IF ~ResetEsFirst
-                   THEN /\ esGen' = esGen + 1
-                   ELSE /\ TRUE
-                        /\ esGen' = esGen
-             /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "forceAll",
-                                                      pc        |->  "ad0" ] >>
-                                                  \o stack[self]]
-             /\ pc' = [pc EXCEPT ![self] = "fa0"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, reseedRunning, running, bringups, 
-                             task, prLock, resets, forces, dues, resetGen, 
-                             swRet, good, rv, injRet, freshOut, freshES, 
-                             goodSeed, outSince, tried, viol, ud, sd, lockMode, 
-                             dfi, forced, thr, ep, eg, coll, collV, injd, 
-                             seeded, passes, sdd, rsd, rep, reg, swForce, 
-                             swWait, i, sel, busy, rd, rnb, gd, gnb, glen, 
-                             processed, exhausted, stop, uns, spr, snb, slen, 
-                             pick, snb2, od, kind, n, done >>
-
-ad4(self) == /\ pc[self] = "ad4"
-             /\ IF ai[self] < NN
-                   THEN /\ force' = [force EXCEPT ![ai[self]] = fs[ai[self]]]
-                        /\ ai' = [ai EXCEPT ![self] = ai[self] + 1]
-                        /\ pc' = [pc EXCEPT ![self] = "ad4"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "ad5"]
-                        /\ UNCHANGED << force, ai >>
-             /\ UNCHANGED << fs, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, stack, ud, sd, lockMode, dfi, forced, thr, 
-                             ep, eg, coll, collV, injd, seeded, passes, sdd, 
-                             rsd, rep, reg, swForce, swWait, i, sel, busy, rd, 
-                             rnb, gd, gnb, glen, processed, exhausted, stop, 
-                             uns, spr, snb, slen, pick, snb2, od, kind, n, 
-                             done >>
-
-ad5(self) == /\ pc[self] = "ad5"
-             /\ ai' = [ai EXCEPT ![self] = 0]
-             /\ pc' = [pc EXCEPT ![self] = "ad0"]
-             /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                             operational, allSeeded, reseedRunning, running, 
-                             bringups, task, prLock, resets, forces, dues, 
-                             resetGen, esGen, swRet, good, rv, injRet, 
-                             freshOut, freshES, goodSeed, outSince, tried, 
-                             viol, stack, ud, sd, lockMode, dfi, forced, thr, 
-                             ep, eg, coll, collV, injd, seeded, passes, sdd, 
-                             rsd, rep, reg, swForce, swWait, i, sel, busy, rd, 
-                             rnb, gd, gnb, glen, processed, exhausted, stop, 
-                             uns, spr, snb, slen, pick, snb2, od, kind, n, 
-                             done >>
-
-a(self) == ad0(self) \/ ad1(self) \/ ad2(self) \/ ad3(self) \/ ad4(self)
-              \/ ad5(self)
-
-en0 == /\ pc["env"] = "en0"
-       /\ \/ /\ AnyDue \/ dues < MaxDue
-             /\ \E d \in Nodes:
-                  due' = [due EXCEPT ![d] = TRUE]
-             /\ IF ~AnyDue
-                   THEN /\ dues' = dues + 1
-                   ELSE /\ TRUE
-                        /\ dues' = dues
-             /\ pc' = [pc EXCEPT !["env"] = "en0"]
-             /\ good' = good
-          \/ /\ Liveness /\ ~good
-             /\ good' = TRUE
-             /\ pc' = [pc EXCEPT !["env"] = "en0"]
-             /\ UNCHANGED <<due, dues>>
-          \/ /\ AnyDue
-             /\ pc' = [pc EXCEPT !["env"] = "enQ"]
-             /\ UNCHANGED <<due, dues, good>>
-          \/ /\ ~AnyDue /\ Quiet
-             /\ pc' = [pc EXCEPT !["env"] = "en0"]
-             /\ UNCHANGED <<due, dues, good>>
-       /\ UNCHANGED << fs, force, initiated, used, lock, seedLock, operational, 
-                       allSeeded, reseedRunning, running, bringups, task, 
-                       prLock, resets, forces, resetGen, esGen, swRet, rv, 
-                       injRet, freshOut, freshES, goodSeed, outSince, tried, 
-                       viol, stack, ud, sd, lockMode, dfi, forced, thr, ep, eg, 
-                       coll, collV, injd, seeded, passes, sdd, rsd, rep, reg, 
-                       swForce, swWait, i, sel, busy, rd, rnb, gd, gnb, glen, 
-                       processed, exhausted, stop, uns, spr, snb, slen, pick, 
-                       snb2, od, kind, n, done, ai >>
-
-enQ == /\ pc["env"] = "enQ"
-       /\ \/ /\ Quiet
-             /\ good' = good
-          \/ /\ Liveness /\ ~good
-             /\ good' = TRUE
-       /\ pc' = [pc EXCEPT !["env"] = "enQ"]
-       /\ UNCHANGED << fs, force, initiated, used, due, lock, seedLock, 
-                       operational, allSeeded, reseedRunning, running, 
-                       bringups, task, prLock, resets, forces, dues, resetGen, 
-                       esGen, swRet, rv, injRet, freshOut, freshES, goodSeed, 
-                       outSince, tried, viol, stack, ud, sd, lockMode, dfi, 
-                       forced, thr, ep, eg, coll, collV, injd, seeded, passes, 
-                       sdd, rsd, rep, reg, swForce, swWait, i, sel, busy, rd, 
-                       rnb, gd, gnb, glen, processed, exhausted, stop, uns, 
-                       spr, snb, slen, pick, snb2, od, kind, n, done, ai >>
-
-e == en0 \/ enQ
-
-(* Allow infinite stuttering to prevent deadlock on termination. *)
-Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
-               /\ UNCHANGED vars
-
-Next == e
-           \/ (\E self \in ProcSet:  \/ unset(self) \/ noteAll(self)
-                                     \/ seedEs(self) \/ seed(self)
-                                     \/ reseedLocked(self) \/ seedWork(self)
-                                     \/ seedWorkTry(self) \/ forceFS(self)
-                                     \/ forceAll(self) \/ getReseed(self)
-                                     \/ drngGet(self) \/ getSleep(self)
-                                     \/ sleepNonop(self) \/ reseedOne(self))
-           \/ (\E self \in Req: r(self))
-           \/ (\E self \in WorkerProcs: w(self))
-           \/ (\E self \in TaskProcs: t(self))
-           \/ (\E self \in MonProcs: m(self))
-           \/ (\E self \in AdminProcs: a(self))
-           \/ Terminating
-
-Spec == /\ Init /\ [][Next]_vars
-        /\ \A self \in Req : /\ SF_vars(r(self))
-                             /\ SF_vars(sleepNonop(self))
-                             /\ SF_vars(getSleep(self))
-                             /\ SF_vars(noteAll(self))
-                             /\ SF_vars(seedEs(self))
-                             /\ SF_vars(seed(self))
-                             /\ SF_vars(seedWork(self))
-                             /\ SF_vars(seedWorkTry(self))
-                             /\ SF_vars(forceFS(self))
-                             /\ SF_vars(unset(self))
-                             /\ SF_vars(reseedLocked(self))
-                             /\ SF_vars(getReseed(self))
-                             /\ SF_vars(drngGet(self))
-        /\ \A self \in WorkerProcs : SF_vars(w(self)) /\ SF_vars(noteAll(self))
-        /\ \A self \in TaskProcs : /\ SF_vars(t(self))
-                                   /\ SF_vars(seedWork(self))
-                                   /\ SF_vars(reseedOne(self))
-                                   /\ SF_vars(noteAll(self))
-                                   /\ SF_vars(seedEs(self))
-                                   /\ SF_vars(seed(self))
-                                   /\ SF_vars(reseedLocked(self))
-        /\ \A self \in MonProcs : /\ SF_vars(m(self))
-                                  /\ SF_vars(seedWorkTry(self))
-                                  /\ SF_vars(noteAll(self))
-                                  /\ SF_vars(seedEs(self))
-                                  /\ SF_vars(seed(self))
-                                  /\ SF_vars(seedWork(self))
-        /\ \A self \in AdminProcs : /\ SF_vars(a(self))
-                                    /\ SF_vars(forceAll(self))
-                                    /\ SF_vars(noteAll(self))
-                                    /\ SF_vars(seedEs(self))
-                                    /\ SF_vars(seed(self))
-                                    /\ SF_vars(seedWork(self))
-
-Termination == <>(\A self \in ProcSet: pc[self] = "Done")
-
 \* END TRANSLATION
 
 \* The specification of the liveness checks: one fairness condition per
@@ -3033,10 +1039,16 @@ CreditSinceOutput == "CreditSinceOutput" \notin viol
 \* oversampling.
 PROutput == "PROutput" \notin viol
 
-\* A PR chunk follows only a reseed that injected the security strength at
-\* least (SP800-90A 8.6.3, SP800-90C 5.3 requirement 8 and 6.3 requirement
-\* 6): one that collected less ends the request.
+\* A PR chunk is served only with the security strength at least injected
+\* since the previous PR chunk and the last reset (SP800-90A 8.6.3,
+\* SP800-90C 5.3 requirement 8 and 6.3 requirement 6): a reseed that
+\* collected less ends the request.
 PRReseed == "PRReseed" \notin viol
+
+\* The PR DRNG serves a chunk only once it had its initial full seed: until
+\* then every request tries that seed again. Noted where the chunk is
+\* served.
+PRFromSeeded == "PRUnseeded" \notin viol
 
 \* Every chunk of the initial or a node DRNG comes from a seed that met the
 \* seeding rule with entropy injected after the DRNG's previous output: an
@@ -3044,31 +1056,25 @@ PRReseed == "PRReseed" \notin viol
 \* nothing.
 OutputFromSeeded == "OutputUnseeded" \notin viol
 
-\* With the NTG.1 seeding strategy, a DRNG not fully seeded becomes fully
-\* seeded only with NtgMin from two sources, or from an NTG.1 Jitter RNG,
-\* since its last output.
+\* With NTG.1, a DRNG not fully seeded becomes fully seeded only with NtgMin
+\* from the NTG.1 Jitter RNG since its last output.
 Ntg1Seed == "Ntg1Seed" \notin viol
-
-\* The PR DRNG serves only after its initial full seed.
-PRInitiated == "PRInitiated" \notin viol
 
 ChunkBound == viol \cap {"ChunkPastMax", "InitPastBudget"} = {}
 
-\* A blocking request returns all it was asked for.
-FullComplete == "FullShort" \notin viol
-
-\* With a reseed interval of zero seconds, a blocking request seeds the
-\* initial or node DRNG before every chunk it takes from it.
+\* With a reseed interval of zero seconds, a seed operation of the initial
+\* or node DRNG succeeds between the request for a chunk and that chunk.
 ReseedPerRequest == "NoReseed" \notin viol
+
+\* esdm_get_random_bytes_full() returns with all the data it was asked for:
+\* where the ESDM stopped between its wait and its generation, it waits
+\* again. Noted where the request ends.
+FullComplete == "FullShort" \notin viol
 
 \* An emergency reseeding returns: it adds up no more collections than it
 \* takes to reach the full seed with the smallest yield. Checked with
 \* CountPasses.
 SeedingBounded == "SeedSpins" \notin viol
-
-\* A seeding makes no further collection after a failed seed operation: the
-\* entropy sources are not drained into a DRNG that does not take the seed.
-SeedFailReturns == "SeedAfterFail" \notin viol
 
 -----------------------------------------------------------------------------
 (* Liveness, under the assumption that the sources eventually deliver for *)

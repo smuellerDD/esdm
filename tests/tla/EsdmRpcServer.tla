@@ -39,18 +39,16 @@
 (*   wrote before stay readable; esdm_rpcs_read() until nothing is left,   *)
 (*   each request served as any other; the close, a step of its own after  *)
 (*   the read that found nothing. The shutdown and the first read are one  *)
-(*   step. A pass takes the connections in any order. Before the fix       *)
-(*   (FixIdle = FALSE) the pass closed them in one step with what they     *)
-(*   held: a request written since epoll_wait() returned was dropped.      *)
+(*   step. A pass takes the connections in any order.                      *)
 (* - With FdFull, accept4() may fail for want of descriptors while a       *)
 (*   client is queued; a pending accept retry falls due at any time. The   *)
 (*   connection may also be accepted and released at once: calloc() failed *)
 (*   or epoll_ctl(ADD) reported ENOMEM or ENOSPC.                          *)
 (* - With FailEpoll, the set-up of a worker's epoll set and timer,         *)
 (*   epoll_wait() and the epoll_ctl(ADD) of an accepted connection may     *)
-(*   fail: the worker leaves its loop, and ends the server with the fix.   *)
-(* - A worker woken for the listener at its connection cap does not        *)
-(*   accept; without CapDisarm the listener stays armed there.             *)
+(*   fail: the worker leaves its loop, and ends the server.                *)
+(* - The listener of a worker is disarmed at its connection cap; a worker  *)
+(*   woken for the listener at the cap does not accept.                    *)
 (* - A hang-up is seen when the connection is served, not when             *)
 (*   epoll_wait() returned: both end in esdm_rpcs_close_conn().            *)
 (* - Each worker has a pool slot of its own: thread_start() takes it       *)
@@ -60,11 +58,6 @@
 (*   thread_wait_all(true) in esdm_fini(). Freed memory is the threads     *)
 (*   array of esdm_rpcs_workerloop() (targs), the frame holding the        *)
 (*   interface's struct esdm_rpcs (frame), and connections.                *)
-(* - The Fix* switches select the code after the fixes; a configuration of *)
-(*   the code before a fix turns its switch off. Mutant seeds a defect the *)
-(*   code never had, to show a property able to fail: "NoReply", a handler *)
-(*   that closes instead of replying, and "NoPrivCheck", a handler of the  *)
-(*   privileged interface without the authorization.                       *)
 (* - The model ends or idles explicitly, so that TLC's deadlock check      *)
 (*   reports every other state without a step: after main() returned every *)
 (*   process ends (a client's connect() fails, a pool thread never used    *)
@@ -101,21 +94,8 @@ CONSTANTS
     FailStart,    \* thread_start() may fail there
     FdFull,       \* accept4() may fail for want of descriptors
     BadReq,       \* clients may send invalid requests
-    FailEpoll,    \* a worker's epoll set-up, epoll_wait() or epoll_ctl(ADD)
+    FailEpoll     \* a worker's epoll set-up, epoll_wait() or epoll_ctl(ADD)
                   \* of a connection may fail
-    CapDisarm,    \* the listener is disarmed at the connection cap
-    Mutant,       \* a seeded defect: "none", "NoReply" or "NoPrivCheck"
-    FixLoop,      \* fix: all eventfds before a worker starts, a failed
-                  \* thread_start() or interface ends the server
-    FixSpin,      \* fix: a failed accept4() disarms the listener for a while
-    FixLostReply, \* fix: every failed write marks the connection broken
-    FixJoin,      \* fix: esdm_rpc_server_fini() waits for the unprivileged
-                  \* interface thread before thread_wait_all()
-    FixWorkerExit, \* fix: a worker that leaves on a failure ends the server
-    FixIdle       \* fix: the idle pass stops the client's writes and serves
-                  \* what it wrote before, then closes
-
-ASSUME Mutant \in {"none", "NoReply", "NoPrivCheck"}
 
 Socks == {"priv", "unpriv"}
 Workers == PW \cup UW
@@ -177,8 +157,7 @@ variables
     viol = {},
     \* ghosts of the requests: sent, sent invalid, read by a worker, answered,
     \* reply not delivered, privileged call carried out; the responses
-    \* written per connection; the connections the idle timer closed and
-    \* the ones released at accept
+    \* written per connection; the connections released at accept
     asked = {},
     bad = {},
     taken = {},
@@ -186,7 +165,6 @@ variables
     undeliv = {},
     applied = {},
     sent = [k \in ConnIds |-> 0],
-    reaped = {},
     rejected = {};
 
 define {
@@ -239,24 +217,18 @@ macro stopSock(s) {
     };
 }
 
-\* esdm_rpcs_workerloop(): one eventfd and pool job per worker, then wait
+\* esdm_rpcs_workerloop(): the eventfds, one pool job per worker, then wait
 \* for the exit flag, wake the workers and wait for them
 procedure workerloop(ifc)
     variables t = 1, startErr = FALSE;
 {
 wl0: targs[ifc] := "alloc";
-     if (FixLoop) {
-wlF:     while (t <= Len(WSeq(ifc))) {
-             either { efd[WSeq(ifc)[t]] := "open"; t := t + 1; }
-             or { await FailEfd; goto wlE; };
-         };
-         t := 1;
+wlF: while (t <= Len(WSeq(ifc))) {
+         either { efd[WSeq(ifc)[t]] := "open"; t := t + 1; }
+         or { await FailEfd; goto wlE; };
      };
+     t := 1;
 wl1: while (t <= Len(WSeq(ifc))) {
-         if (~FixLoop) {
-             either { efd[WSeq(ifc)[t]] := "open"; }
-             or { await FailEfd; goto wlE; };
-         };
          \* thread_start(): retried while thread_wait_all() holds the slot
 wl2:     either {
              await ~shut[WSeq(ifc)[t]];
@@ -264,15 +236,10 @@ wl2:     either {
              t := t + 1;
          } or {
              await FailStart;
-             if (FixLoop) {
-                 \* the server ends, the started workers are waited for
-                 serverExit := 1;
-                 startErr := TRUE;
-                 goto wl3;
-             } else {
-                 \* ignored: the worker is missing
-                 t := t + 1;
-             };
+             \* the server ends, the started workers are waited for
+             serverExit := 1;
+             startErr := TRUE;
+             goto wl3;
          };
      };
      \* thread_wait_event(), then the eventfds written
@@ -284,8 +251,7 @@ wl4: await \A w \in Mine(ifc) : thr[w] \notin {"sched", "run"};
      efd := [w \in Workers |-> IF w \in Mine(ifc) THEN "closed" ELSE efd[w]];
      targs[ifc] := "freed";
      \* thread_wait() collects the results of the jobs
-     rv[self] := IF startErr
-                    \/ (FixWorkerExit /\ \E w \in Mine(ifc) : wfailed[w])
+     rv[self] := IF startErr \/ (\E w \in Mine(ifc) : wfailed[w])
                  THEN -1 ELSE 0;
      return;
      \* out: on a failed eventfd()
@@ -318,8 +284,8 @@ maR: frame["priv"] := "dead";
      rv["main"] := 0;
      \* esdm_rpc_server_fini()
 maF: serverExit := 1;
-     \* the fix: wait for esdm_rpcs_unpriv_init() to return first
-maW: if (FixJoin) await ~unpStarted \/ unpDone;
+     \* wait for esdm_rpcs_unpriv_init() to return first
+maW: await ~unpStarted \/ unpDone;
      \* thread_wait_all(false): flag every slot under its inuse lock, which a
      \* running job holds, then join the threads that existed
 maA: while (wi <= Len(WAll)) {
@@ -370,7 +336,7 @@ fair process (punp = "unp")
 {
 un0: await unpStarted \/ exited;
      \* never started
-     if (~unpStarted) goto unZ;
+     if (~unpStarted) goto Done;
 un4: frame["unpriv"] := "live";
      either { lsock["unpriv"] := "listen"; }
      or { await FailUnpriv; goto unF; };
@@ -383,15 +349,11 @@ un2: await initState = "dropped" \/ serverExit # 0;
          call workerloop("unpriv");
      };
 un3: if (rv["unp"] # 0) {
-         \* failed while serving: with the fix, the server ends
+         \* failed while serving: the server ends
          unpFailed := TRUE;
-         if (FixLoop) serverExit := 1;
-         goto unS;
-     } else if (FixLoop) {
-         goto unS;
-     } else {
-         goto unR;
+         serverExit := 1;
      };
+     goto unS;
      \* out: a failure is reported only before unpriv_init
 unF: if (initState \in {"uninit", "privdone"}) initState := "unpfail";
      goto unR;
@@ -399,16 +361,14 @@ unS: stopSock("unpriv");
 unR: frame["unpriv"] := "dead";
      rv["unp"] := 0;
      unpDone := TRUE;
-unZ: skip;
 }
 
 \* esdm_rpc_priv_init_complete(), called once by the ES monitor
 fair process (pmon = "mon")
 {
-mo1: if (initState # "uninit") goto moZ;
+mo1: if (initState # "uninit") goto Done;
 mo2: initState := "privdone";
      monDone := TRUE;
-moZ: skip;
 }
 
 \* esdm_rpc_server_signal_exit_safe() from the signal handler
@@ -430,11 +390,11 @@ fair process (wk \in Workers)
 hs0: await thr[self] = "sched" \/ exited;
      if (thr[self] # "sched") {
          \* a pool thread never used
-         goto hsZ;
+         goto Done;
      } else if (shut[self]) {
          \* the shutdown flag comes before the job
          thr[self] := "exit";
-         goto hsZ;
+         goto Done;
      } else {
          thr[self] := "run";
      };
@@ -450,7 +410,7 @@ hs1: viol := viol \cup UAF(ArgsGone(self) \/ ProtoGone(self));
 hsL: while (serverExit = 0) {
          \* the listener armed below the cap, then epoll_wait(): blocked
          \* until a descriptor is ready, server_exit alone does not wake it
-hsW:     with (rdy = Ready(self, (num[self] < Cap \/ ~CapDisarm) /\ ~retry)) {
+hsW:     with (rdy = Ready(self, num[self] < Cap /\ ~retry)) {
              either { await rdy # {}; batch := rdy; }
              or {
                  \* epoll_wait() fails
@@ -500,7 +460,7 @@ hsE:     while (batch # {}) {
                              await FdFull;
                              spins[self] := IF spins[self] < 2
                                             THEN spins[self] + 1 ELSE 2;
-                             if (FixSpin) retry := TRUE;
+                             retry := TRUE;
                          } or {
                              \* accepted and released: no memory, or the
                              \* epoll set is full (ENOMEM, ENOSPC); with
@@ -552,8 +512,7 @@ hsP:             viol := viol
                  } else {
                      \* a handler of the privileged interface:
                      \* esdm_rpc_client_is_privileged() reads SO_PEERCRED
-                     auth := Sock(self) = "priv"
-                             /\ (peerRoot[cur] \/ Mutant = "NoPrivCheck");
+                     auth := Sock(self) = "priv" /\ peerRoot[cur];
                      \* the call takes effect, then esdm_rpcs_pack() and
                      \* esdm_rpcs_write_data()
 hsT:                 if (auth) {
@@ -568,8 +527,6 @@ hsT:                 if (auth) {
                              \* EPIPE: broken, the event loop closes it
                              undeliv := undeliv \cup {<<cur, rq>>};
                              closeConn(cur);
-                         } else if (Mutant = "NoReply") {
-                             closeConn(cur);
                          } else {
                              outq[cur] := Append(outq[cur], rq);
                              answered := answered \cup {<<cur, rq>>};
@@ -579,7 +536,7 @@ hsT:                 if (auth) {
                          \* the client does not read: ppoll() times out
                          await ~cclosed[cur] /\ Len(outq[cur]) >= SndBuf;
                          undeliv := undeliv \cup {<<cur, rq>>};
-                         if (FixLostReply) closeConn(cur);
+                         closeConn(cur);
                      };
                      if (rdshut[cur] /\ srv[cur] = "open") {
                          \* the idle pass goes on with this connection
@@ -592,28 +549,10 @@ hsT:                 if (auth) {
              };
          };
          \* the idle timer: what was not read since the last pass falls due
-hsC:     if (reap /\ FixIdle) {
+hsC:     if (reap) {
              due := {k \in Owned(self) : ~fresh[k]};
              fresh := [k \in ConnIds |->
                        IF k \in Owned(self) THEN FALSE ELSE fresh[k]];
-         } else if (reap) {
-             \* before the fix: closed with the requests it holds
-             with (idle = {k \in Owned(self) : ~fresh[k]}) {
-                 owner := [k \in ConnIds |->
-                           IF k \in idle THEN NoW ELSE owner[k]];
-                 srv := [k \in ConnIds |->
-                         IF k \in idle THEN "closed" ELSE srv[k]];
-                 inq := [k \in ConnIds |->
-                         IF k \in idle THEN <<>> ELSE inq[k]];
-                 fresh := [k \in ConnIds |->
-                           IF k \in Owned(self) THEN FALSE ELSE fresh[k]];
-                 num[self] := num[self] - Cardinality(idle);
-                 reaped := reaped \cup idle;
-                 if (idle # {}) {
-                     retry := FALSE;
-                     spins[self] := 0;
-                 };
-             };
          };
          reap := FALSE;
          \* no connection is due, or none is left: the loop goes on
@@ -646,18 +585,17 @@ hsD:         if (inq[cur] # <<>>) {
              };
              \* EOF: esdm_rpcs_close_conn() " after timeout"
 hsK:         closeConn(cur);
-             reaped := reaped \cup {cur};
              cur := NoConn;
              rq := 0;
          };
      };
      goto hsX;
-     \* out, with an error: the fix ends the server, as for a failed start
+     \* out, with an error: the server ends, as for a failed start
 hsF: wfailed[self] := TRUE;
      batch := {};
      reap := FALSE;
      due := {};
-     if (FixWorkerExit) serverExit := 1;
+     serverExit := 1;
      \* out: every connection closed, the job ends
 hsX: with (mine = Owned(self)) {
          owner := [k \in ConnIds |-> IF k \in mine THEN NoW ELSE owner[k]];
@@ -669,7 +607,6 @@ hsX: with (mine = Owned(self)) {
      \* idle in the pool until thread_wait_all() shuts it down
 hsI: await shut[self];
      thr[self] := "exit";
-hsZ: skip;
 }
 
 \* an RPC client: connects, pipelines up to Pipe requests and matches the
@@ -690,7 +627,7 @@ cl0: while (ci < MaxConn) {
              };
              ci := ci + 1;
          } else {
-             goto clZ;
+             goto Done;
          };
 cl1:     while (TRUE) {
              either {
@@ -735,1350 +672,9 @@ clN:     ck := NoConn;
          cn := 0;
          cgot := 0;
      };
-clZ: skip;
 }
 } *)
 \* BEGIN TRANSLATION
-CONSTANT defaultInitValue
-VARIABLES initState, serverExit, unpStarted, unpDone, dropped, fin, exited, 
-          lsock, backlog, frame, targs, efd, thr, shut, joinMe, num, owner, 
-          srv, fresh, peerRoot, cclosed, inq, rdshut, outq, rootNow, rv, 
-          wfailed, monDone, unpFailed, spins, viol, asked, bad, taken, 
-          answered, undeliv, applied, sent, reaped, rejected, pc, stack
-
-(* define statement *)
-Owned(w) == {k \in ConnIds : owner[k] = w}
-Gone(k) == srv[k] \in {"closed", "refused"} \/ exited
-Permitted(c) == Target(c) = "unpriv" \/ rootNow[c] \/ PrivSockOpen
-
-Ready(w, armed) ==
-    (IF armed /\ lsock[Sock(w)] = "listen" /\ backlog[Sock(w)] # <<>>
-     THEN {Listen} ELSE {})
-    \cup (IF efd[w] = "set" THEN {Efd} ELSE {})
-    \cup {k \in Owned(w) : inq[k] # <<>> \/ cclosed[k]}
-UAF(b) == IF b THEN {"UseAfterFree"} ELSE {}
-ArgsGone(w) == targs[Sock(w)] # "alloc"
-ProtoGone(w) == frame[Sock(w)] # "live"
-
-
-Idling ==
-    /\ serverExit = 0
-    /\ pc["main"] = "wl3"
-    /\ pc["unp"] \in {"wl3", "Done"}
-    /\ \A c \in Clients : pc[c] = "Done"
-    /\ \A k \in ConnIds : srv[k] \notin {"backlog", "open"}
-
-Finished ==
-    /\ exited
-    /\ \A p \in {"main", "unp", "mon"} \cup Workers \cup Clients :
-           pc[p] = "Done"
-
-VARIABLES ifc, t, startErr, wi, batch, reap, cur, rq, retry, auth, due, ck, 
-          cn, cgot, ci
-
-vars == << initState, serverExit, unpStarted, unpDone, dropped, fin, exited, 
-           lsock, backlog, frame, targs, efd, thr, shut, joinMe, num, owner, 
-           srv, fresh, peerRoot, cclosed, inq, rdshut, outq, rootNow, rv, 
-           wfailed, monDone, unpFailed, spins, viol, asked, bad, taken, 
-           answered, undeliv, applied, sent, reaped, rejected, pc, stack, ifc, 
-           t, startErr, wi, batch, reap, cur, rq, retry, auth, due, ck, cn, 
-           cgot, ci >>
-
-ProcSet == {"main"} \cup {"unp"} \cup {"mon"} \cup {"env"} \cup (Workers) \cup (Clients)
-
-Init == (* Global variables *)
-        /\ initState = "uninit"
-        /\ serverExit = 0
-        /\ unpStarted = FALSE
-        /\ unpDone = FALSE
-        /\ dropped = FALSE
-        /\ fin = FALSE
-        /\ exited = FALSE
-        /\ lsock = [s \in Socks |-> "none"]
-        /\ backlog = [s \in Socks |-> <<>>]
-        /\ frame = [s \in Socks |-> "none"]
-        /\ targs = [s \in Socks |-> "none"]
-        /\ efd = [w \in Workers |-> "none"]
-        /\ thr = [w \in Workers |-> "none"]
-        /\ shut = [w \in Workers |-> FALSE]
-        /\ joinMe = [w \in Workers |-> FALSE]
-        /\ num = [w \in Workers |-> 0]
-        /\ owner = [k \in ConnIds |-> NoW]
-        /\ srv = [k \in ConnIds |-> "none"]
-        /\ fresh = [k \in ConnIds |-> FALSE]
-        /\ peerRoot = [k \in ConnIds |-> FALSE]
-        /\ cclosed = [k \in ConnIds |-> FALSE]
-        /\ inq = [k \in ConnIds |-> <<>>]
-        /\ rdshut = [k \in ConnIds |-> FALSE]
-        /\ outq = [k \in ConnIds |-> <<>>]
-        /\ rootNow = [c \in Clients |-> c \in Root]
-        /\ rv = [p \in {"main", "unp"} |-> 0]
-        /\ wfailed = [w \in Workers |-> FALSE]
-        /\ monDone = FALSE
-        /\ unpFailed = FALSE
-        /\ spins = [w \in Workers |-> 0]
-        /\ viol = {}
-        /\ asked = {}
-        /\ bad = {}
-        /\ taken = {}
-        /\ answered = {}
-        /\ undeliv = {}
-        /\ applied = {}
-        /\ sent = [k \in ConnIds |-> 0]
-        /\ reaped = {}
-        /\ rejected = {}
-        (* Procedure workerloop *)
-        /\ ifc = [ self \in ProcSet |-> defaultInitValue]
-        /\ t = [ self \in ProcSet |-> 1]
-        /\ startErr = [ self \in ProcSet |-> FALSE]
-        (* Process pmain *)
-        /\ wi = 1
-        (* Process wk *)
-        /\ batch = [self \in Workers |-> {}]
-        /\ reap = [self \in Workers |-> FALSE]
-        /\ cur = [self \in Workers |-> NoConn]
-        /\ rq = [self \in Workers |-> 0]
-        /\ retry = [self \in Workers |-> FALSE]
-        /\ auth = [self \in Workers |-> FALSE]
-        /\ due = [self \in Workers |-> {}]
-        (* Process cl *)
-        /\ ck = [self \in Clients |-> NoConn]
-        /\ cn = [self \in Clients |-> 0]
-        /\ cgot = [self \in Clients |-> 0]
-        /\ ci = [self \in Clients |-> 0]
-        /\ stack = [self \in ProcSet |-> << >>]
-        /\ pc = [self \in ProcSet |-> CASE self = "main" -> "ma0"
-                                        [] self = "unp" -> "un0"
-                                        [] self = "mon" -> "mo1"
-                                        [] self = "env" -> "en0"
-                                        [] self \in Workers -> "hs0"
-                                        [] self \in Clients -> "cl0"]
-
-wl0(self) == /\ pc[self] = "wl0"
-             /\ targs' = [targs EXCEPT ![ifc[self]] = "alloc"]
-             /\ IF FixLoop
-                   THEN /\ pc' = [pc EXCEPT ![self] = "wlF"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "wl1"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, efd, 
-                             thr, shut, joinMe, num, owner, srv, fresh, 
-                             peerRoot, cclosed, inq, rdshut, outq, rootNow, rv, 
-                             wfailed, monDone, unpFailed, spins, viol, asked, 
-                             bad, taken, answered, undeliv, applied, sent, 
-                             reaped, rejected, stack, ifc, t, startErr, wi, 
-                             batch, reap, cur, rq, retry, auth, due, ck, cn, 
-                             cgot, ci >>
-
-wlF(self) == /\ pc[self] = "wlF"
-             /\ IF t[self] <= Len(WSeq(ifc[self]))
-                   THEN /\ \/ /\ efd' = [efd EXCEPT ![WSeq(ifc[self])[t[self]]] = "open"]
-                              /\ t' = [t EXCEPT ![self] = t[self] + 1]
-                              /\ pc' = [pc EXCEPT ![self] = "wlF"]
-                           \/ /\ FailEfd
-                              /\ pc' = [pc EXCEPT ![self] = "wlE"]
-                              /\ UNCHANGED <<efd, t>>
-                   ELSE /\ t' = [t EXCEPT ![self] = 1]
-                        /\ pc' = [pc EXCEPT ![self] = "wl1"]
-                        /\ efd' = efd
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, thr, shut, joinMe, num, owner, srv, fresh, 
-                             peerRoot, cclosed, inq, rdshut, outq, rootNow, rv, 
-                             wfailed, monDone, unpFailed, spins, viol, asked, 
-                             bad, taken, answered, undeliv, applied, sent, 
-                             reaped, rejected, stack, ifc, startErr, wi, batch, 
-                             reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-wl1(self) == /\ pc[self] = "wl1"
-             /\ IF t[self] <= Len(WSeq(ifc[self]))
-                   THEN /\ IF ~FixLoop
-                              THEN /\ \/ /\ efd' = [efd EXCEPT ![WSeq(ifc[self])[t[self]]] = "open"]
-                                         /\ pc' = [pc EXCEPT ![self] = "wl2"]
-                                      \/ /\ FailEfd
-                                         /\ pc' = [pc EXCEPT ![self] = "wlE"]
-                                         /\ efd' = efd
-                              ELSE /\ pc' = [pc EXCEPT ![self] = "wl2"]
-                                   /\ efd' = efd
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "wl3"]
-                        /\ efd' = efd
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, thr, shut, joinMe, num, owner, srv, fresh, 
-                             peerRoot, cclosed, inq, rdshut, outq, rootNow, rv, 
-                             wfailed, monDone, unpFailed, spins, viol, asked, 
-                             bad, taken, answered, undeliv, applied, sent, 
-                             reaped, rejected, stack, ifc, t, startErr, wi, 
-                             batch, reap, cur, rq, retry, auth, due, ck, cn, 
-                             cgot, ci >>
-
-wl2(self) == /\ pc[self] = "wl2"
-             /\ \/ /\ ~shut[WSeq(ifc[self])[t[self]]]
-                   /\ thr' = [thr EXCEPT ![WSeq(ifc[self])[t[self]]] = "sched"]
-                   /\ t' = [t EXCEPT ![self] = t[self] + 1]
-                   /\ pc' = [pc EXCEPT ![self] = "wl1"]
-                   /\ UNCHANGED <<serverExit, startErr>>
-                \/ /\ FailStart
-                   /\ IF FixLoop
-                         THEN /\ serverExit' = 1
-                              /\ startErr' = [startErr EXCEPT ![self] = TRUE]
-                              /\ pc' = [pc EXCEPT ![self] = "wl3"]
-                              /\ t' = t
-                         ELSE /\ t' = [t EXCEPT ![self] = t[self] + 1]
-                              /\ pc' = [pc EXCEPT ![self] = "wl1"]
-                              /\ UNCHANGED << serverExit, startErr >>
-                   /\ thr' = thr
-             /\ UNCHANGED << initState, unpStarted, unpDone, dropped, fin, 
-                             exited, lsock, backlog, frame, targs, efd, shut, 
-                             joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                             inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                             unpFailed, spins, viol, asked, bad, taken, 
-                             answered, undeliv, applied, sent, reaped, 
-                             rejected, stack, ifc, wi, batch, reap, cur, rq, 
-                             retry, auth, due, ck, cn, cgot, ci >>
-
-wl3(self) == /\ pc[self] = "wl3"
-             /\ serverExit # 0
-             /\ efd' = [w \in Workers |->
-                        IF w \in Mine(ifc[self]) /\ efd[w] = "open" THEN "set" ELSE efd[w]]
-             /\ pc' = [pc EXCEPT ![self] = "wl4"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, thr, shut, joinMe, num, owner, srv, fresh, 
-                             peerRoot, cclosed, inq, rdshut, outq, rootNow, rv, 
-                             wfailed, monDone, unpFailed, spins, viol, asked, 
-                             bad, taken, answered, undeliv, applied, sent, 
-                             reaped, rejected, stack, ifc, t, startErr, wi, 
-                             batch, reap, cur, rq, retry, auth, due, ck, cn, 
-                             cgot, ci >>
-
-wl4(self) == /\ pc[self] = "wl4"
-             /\ \A w \in Mine(ifc[self]) : thr[w] \notin {"sched", "run"}
-             /\ efd' = [w \in Workers |-> IF w \in Mine(ifc[self]) THEN "closed" ELSE efd[w]]
-             /\ targs' = [targs EXCEPT ![ifc[self]] = "freed"]
-             /\ rv' = [rv EXCEPT ![self] = IF startErr[self]
-                                              \/ (FixWorkerExit /\ \E w \in Mine(ifc[self]) : wfailed[w])
-                                           THEN -1 ELSE 0]
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ t' = [t EXCEPT ![self] = Head(stack[self]).t]
-             /\ startErr' = [startErr EXCEPT ![self] = Head(stack[self]).startErr]
-             /\ ifc' = [ifc EXCEPT ![self] = Head(stack[self]).ifc]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, thr, 
-                             shut, joinMe, num, owner, srv, fresh, peerRoot, 
-                             cclosed, inq, rdshut, outq, rootNow, wfailed, 
-                             monDone, unpFailed, spins, viol, asked, bad, 
-                             taken, answered, undeliv, applied, sent, reaped, 
-                             rejected, wi, batch, reap, cur, rq, retry, auth, 
-                             due, ck, cn, cgot, ci >>
-
-wlE(self) == /\ pc[self] = "wlE"
-             /\ targs' = [targs EXCEPT ![ifc[self]] = "freed"]
-             /\ rv' = [rv EXCEPT ![self] = -1]
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ t' = [t EXCEPT ![self] = Head(stack[self]).t]
-             /\ startErr' = [startErr EXCEPT ![self] = Head(stack[self]).startErr]
-             /\ ifc' = [ifc EXCEPT ![self] = Head(stack[self]).ifc]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, efd, 
-                             thr, shut, joinMe, num, owner, srv, fresh, 
-                             peerRoot, cclosed, inq, rdshut, outq, rootNow, 
-                             wfailed, monDone, unpFailed, spins, viol, asked, 
-                             bad, taken, answered, undeliv, applied, sent, 
-                             reaped, rejected, wi, batch, reap, cur, rq, retry, 
-                             auth, due, ck, cn, cgot, ci >>
-
-workerloop(self) == wl0(self) \/ wlF(self) \/ wl1(self) \/ wl2(self)
-                       \/ wl3(self) \/ wl4(self) \/ wlE(self)
-
-ma0 == /\ pc["main"] = "ma0"
-       /\ IF serverExit # 0
-             THEN /\ pc' = [pc EXCEPT !["main"] = "maF"]
-             ELSE /\ pc' = [pc EXCEPT !["main"] = "ma1"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-ma1 == /\ pc["main"] = "ma1"
-       /\ initState = "privdone" \/ serverExit # 0
-       /\ frame' = [frame EXCEPT !["priv"] = "live"]
-       /\ lsock' = [lsock EXCEPT !["priv"] = "listen"]
-       /\ pc' = [pc EXCEPT !["main"] = "ma2"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, backlog, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, wi, 
-                       batch, reap, cur, rq, retry, auth, due, ck, cn, cgot, 
-                       ci >>
-
-ma2 == /\ pc["main"] = "ma2"
-       /\ unpStarted' = TRUE
-       /\ IF serverExit # 0
-             THEN /\ pc' = [pc EXCEPT !["main"] = "maS"]
-             ELSE /\ pc' = [pc EXCEPT !["main"] = "ma3"]
-       /\ UNCHANGED << initState, serverExit, unpDone, dropped, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, wi, 
-                       batch, reap, cur, rq, retry, auth, due, ck, cn, cgot, 
-                       ci >>
-
-ma3 == /\ pc["main"] = "ma3"
-       /\ initState \in {"unpdone", "unpfail"} \/ serverExit # 0
-       /\ IF initState = "unpfail" \/ serverExit # 0
-             THEN /\ pc' = [pc EXCEPT !["main"] = "maS"]
-             ELSE /\ pc' = [pc EXCEPT !["main"] = "ma4"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-ma4 == /\ pc["main"] = "ma4"
-       /\ \/ /\ dropped' = TRUE
-             /\ pc' = [pc EXCEPT !["main"] = "ma5"]
-          \/ /\ FailDrop
-             /\ pc' = [pc EXCEPT !["main"] = "maS"]
-             /\ UNCHANGED dropped
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, wi, 
-                       batch, reap, cur, rq, retry, auth, due, ck, cn, cgot, 
-                       ci >>
-
-ma5 == /\ pc["main"] = "ma5"
-       /\ initState' = "dropped"
-       /\ /\ ifc' = [ifc EXCEPT !["main"] = "priv"]
-          /\ stack' = [stack EXCEPT !["main"] = << [ procedure |->  "workerloop",
-                                                     pc        |->  "ma6",
-                                                     t         |->  t["main"],
-                                                     startErr  |->  startErr["main"],
-                                                     ifc       |->  ifc["main"] ] >>
-                                                 \o stack["main"]]
-       /\ t' = [t EXCEPT !["main"] = 1]
-       /\ startErr' = [startErr EXCEPT !["main"] = FALSE]
-       /\ pc' = [pc EXCEPT !["main"] = "wl0"]
-       /\ UNCHANGED << serverExit, unpStarted, unpDone, dropped, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, wi, batch, reap, cur, rq, retry, 
-                       auth, due, ck, cn, cgot, ci >>
-
-ma6 == /\ pc["main"] = "ma6"
-       /\ IF rv["main"] # 0
-             THEN /\ pc' = [pc EXCEPT !["main"] = "maS"]
-             ELSE /\ pc' = [pc EXCEPT !["main"] = "maR"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-maS == /\ pc["main"] = "maS"
-       /\ IF lsock["priv"] = "listen"
-             THEN /\ lsock' = [lsock EXCEPT !["priv"] = "closed"]
-                  /\ srv' = [k \in ConnIds |->
-                             IF \E j \in DOMAIN backlog["priv"] : backlog["priv"][j] = k
-                             THEN "refused" ELSE srv[k]]
-                  /\ backlog' = [backlog EXCEPT !["priv"] = <<>>]
-             ELSE /\ TRUE
-                  /\ UNCHANGED << lsock, backlog, srv >>
-       /\ pc' = [pc EXCEPT !["main"] = "maR"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, frame, targs, efd, thr, shut, joinMe, num, 
-                       owner, fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                       rootNow, rv, wfailed, monDone, unpFailed, spins, viol, 
-                       asked, bad, taken, answered, undeliv, applied, sent, 
-                       reaped, rejected, stack, ifc, t, startErr, wi, batch, 
-                       reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-maR == /\ pc["main"] = "maR"
-       /\ frame' = [frame EXCEPT !["priv"] = "dead"]
-       /\ rv' = [rv EXCEPT !["main"] = 0]
-       /\ pc' = [pc EXCEPT !["main"] = "maF"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, targs, efd, thr, shut, 
-                       joinMe, num, owner, srv, fresh, peerRoot, cclosed, inq, 
-                       rdshut, outq, rootNow, wfailed, monDone, unpFailed, 
-                       spins, viol, asked, bad, taken, answered, undeliv, 
-                       applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-maF == /\ pc["main"] = "maF"
-       /\ serverExit' = 1
-       /\ pc' = [pc EXCEPT !["main"] = "maW"]
-       /\ UNCHANGED << initState, unpStarted, unpDone, dropped, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, wi, 
-                       batch, reap, cur, rq, retry, auth, due, ck, cn, cgot, 
-                       ci >>
-
-maW == /\ pc["main"] = "maW"
-       /\ IF FixJoin
-             THEN /\ ~unpStarted \/ unpDone
-             ELSE /\ TRUE
-       /\ pc' = [pc EXCEPT !["main"] = "maA"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-maA == /\ pc["main"] = "maA"
-       /\ IF wi <= Len(WAll)
-             THEN /\ thr[WAll[wi]] # "run"
-                  /\ joinMe' = [joinMe EXCEPT ![WAll[wi]] = thr[WAll[wi]] # "none"]
-                  /\ shut' = [shut EXCEPT ![WAll[wi]] = TRUE]
-                  /\ wi' = wi + 1
-                  /\ pc' = [pc EXCEPT !["main"] = "maA"]
-             ELSE /\ wi' = 1
-                  /\ pc' = [pc EXCEPT !["main"] = "maJ"]
-                  /\ UNCHANGED << shut, joinMe >>
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, batch, 
-                       reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-maJ == /\ pc["main"] = "maJ"
-       /\ IF wi <= Len(WAll)
-             THEN /\ IF joinMe[WAll[wi]]
-                        THEN /\ thr[WAll[wi]] = "exit"
-                             /\ thr' = [thr EXCEPT ![WAll[wi]] = "none"]
-                             /\ joinMe' = [joinMe EXCEPT ![WAll[wi]] = FALSE]
-                        ELSE /\ TRUE
-                             /\ UNCHANGED << thr, joinMe >>
-                  /\ wi' = wi + 1
-                  /\ pc' = [pc EXCEPT !["main"] = "maJ"]
-                  /\ shut' = shut
-             ELSE /\ shut' = [w \in Workers |-> FALSE]
-                  /\ wi' = 1
-                  /\ pc' = [pc EXCEPT !["main"] = "maB"]
-                  /\ UNCHANGED << thr, joinMe >>
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, num, 
-                       owner, srv, fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                       rootNow, rv, wfailed, monDone, unpFailed, spins, viol, 
-                       asked, bad, taken, answered, undeliv, applied, sent, 
-                       reaped, rejected, stack, ifc, t, startErr, batch, reap, 
-                       cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-maB == /\ pc["main"] = "maB"
-       /\ IF wi <= Len(WAll)
-             THEN /\ thr[WAll[wi]] # "run"
-                  /\ joinMe' = [joinMe EXCEPT ![WAll[wi]] = thr[WAll[wi]] # "none"]
-                  /\ shut' = [shut EXCEPT ![WAll[wi]] = TRUE]
-                  /\ wi' = wi + 1
-                  /\ pc' = [pc EXCEPT !["main"] = "maB"]
-             ELSE /\ wi' = 1
-                  /\ pc' = [pc EXCEPT !["main"] = "maU"]
-                  /\ UNCHANGED << shut, joinMe >>
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, batch, 
-                       reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-maU == /\ pc["main"] = "maU"
-       /\ ~unpStarted \/ unpDone
-       /\ pc' = [pc EXCEPT !["main"] = "maK"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-maK == /\ pc["main"] = "maK"
-       /\ IF wi <= Len(WAll)
-             THEN /\ IF joinMe[WAll[wi]]
-                        THEN /\ thr[WAll[wi]] = "exit"
-                             /\ thr' = [thr EXCEPT ![WAll[wi]] = "none"]
-                             /\ joinMe' = [joinMe EXCEPT ![WAll[wi]] = FALSE]
-                        ELSE /\ TRUE
-                             /\ UNCHANGED << thr, joinMe >>
-                  /\ wi' = wi + 1
-                  /\ pc' = [pc EXCEPT !["main"] = "maK"]
-                  /\ shut' = shut
-             ELSE /\ shut' = [w \in Workers |-> FALSE]
-                  /\ wi' = 1
-                  /\ pc' = [pc EXCEPT !["main"] = "maZ"]
-                  /\ UNCHANGED << thr, joinMe >>
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, num, 
-                       owner, srv, fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                       rootNow, rv, wfailed, monDone, unpFailed, spins, viol, 
-                       asked, bad, taken, answered, undeliv, applied, sent, 
-                       reaped, rejected, stack, ifc, t, startErr, batch, reap, 
-                       cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-maZ == /\ pc["main"] = "maZ"
-       /\ fin' = TRUE
-       /\ pc' = [pc EXCEPT !["main"] = "maX"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       exited, lsock, backlog, frame, targs, efd, thr, shut, 
-                       joinMe, num, owner, srv, fresh, peerRoot, cclosed, inq, 
-                       rdshut, outq, rootNow, rv, wfailed, monDone, unpFailed, 
-                       spins, viol, asked, bad, taken, answered, undeliv, 
-                       applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-maX == /\ pc["main"] = "maX"
-       /\ exited' = TRUE
-       /\ pc' = [pc EXCEPT !["main"] = "Done"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, lsock, backlog, frame, targs, efd, thr, shut, 
-                       joinMe, num, owner, srv, fresh, peerRoot, cclosed, inq, 
-                       rdshut, outq, rootNow, rv, wfailed, monDone, unpFailed, 
-                       spins, viol, asked, bad, taken, answered, undeliv, 
-                       applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-pmain == ma0 \/ ma1 \/ ma2 \/ ma3 \/ ma4 \/ ma5 \/ ma6 \/ maS \/ maR \/ maF
-            \/ maW \/ maA \/ maJ \/ maB \/ maU \/ maK \/ maZ \/ maX
-
-un0 == /\ pc["unp"] = "un0"
-       /\ unpStarted \/ exited
-       /\ IF ~unpStarted
-             THEN /\ pc' = [pc EXCEPT !["unp"] = "unZ"]
-             ELSE /\ pc' = [pc EXCEPT !["unp"] = "un4"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-un4 == /\ pc["unp"] = "un4"
-       /\ frame' = [frame EXCEPT !["unpriv"] = "live"]
-       /\ \/ /\ lsock' = [lsock EXCEPT !["unpriv"] = "listen"]
-             /\ pc' = [pc EXCEPT !["unp"] = "un1"]
-          \/ /\ FailUnpriv
-             /\ pc' = [pc EXCEPT !["unp"] = "unF"]
-             /\ lsock' = lsock
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, backlog, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, wi, 
-                       batch, reap, cur, rq, retry, auth, due, ck, cn, cgot, 
-                       ci >>
-
-un1 == /\ pc["unp"] = "un1"
-       /\ initState' = "unpdone"
-       /\ IF serverExit # 0
-             THEN /\ pc' = [pc EXCEPT !["unp"] = "unS"]
-             ELSE /\ pc' = [pc EXCEPT !["unp"] = "un2"]
-       /\ UNCHANGED << serverExit, unpStarted, unpDone, dropped, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, wi, 
-                       batch, reap, cur, rq, retry, auth, due, ck, cn, cgot, 
-                       ci >>
-
-un2 == /\ pc["unp"] = "un2"
-       /\ initState = "dropped" \/ serverExit # 0
-       /\ IF serverExit # 0
-             THEN /\ pc' = [pc EXCEPT !["unp"] = "unS"]
-                  /\ UNCHANGED << stack, ifc, t, startErr >>
-             ELSE /\ /\ ifc' = [ifc EXCEPT !["unp"] = "unpriv"]
-                     /\ stack' = [stack EXCEPT !["unp"] = << [ procedure |->  "workerloop",
-                                                               pc        |->  "un3",
-                                                               t         |->  t["unp"],
-                                                               startErr  |->  startErr["unp"],
-                                                               ifc       |->  ifc["unp"] ] >>
-                                                           \o stack["unp"]]
-                  /\ t' = [t EXCEPT !["unp"] = 1]
-                  /\ startErr' = [startErr EXCEPT !["unp"] = FALSE]
-                  /\ pc' = [pc EXCEPT !["unp"] = "wl0"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, wi, batch, 
-                       reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-un3 == /\ pc["unp"] = "un3"
-       /\ IF rv["unp"] # 0
-             THEN /\ unpFailed' = TRUE
-                  /\ IF FixLoop
-                        THEN /\ serverExit' = 1
-                        ELSE /\ TRUE
-                             /\ UNCHANGED serverExit
-                  /\ pc' = [pc EXCEPT !["unp"] = "unS"]
-             ELSE /\ IF FixLoop
-                        THEN /\ pc' = [pc EXCEPT !["unp"] = "unS"]
-                        ELSE /\ pc' = [pc EXCEPT !["unp"] = "unR"]
-                  /\ UNCHANGED << serverExit, unpFailed >>
-       /\ UNCHANGED << initState, unpStarted, unpDone, dropped, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, spins, viol, asked, 
-                       bad, taken, answered, undeliv, applied, sent, reaped, 
-                       rejected, stack, ifc, t, startErr, wi, batch, reap, cur, 
-                       rq, retry, auth, due, ck, cn, cgot, ci >>
-
-unF == /\ pc["unp"] = "unF"
-       /\ IF initState \in {"uninit", "privdone"}
-             THEN /\ initState' = "unpfail"
-             ELSE /\ TRUE
-                  /\ UNCHANGED initState
-       /\ pc' = [pc EXCEPT !["unp"] = "unR"]
-       /\ UNCHANGED << serverExit, unpStarted, unpDone, dropped, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, wi, 
-                       batch, reap, cur, rq, retry, auth, due, ck, cn, cgot, 
-                       ci >>
-
-unS == /\ pc["unp"] = "unS"
-       /\ IF lsock["unpriv"] = "listen"
-             THEN /\ lsock' = [lsock EXCEPT !["unpriv"] = "closed"]
-                  /\ srv' = [k \in ConnIds |->
-                             IF \E j \in DOMAIN backlog["unpriv"] : backlog["unpriv"][j] = k
-                             THEN "refused" ELSE srv[k]]
-                  /\ backlog' = [backlog EXCEPT !["unpriv"] = <<>>]
-             ELSE /\ TRUE
-                  /\ UNCHANGED << lsock, backlog, srv >>
-       /\ pc' = [pc EXCEPT !["unp"] = "unR"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, frame, targs, efd, thr, shut, joinMe, num, 
-                       owner, fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                       rootNow, rv, wfailed, monDone, unpFailed, spins, viol, 
-                       asked, bad, taken, answered, undeliv, applied, sent, 
-                       reaped, rejected, stack, ifc, t, startErr, wi, batch, 
-                       reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-unR == /\ pc["unp"] = "unR"
-       /\ frame' = [frame EXCEPT !["unpriv"] = "dead"]
-       /\ rv' = [rv EXCEPT !["unp"] = 0]
-       /\ unpDone' = TRUE
-       /\ pc' = [pc EXCEPT !["unp"] = "unZ"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, dropped, fin, exited, 
-                       lsock, backlog, targs, efd, thr, shut, joinMe, num, 
-                       owner, srv, fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                       rootNow, wfailed, monDone, unpFailed, spins, viol, 
-                       asked, bad, taken, answered, undeliv, applied, sent, 
-                       reaped, rejected, stack, ifc, t, startErr, wi, batch, 
-                       reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-unZ == /\ pc["unp"] = "unZ"
-       /\ TRUE
-       /\ pc' = [pc EXCEPT !["unp"] = "Done"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-punp == un0 \/ un4 \/ un1 \/ un2 \/ un3 \/ unF \/ unS \/ unR \/ unZ
-
-mo1 == /\ pc["mon"] = "mo1"
-       /\ IF initState # "uninit"
-             THEN /\ pc' = [pc EXCEPT !["mon"] = "moZ"]
-             ELSE /\ pc' = [pc EXCEPT !["mon"] = "mo2"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-mo2 == /\ pc["mon"] = "mo2"
-       /\ initState' = "privdone"
-       /\ monDone' = TRUE
-       /\ pc' = [pc EXCEPT !["mon"] = "moZ"]
-       /\ UNCHANGED << serverExit, unpStarted, unpDone, dropped, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, unpFailed, spins, viol, 
-                       asked, bad, taken, answered, undeliv, applied, sent, 
-                       reaped, rejected, stack, ifc, t, startErr, wi, batch, 
-                       reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-moZ == /\ pc["mon"] = "moZ"
-       /\ TRUE
-       /\ pc' = [pc EXCEPT !["mon"] = "Done"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-pmon == mo1 \/ mo2 \/ moZ
-
-en0 == /\ pc["env"] = "en0"
-       /\ IF Signal
-             THEN /\ serverExit' = 1
-             ELSE /\ TRUE
-                  /\ UNCHANGED serverExit
-       /\ pc' = [pc EXCEPT !["env"] = "enI"]
-       /\ UNCHANGED << initState, unpStarted, unpDone, dropped, fin, exited, 
-                       lsock, backlog, frame, targs, efd, thr, shut, joinMe, 
-                       num, owner, srv, fresh, peerRoot, cclosed, inq, rdshut, 
-                       outq, rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                       viol, asked, bad, taken, answered, undeliv, applied, 
-                       sent, reaped, rejected, stack, ifc, t, startErr, wi, 
-                       batch, reap, cur, rq, retry, auth, due, ck, cn, cgot, 
-                       ci >>
-
-enI == /\ pc["env"] = "enI"
-       /\ IF ~Finished
-             THEN /\ Idling
-                  /\ TRUE
-                  /\ pc' = [pc EXCEPT !["env"] = "enI"]
-             ELSE /\ pc' = [pc EXCEPT !["env"] = "Done"]
-       /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, dropped, 
-                       fin, exited, lsock, backlog, frame, targs, efd, thr, 
-                       shut, joinMe, num, owner, srv, fresh, peerRoot, cclosed, 
-                       inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                       unpFailed, spins, viol, asked, bad, taken, answered, 
-                       undeliv, applied, sent, reaped, rejected, stack, ifc, t, 
-                       startErr, wi, batch, reap, cur, rq, retry, auth, due, 
-                       ck, cn, cgot, ci >>
-
-penv == en0 \/ enI
-
-hs0(self) == /\ pc[self] = "hs0"
-             /\ thr[self] = "sched" \/ exited
-             /\ IF thr[self] # "sched"
-                   THEN /\ pc' = [pc EXCEPT ![self] = "hsZ"]
-                        /\ thr' = thr
-                   ELSE /\ IF shut[self]
-                              THEN /\ thr' = [thr EXCEPT ![self] = "exit"]
-                                   /\ pc' = [pc EXCEPT ![self] = "hsZ"]
-                              ELSE /\ thr' = [thr EXCEPT ![self] = "run"]
-                                   /\ pc' = [pc EXCEPT ![self] = "hs1"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, shut, joinMe, num, owner, srv, fresh, 
-                             peerRoot, cclosed, inq, rdshut, outq, rootNow, rv, 
-                             wfailed, monDone, unpFailed, spins, viol, asked, 
-                             bad, taken, answered, undeliv, applied, sent, 
-                             reaped, rejected, stack, ifc, t, startErr, wi, 
-                             batch, reap, cur, rq, retry, auth, due, ck, cn, 
-                             cgot, ci >>
-
-hs1(self) == /\ pc[self] = "hs1"
-             /\ viol' = (viol \cup UAF(ArgsGone(self) \/ ProtoGone(self)))
-             /\ IF lsock[Sock(self)] # "listen"
-                   THEN /\ pc' = [pc EXCEPT ![self] = "hsF"]
-                   ELSE /\ \/ /\ TRUE
-                              /\ pc' = [pc EXCEPT ![self] = "hsL"]
-                           \/ /\ FailEpoll
-                              /\ pc' = [pc EXCEPT ![self] = "hsF"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                             rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                             asked, bad, taken, answered, undeliv, applied, 
-                             sent, reaped, rejected, stack, ifc, t, startErr, 
-                             wi, batch, reap, cur, rq, retry, auth, due, ck, 
-                             cn, cgot, ci >>
-
-hsL(self) == /\ pc[self] = "hsL"
-             /\ IF serverExit = 0
-                   THEN /\ pc' = [pc EXCEPT ![self] = "hsW"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "hsX"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                             rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                             viol, asked, bad, taken, answered, undeliv, 
-                             applied, sent, reaped, rejected, stack, ifc, t, 
-                             startErr, wi, batch, reap, cur, rq, retry, auth, 
-                             due, ck, cn, cgot, ci >>
-
-hsW(self) == /\ pc[self] = "hsW"
-             /\ LET rdy == Ready(self, (num[self] < Cap \/ ~CapDisarm) /\ ~retry[self]) IN
-                  \/ /\ rdy # {}
-                     /\ batch' = [batch EXCEPT ![self] = rdy]
-                     /\ pc' = [pc EXCEPT ![self] = "hsE"]
-                     /\ UNCHANGED <<spins, retry>>
-                  \/ /\ FailEpoll
-                     /\ pc' = [pc EXCEPT ![self] = "hsF"]
-                     /\ UNCHANGED <<spins, batch, retry>>
-                  \/ /\ Idle /\ (Owned(self) # {} \/ serverExit # 0)
-                     /\ batch' = [batch EXCEPT ![self] = rdy \cup {Timer}]
-                     /\ pc' = [pc EXCEPT ![self] = "hsE"]
-                     /\ UNCHANGED <<spins, retry>>
-                  \/ /\ retry[self]
-                     /\ retry' = [retry EXCEPT ![self] = FALSE]
-                     /\ spins' = [spins EXCEPT ![self] = 0]
-                     /\ batch' = [batch EXCEPT ![self] = rdy]
-                     /\ pc' = [pc EXCEPT ![self] = "hsE"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                             rootNow, rv, wfailed, monDone, unpFailed, viol, 
-                             asked, bad, taken, answered, undeliv, applied, 
-                             sent, reaped, rejected, stack, ifc, t, startErr, 
-                             wi, reap, cur, rq, auth, due, ck, cn, cgot, ci >>
-
-hsE(self) == /\ pc[self] = "hsE"
-             /\ IF batch[self] # {}
-                   THEN /\ \E x \in batch[self]:
-                             IF x = Timer
-                                THEN /\ reap' = [reap EXCEPT ![self] = TRUE]
-                                     /\ batch' = [batch EXCEPT ![self] = batch[self] \ {x}]
-                                     /\ UNCHANGED << backlog, efd, num, owner, 
-                                                     srv, fresh, inq, wfailed, 
-                                                     spins, viol, taken, 
-                                                     rejected, cur, rq, retry >>
-                                ELSE /\ IF x = Efd
-                                           THEN /\ viol' = (viol \cup UAF(ArgsGone(self)))
-                                                /\ efd' = [efd EXCEPT ![self] = "open"]
-                                                /\ batch' = [batch EXCEPT ![self] = {}]
-                                                /\ UNCHANGED << backlog, num, 
-                                                                owner, srv, 
-                                                                fresh, inq, 
-                                                                wfailed, spins, 
-                                                                taken, 
-                                                                rejected, cur, 
-                                                                rq, retry >>
-                                           ELSE /\ IF x = Listen
-                                                      THEN /\ viol' = (viol \cup UAF(ProtoGone(self)))
-                                                           /\ IF num[self] >= Cap
-                                                                 THEN /\ spins' = [spins EXCEPT ![self] = IF spins[self] < 2
-                                                                                                          THEN spins[self] + 1 ELSE 2]
-                                                                      /\ UNCHANGED << backlog, 
-                                                                                      num, 
-                                                                                      owner, 
-                                                                                      srv, 
-                                                                                      fresh, 
-                                                                                      inq, 
-                                                                                      wfailed, 
-                                                                                      rejected, 
-                                                                                      retry >>
-                                                                 ELSE /\ IF backlog[Sock(self)] # <<>>
-                                                                            THEN /\ \/ /\ LET kk == Head(backlog[Sock(self)]) IN
-                                                                                            /\ backlog' = [backlog EXCEPT ![Sock(self)] = Tail(backlog[Sock(self)])]
-                                                                                            /\ owner' = [owner EXCEPT ![kk] = self]
-                                                                                            /\ srv' = [srv EXCEPT ![kk] = "open"]
-                                                                                            /\ fresh' = [fresh EXCEPT ![kk] = TRUE]
-                                                                                       /\ num' = [num EXCEPT ![self] = num[self] + 1]
-                                                                                       /\ spins' = [spins EXCEPT ![self] = 0]
-                                                                                       /\ UNCHANGED <<inq, wfailed, rejected, retry>>
-                                                                                    \/ /\ FdFull
-                                                                                       /\ spins' = [spins EXCEPT ![self] = IF spins[self] < 2
-                                                                                                                           THEN spins[self] + 1 ELSE 2]
-                                                                                       /\ IF FixSpin
-                                                                                             THEN /\ retry' = [retry EXCEPT ![self] = TRUE]
-                                                                                             ELSE /\ TRUE
-                                                                                                  /\ retry' = retry
-                                                                                       /\ UNCHANGED <<backlog, num, owner, srv, fresh, inq, wfailed, rejected>>
-                                                                                    \/ /\ FdFull \/ FailEpoll
-                                                                                       /\ LET kk == Head(backlog[Sock(self)]) IN
-                                                                                            /\ backlog' = [backlog EXCEPT ![Sock(self)] = Tail(backlog[Sock(self)])]
-                                                                                            /\ srv' = [srv EXCEPT ![kk] = "closed"]
-                                                                                            /\ inq' = [inq EXCEPT ![kk] = <<>>]
-                                                                                            /\ rejected' = (rejected \cup {kk})
-                                                                                       /\ \/ /\ FdFull
-                                                                                             /\ UNCHANGED wfailed
-                                                                                          \/ /\ FailEpoll
-                                                                                             /\ wfailed' = [wfailed EXCEPT ![self] = TRUE]
-                                                                                       /\ UNCHANGED <<num, owner, fresh, spins, retry>>
-                                                                            ELSE /\ TRUE
-                                                                                 /\ UNCHANGED << backlog, 
-                                                                                                 num, 
-                                                                                                 owner, 
-                                                                                                 srv, 
-                                                                                                 fresh, 
-                                                                                                 inq, 
-                                                                                                 wfailed, 
-                                                                                                 spins, 
-                                                                                                 rejected, 
-                                                                                                 retry >>
-                                                           /\ batch' = [batch EXCEPT ![self] = batch[self] \ {x}]
-                                                           /\ UNCHANGED << taken, 
-                                                                           cur, 
-                                                                           rq >>
-                                                      ELSE /\ IF cclosed[x] \/ inq[x] = <<>>
-                                                                 THEN /\ viol' = (viol \cup UAF(owner[x] # self))
-                                                                      /\ owner' = [owner EXCEPT ![x] = NoW]
-                                                                      /\ srv' = [srv EXCEPT ![x] = "closed"]
-                                                                      /\ inq' = [inq EXCEPT ![x] = <<>>]
-                                                                      /\ num' = [num EXCEPT ![self] = num[self] - 1]
-                                                                      /\ retry' = [retry EXCEPT ![self] = FALSE]
-                                                                      /\ spins' = [spins EXCEPT ![self] = 0]
-                                                                      /\ batch' = [batch EXCEPT ![self] = batch[self] \ {x}]
-                                                                      /\ UNCHANGED << fresh, 
-                                                                                      taken, 
-                                                                                      cur, 
-                                                                                      rq >>
-                                                                 ELSE /\ viol' = (viol \cup UAF(owner[x] # self))
-                                                                      /\ rq' = [rq EXCEPT ![self] = Head(inq[x])]
-                                                                      /\ taken' = (taken \cup {<<x, Head(inq[x])>>})
-                                                                      /\ inq' = [inq EXCEPT ![x] = Tail(inq[x])]
-                                                                      /\ fresh' = [fresh EXCEPT ![x] = TRUE]
-                                                                      /\ cur' = [cur EXCEPT ![self] = x]
-                                                                      /\ batch' = [batch EXCEPT ![self] = batch[self] \ {x}]
-                                                                      /\ UNCHANGED << num, 
-                                                                                      owner, 
-                                                                                      srv, 
-                                                                                      spins, 
-                                                                                      retry >>
-                                                           /\ UNCHANGED << backlog, 
-                                                                           wfailed, 
-                                                                           rejected >>
-                                                /\ efd' = efd
-                                     /\ reap' = reap
-                        /\ IF wfailed'[self]
-                              THEN /\ pc' = [pc EXCEPT ![self] = "hsF"]
-                              ELSE /\ IF cur'[self] # NoConn
-                                         THEN /\ pc' = [pc EXCEPT ![self] = "hsP"]
-                                         ELSE /\ pc' = [pc EXCEPT ![self] = "hsE"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "hsC"]
-                        /\ UNCHANGED << backlog, efd, num, owner, srv, fresh, 
-                                        inq, wfailed, spins, viol, taken, 
-                                        rejected, batch, reap, cur, rq, retry >>
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, frame, targs, thr, 
-                             shut, joinMe, peerRoot, cclosed, rdshut, outq, 
-                             rootNow, rv, monDone, unpFailed, asked, bad, 
-                             answered, undeliv, applied, sent, reaped, stack, 
-                             ifc, t, startErr, wi, auth, due, ck, cn, cgot, ci >>
-
-hsP(self) == /\ pc[self] = "hsP"
-             /\ viol' =     viol
-                        \cup UAF(ProtoGone(self) \/ owner[cur[self]] # self)
-                        \cup (IF ~dropped THEN {"ServedPrivileged"} ELSE {})
-                        \cup (IF fin THEN {"ServedAfterFini"} ELSE {})
-             /\ IF <<cur[self], rq[self]>> \in bad
-                   THEN /\ owner' = [owner EXCEPT ![cur[self]] = NoW]
-                        /\ srv' = [srv EXCEPT ![cur[self]] = "closed"]
-                        /\ inq' = [inq EXCEPT ![cur[self]] = <<>>]
-                        /\ num' = [num EXCEPT ![self] = num[self] - 1]
-                        /\ retry' = [retry EXCEPT ![self] = FALSE]
-                        /\ spins' = [spins EXCEPT ![self] = 0]
-                        /\ cur' = [cur EXCEPT ![self] = NoConn]
-                        /\ rq' = [rq EXCEPT ![self] = 0]
-                        /\ pc' = [pc EXCEPT ![self] = "hsE"]
-                        /\ auth' = auth
-                   ELSE /\ auth' = [auth EXCEPT ![self] = Sock(self) = "priv"
-                                                          /\ (peerRoot[cur[self]] \/ Mutant = "NoPrivCheck")]
-                        /\ pc' = [pc EXCEPT ![self] = "hsT"]
-                        /\ UNCHANGED << num, owner, srv, inq, spins, cur, rq, 
-                                        retry >>
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, fresh, peerRoot, 
-                             cclosed, rdshut, outq, rootNow, rv, wfailed, 
-                             monDone, unpFailed, asked, bad, taken, answered, 
-                             undeliv, applied, sent, reaped, rejected, stack, 
-                             ifc, t, startErr, wi, batch, reap, due, ck, cn, 
-                             cgot, ci >>
-
-hsT(self) == /\ pc[self] = "hsT"
-             /\ IF auth[self]
-                   THEN /\ applied' = (applied \cup {<<cur[self], rq[self]>>})
-                        /\ viol' = (viol \cup (IF ~rootNow[Client(cur[self])]
-                                               THEN {"PrivAtCall"} ELSE {}))
-                   ELSE /\ TRUE
-                        /\ UNCHANGED << viol, applied >>
-             /\ auth' = [auth EXCEPT ![self] = FALSE]
-             /\ \/ /\ cclosed[cur[self]] \/ Len(outq[cur[self]]) < SndBuf
-                   /\ IF cclosed[cur[self]]
-                         THEN /\ undeliv' = (undeliv \cup {<<cur[self], rq[self]>>})
-                              /\ owner' = [owner EXCEPT ![cur[self]] = NoW]
-                              /\ srv' = [srv EXCEPT ![cur[self]] = "closed"]
-                              /\ inq' = [inq EXCEPT ![cur[self]] = <<>>]
-                              /\ num' = [num EXCEPT ![self] = num[self] - 1]
-                              /\ retry' = [retry EXCEPT ![self] = FALSE]
-                              /\ spins' = [spins EXCEPT ![self] = 0]
-                              /\ UNCHANGED << outq, answered, sent >>
-                         ELSE /\ IF Mutant = "NoReply"
-                                    THEN /\ owner' = [owner EXCEPT ![cur[self]] = NoW]
-                                         /\ srv' = [srv EXCEPT ![cur[self]] = "closed"]
-                                         /\ inq' = [inq EXCEPT ![cur[self]] = <<>>]
-                                         /\ num' = [num EXCEPT ![self] = num[self] - 1]
-                                         /\ retry' = [retry EXCEPT ![self] = FALSE]
-                                         /\ spins' = [spins EXCEPT ![self] = 0]
-                                         /\ UNCHANGED << outq, answered, sent >>
-                                    ELSE /\ outq' = [outq EXCEPT ![cur[self]] = Append(outq[cur[self]], rq[self])]
-                                         /\ answered' = (answered \cup {<<cur[self], rq[self]>>})
-                                         /\ sent' = [sent EXCEPT ![cur[self]] = sent[cur[self]] + 1]
-                                         /\ UNCHANGED << num, owner, srv, inq, 
-                                                         spins, retry >>
-                              /\ UNCHANGED undeliv
-                \/ /\ ~cclosed[cur[self]] /\ Len(outq[cur[self]]) >= SndBuf
-                   /\ undeliv' = (undeliv \cup {<<cur[self], rq[self]>>})
-                   /\ IF FixLostReply
-                         THEN /\ owner' = [owner EXCEPT ![cur[self]] = NoW]
-                              /\ srv' = [srv EXCEPT ![cur[self]] = "closed"]
-                              /\ inq' = [inq EXCEPT ![cur[self]] = <<>>]
-                              /\ num' = [num EXCEPT ![self] = num[self] - 1]
-                              /\ retry' = [retry EXCEPT ![self] = FALSE]
-                              /\ spins' = [spins EXCEPT ![self] = 0]
-                         ELSE /\ TRUE
-                              /\ UNCHANGED << num, owner, srv, inq, spins, 
-                                              retry >>
-                   /\ UNCHANGED <<outq, answered, sent>>
-             /\ IF rdshut[cur[self]] /\ srv'[cur[self]] = "open"
-                   THEN /\ pc' = [pc EXCEPT ![self] = "hsD"]
-                        /\ UNCHANGED << cur, rq >>
-                   ELSE /\ cur' = [cur EXCEPT ![self] = NoConn]
-                        /\ rq' = [rq EXCEPT ![self] = 0]
-                        /\ pc' = [pc EXCEPT ![self] = "hsE"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, fresh, peerRoot, 
-                             cclosed, rdshut, rootNow, rv, wfailed, monDone, 
-                             unpFailed, asked, bad, taken, reaped, rejected, 
-                             stack, ifc, t, startErr, wi, batch, reap, due, ck, 
-                             cn, cgot, ci >>
-
-hsC(self) == /\ pc[self] = "hsC"
-             /\ IF reap[self] /\ FixIdle
-                   THEN /\ due' = [due EXCEPT ![self] = {k \in Owned(self) : ~fresh[k]}]
-                        /\ fresh' = [k \in ConnIds |->
-                                     IF k \in Owned(self) THEN FALSE ELSE fresh[k]]
-                        /\ UNCHANGED << num, owner, srv, inq, spins, reaped, 
-                                        retry >>
-                   ELSE /\ IF reap[self]
-                              THEN /\ LET idle == {k \in Owned(self) : ~fresh[k]} IN
-                                        /\ owner' = [k \in ConnIds |->
-                                                     IF k \in idle THEN NoW ELSE owner[k]]
-                                        /\ srv' = [k \in ConnIds |->
-                                                   IF k \in idle THEN "closed" ELSE srv[k]]
-                                        /\ inq' = [k \in ConnIds |->
-                                                   IF k \in idle THEN <<>> ELSE inq[k]]
-                                        /\ fresh' = [k \in ConnIds |->
-                                                     IF k \in Owned(self) THEN FALSE ELSE fresh[k]]
-                                        /\ num' = [num EXCEPT ![self] = num[self] - Cardinality(idle)]
-                                        /\ reaped' = (reaped \cup idle)
-                                        /\ IF idle # {}
-                                              THEN /\ retry' = [retry EXCEPT ![self] = FALSE]
-                                                   /\ spins' = [spins EXCEPT ![self] = 0]
-                                              ELSE /\ TRUE
-                                                   /\ UNCHANGED << spins, 
-                                                                   retry >>
-                              ELSE /\ TRUE
-                                   /\ UNCHANGED << num, owner, srv, fresh, inq, 
-                                                   spins, reaped, retry >>
-                        /\ due' = due
-             /\ reap' = [reap EXCEPT ![self] = FALSE]
-             /\ IF due'[self] = {}
-                   THEN /\ pc' = [pc EXCEPT ![self] = "hsL"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "hsR"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, peerRoot, cclosed, 
-                             rdshut, outq, rootNow, rv, wfailed, monDone, 
-                             unpFailed, viol, asked, bad, taken, answered, 
-                             undeliv, applied, sent, rejected, stack, ifc, t, 
-                             startErr, wi, batch, cur, rq, auth, ck, cn, cgot, 
-                             ci >>
-
-hsR(self) == /\ pc[self] = "hsR"
-             /\ IF due[self] # {}
-                   THEN /\ \E k \in due[self]:
-                             /\ viol' = (viol \cup UAF(owner[k] # self))
-                             /\ rdshut' = [rdshut EXCEPT ![k] = TRUE]
-                             /\ due' = [due EXCEPT ![self] = due[self] \ {k}]
-                             /\ cur' = [cur EXCEPT ![self] = k]
-                             /\ IF inq[k] # <<>>
-                                   THEN /\ rq' = [rq EXCEPT ![self] = Head(inq[k])]
-                                        /\ taken' = (taken \cup {<<k, Head(inq[k])>>})
-                                        /\ inq' = [inq EXCEPT ![k] = Tail(inq[k])]
-                                   ELSE /\ TRUE
-                                        /\ UNCHANGED << inq, taken, rq >>
-                        /\ IF rq'[self] # 0
-                              THEN /\ pc' = [pc EXCEPT ![self] = "hsP"]
-                              ELSE /\ pc' = [pc EXCEPT ![self] = "hsK"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "hsL"]
-                        /\ UNCHANGED << inq, rdshut, viol, taken, cur, rq, due >>
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, cclosed, outq, rootNow, rv, 
-                             wfailed, monDone, unpFailed, spins, asked, bad, 
-                             answered, undeliv, applied, sent, reaped, 
-                             rejected, stack, ifc, t, startErr, wi, batch, 
-                             reap, retry, auth, ck, cn, cgot, ci >>
-
-hsD(self) == /\ pc[self] = "hsD"
-             /\ IF inq[cur[self]] # <<>>
-                   THEN /\ rq' = [rq EXCEPT ![self] = Head(inq[cur[self]])]
-                        /\ taken' = (taken \cup {<<cur[self], Head(inq[cur[self]])>>})
-                        /\ inq' = [inq EXCEPT ![cur[self]] = Tail(inq[cur[self]])]
-                        /\ pc' = [pc EXCEPT ![self] = "hsP"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "hsK"]
-                        /\ UNCHANGED << inq, taken, rq >>
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, cclosed, rdshut, outq, rootNow, 
-                             rv, wfailed, monDone, unpFailed, spins, viol, 
-                             asked, bad, answered, undeliv, applied, sent, 
-                             reaped, rejected, stack, ifc, t, startErr, wi, 
-                             batch, reap, cur, retry, auth, due, ck, cn, cgot, 
-                             ci >>
-
-hsK(self) == /\ pc[self] = "hsK"
-             /\ owner' = [owner EXCEPT ![cur[self]] = NoW]
-             /\ srv' = [srv EXCEPT ![cur[self]] = "closed"]
-             /\ inq' = [inq EXCEPT ![cur[self]] = <<>>]
-             /\ num' = [num EXCEPT ![self] = num[self] - 1]
-             /\ retry' = [retry EXCEPT ![self] = FALSE]
-             /\ spins' = [spins EXCEPT ![self] = 0]
-             /\ reaped' = (reaped \cup {cur[self]})
-             /\ cur' = [cur EXCEPT ![self] = NoConn]
-             /\ rq' = [rq EXCEPT ![self] = 0]
-             /\ pc' = [pc EXCEPT ![self] = "hsR"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, fresh, peerRoot, 
-                             cclosed, rdshut, outq, rootNow, rv, wfailed, 
-                             monDone, unpFailed, viol, asked, bad, taken, 
-                             answered, undeliv, applied, sent, rejected, stack, 
-                             ifc, t, startErr, wi, batch, reap, auth, due, ck, 
-                             cn, cgot, ci >>
-
-hsF(self) == /\ pc[self] = "hsF"
-             /\ wfailed' = [wfailed EXCEPT ![self] = TRUE]
-             /\ batch' = [batch EXCEPT ![self] = {}]
-             /\ reap' = [reap EXCEPT ![self] = FALSE]
-             /\ due' = [due EXCEPT ![self] = {}]
-             /\ IF FixWorkerExit
-                   THEN /\ serverExit' = 1
-                   ELSE /\ TRUE
-                        /\ UNCHANGED serverExit
-             /\ pc' = [pc EXCEPT ![self] = "hsX"]
-             /\ UNCHANGED << initState, unpStarted, unpDone, dropped, fin, 
-                             exited, lsock, backlog, frame, targs, efd, thr, 
-                             shut, joinMe, num, owner, srv, fresh, peerRoot, 
-                             cclosed, inq, rdshut, outq, rootNow, rv, monDone, 
-                             unpFailed, spins, viol, asked, bad, taken, 
-                             answered, undeliv, applied, sent, reaped, 
-                             rejected, stack, ifc, t, startErr, wi, cur, rq, 
-                             retry, auth, ck, cn, cgot, ci >>
-
-hsX(self) == /\ pc[self] = "hsX"
-             /\ LET mine == Owned(self) IN
-                  /\ owner' = [k \in ConnIds |-> IF k \in mine THEN NoW ELSE owner[k]]
-                  /\ srv' = [k \in ConnIds |-> IF k \in mine THEN "closed" ELSE srv[k]]
-                  /\ inq' = [k \in ConnIds |-> IF k \in mine THEN <<>> ELSE inq[k]]
-             /\ num' = [num EXCEPT ![self] = 0]
-             /\ thr' = [thr EXCEPT ![self] = "idle"]
-             /\ pc' = [pc EXCEPT ![self] = "hsI"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, shut, joinMe, fresh, peerRoot, 
-                             cclosed, rdshut, outq, rootNow, rv, wfailed, 
-                             monDone, unpFailed, spins, viol, asked, bad, 
-                             taken, answered, undeliv, applied, sent, reaped, 
-                             rejected, stack, ifc, t, startErr, wi, batch, 
-                             reap, cur, rq, retry, auth, due, ck, cn, cgot, ci >>
-
-hsI(self) == /\ pc[self] = "hsI"
-             /\ shut[self]
-             /\ thr' = [thr EXCEPT ![self] = "exit"]
-             /\ pc' = [pc EXCEPT ![self] = "hsZ"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, shut, joinMe, num, owner, srv, fresh, 
-                             peerRoot, cclosed, inq, rdshut, outq, rootNow, rv, 
-                             wfailed, monDone, unpFailed, spins, viol, asked, 
-                             bad, taken, answered, undeliv, applied, sent, 
-                             reaped, rejected, stack, ifc, t, startErr, wi, 
-                             batch, reap, cur, rq, retry, auth, due, ck, cn, 
-                             cgot, ci >>
-
-hsZ(self) == /\ pc[self] = "hsZ"
-             /\ TRUE
-             /\ pc' = [pc EXCEPT ![self] = "Done"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                             rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                             viol, asked, bad, taken, answered, undeliv, 
-                             applied, sent, reaped, rejected, stack, ifc, t, 
-                             startErr, wi, batch, reap, cur, rq, retry, auth, 
-                             due, ck, cn, cgot, ci >>
-
-wk(self) == hs0(self) \/ hs1(self) \/ hsL(self) \/ hsW(self) \/ hsE(self)
-               \/ hsP(self) \/ hsT(self) \/ hsC(self) \/ hsR(self)
-               \/ hsD(self) \/ hsK(self) \/ hsF(self) \/ hsX(self)
-               \/ hsI(self) \/ hsZ(self)
-
-cl0(self) == /\ pc[self] = "cl0"
-             /\ IF ci[self] < MaxConn
-                   THEN /\ lsock[Target(self)] # "none" \/ exited
-                        /\ IF lsock[Target(self)] = "listen" /\ Permitted(self)
-                              THEN /\ LET kk == <<self, ci[self] + 1>> IN
-                                        /\ backlog' = [backlog EXCEPT ![Target(self)] = Append(backlog[Target(self)], kk)]
-                                        /\ srv' = [srv EXCEPT ![kk] = "backlog"]
-                                        /\ peerRoot' = [peerRoot EXCEPT ![kk] = rootNow[self]]
-                                        /\ ck' = [ck EXCEPT ![self] = kk]
-                                   /\ ci' = [ci EXCEPT ![self] = ci[self] + 1]
-                                   /\ pc' = [pc EXCEPT ![self] = "cl1"]
-                              ELSE /\ pc' = [pc EXCEPT ![self] = "clZ"]
-                                   /\ UNCHANGED << backlog, srv, peerRoot, ck, 
-                                                   ci >>
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "clZ"]
-                        /\ UNCHANGED << backlog, srv, peerRoot, ck, ci >>
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, frame, targs, efd, 
-                             thr, shut, joinMe, num, owner, fresh, cclosed, 
-                             inq, rdshut, outq, rootNow, rv, wfailed, monDone, 
-                             unpFailed, spins, viol, asked, bad, taken, 
-                             answered, undeliv, applied, sent, reaped, 
-                             rejected, stack, ifc, t, startErr, wi, batch, 
-                             reap, cur, rq, retry, auth, due, cn, cgot >>
-
-cl1(self) == /\ pc[self] = "cl1"
-             /\ \/ /\ cn[self] < MaxReq /\ cn[self] - cgot[self] < Pipe /\ ~Gone(ck[self])
-                      /\ ~rdshut[ck[self]]
-                   /\ inq' = [inq EXCEPT ![ck[self]] = Append(inq[ck[self]], cn[self] + 1)]
-                   /\ asked' = (asked \cup {<<ck[self], cn[self] + 1>>})
-                   /\ \/ /\ TRUE
-                         /\ bad' = bad
-                      \/ /\ BadReq
-                         /\ bad' = (bad \cup {<<ck[self], cn[self] + 1>>})
-                   /\ cn' = [cn EXCEPT ![self] = cn[self] + 1]
-                   /\ pc' = [pc EXCEPT ![self] = "cl1"]
-                   /\ UNCHANGED <<cclosed, outq, rootNow, viol, cgot>>
-                \/ /\ outq[ck[self]] # <<>>
-                   /\ viol' = (viol \cup (IF Head(outq[ck[self]]) # cgot[self] + 1
-                                          THEN {"OutOfStep"} ELSE {}))
-                   /\ outq' = [outq EXCEPT ![ck[self]] = Tail(outq[ck[self]])]
-                   /\ cgot' = [cgot EXCEPT ![self] = cgot[self] + 1]
-                   /\ pc' = [pc EXCEPT ![self] = "cl1"]
-                   /\ UNCHANGED <<cclosed, inq, rootNow, asked, bad, cn>>
-                \/ /\ cn[self] < MaxReq /\ cn[self] - cgot[self] < Pipe /\ ~Gone(ck[self])
-                      /\ rdshut[ck[self]]
-                   /\ cclosed' = [cclosed EXCEPT ![ck[self]] = TRUE]
-                   /\ outq' = [outq EXCEPT ![ck[self]] = <<>>]
-                   /\ pc' = [pc EXCEPT ![self] = "clN"]
-                   /\ UNCHANGED <<inq, rootNow, viol, asked, bad, cn, cgot>>
-                \/ /\ Gone(ck[self]) /\ outq[ck[self]] = <<>>
-                   /\ pc' = [pc EXCEPT ![self] = "clN"]
-                   /\ UNCHANGED <<cclosed, inq, outq, rootNow, viol, asked, bad, cn, cgot>>
-                \/ /\ ClientClose \/ (cn[self] = MaxReq /\ cgot[self] = cn[self])
-                   /\ cclosed' = [cclosed EXCEPT ![ck[self]] = TRUE]
-                   /\ outq' = [outq EXCEPT ![ck[self]] = <<>>]
-                   /\ pc' = [pc EXCEPT ![self] = "clN"]
-                   /\ UNCHANGED <<inq, rootNow, viol, asked, bad, cn, cgot>>
-                \/ /\ self \in DropUid /\ rootNow[self]
-                   /\ rootNow' = [rootNow EXCEPT ![self] = FALSE]
-                   /\ pc' = [pc EXCEPT ![self] = "cl1"]
-                   /\ UNCHANGED <<cclosed, inq, outq, viol, asked, bad, cn, cgot>>
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, rdshut, rv, wfailed, monDone, 
-                             unpFailed, spins, taken, answered, undeliv, 
-                             applied, sent, reaped, rejected, stack, ifc, t, 
-                             startErr, wi, batch, reap, cur, rq, retry, auth, 
-                             due, ck, ci >>
-
-clN(self) == /\ pc[self] = "clN"
-             /\ ck' = [ck EXCEPT ![self] = NoConn]
-             /\ cn' = [cn EXCEPT ![self] = 0]
-             /\ cgot' = [cgot EXCEPT ![self] = 0]
-             /\ pc' = [pc EXCEPT ![self] = "cl0"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                             rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                             viol, asked, bad, taken, answered, undeliv, 
-                             applied, sent, reaped, rejected, stack, ifc, t, 
-                             startErr, wi, batch, reap, cur, rq, retry, auth, 
-                             due, ci >>
-
-clZ(self) == /\ pc[self] = "clZ"
-             /\ TRUE
-             /\ pc' = [pc EXCEPT ![self] = "Done"]
-             /\ UNCHANGED << initState, serverExit, unpStarted, unpDone, 
-                             dropped, fin, exited, lsock, backlog, frame, 
-                             targs, efd, thr, shut, joinMe, num, owner, srv, 
-                             fresh, peerRoot, cclosed, inq, rdshut, outq, 
-                             rootNow, rv, wfailed, monDone, unpFailed, spins, 
-                             viol, asked, bad, taken, answered, undeliv, 
-                             applied, sent, reaped, rejected, stack, ifc, t, 
-                             startErr, wi, batch, reap, cur, rq, retry, auth, 
-                             due, ck, cn, cgot, ci >>
-
-cl(self) == cl0(self) \/ cl1(self) \/ clN(self) \/ clZ(self)
-
-(* Allow infinite stuttering to prevent deadlock on termination. *)
-Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
-               /\ UNCHANGED vars
-
-Next == pmain \/ punp \/ pmon \/ penv
-           \/ (\E self \in ProcSet: workerloop(self))
-           \/ (\E self \in Workers: wk(self))
-           \/ (\E self \in Clients: cl(self))
-           \/ Terminating
-
-Spec == /\ Init /\ [][Next]_vars
-        /\ WF_vars(pmain) /\ WF_vars(workerloop("main"))
-        /\ WF_vars(punp) /\ WF_vars(workerloop("unp"))
-        /\ WF_vars(pmon)
-        /\ WF_vars(penv)
-        /\ \A self \in Workers : WF_vars(wk(self))
-        /\ \A self \in Clients : WF_vars(cl(self))
-
-Termination == <>(\A self \in ProcSet: pc[self] = "Done")
-
 \* END TRANSLATION
 
 -----------------------------------------------------------------------------

@@ -247,9 +247,10 @@ file `tests/tla/<model>.tla` with its configurations in the directory
 algorithm; `tests/tla/check.py` translates them in a temporary copy and
 checks the models and configurations given as arguments or, if none is
 given, all configurations. Configurations marked with a line `\* Slow` are
-omitted from a model unless `--all` is given. The script accepts a
-configuration when TLC finds no error or when it finds exactly the violation
-that the line `\* Expect:` of the configuration names. The check `tla` of the
+omitted from a model unless `--all` is given. The exit status and diagnostic
+of TLC must both indicate success or the violation named by `\* Expect:` in
+the configuration. If the configuration gives a `\* Witness:` pattern, the
+counterexample must also match it. The check `tla` of the
 Nix flake runs the script on every configuration not marked slow:
 
 ```sh

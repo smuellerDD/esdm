@@ -1566,21 +1566,22 @@
             fuzz_replay = self.packages.${system}.esdm-fuzz;
 
             # The TLA+ models of tests/tla, model checked with TLC by
-            # tests/tla/check.sh, without the configurations marked slow.
-            # pcal translates a model in place, so they run from a copy.
+            # tests/tla/check.py, without the configurations marked slow.
             tla =
               pkgs.runCommand "esdm-tla"
                 {
-                  nativeBuildInputs = [ pkgs.tlaplus18 ];
+                  nativeBuildInputs = [
+                    pkgs.python3
+                    pkgs.tlaplus18
+                  ];
                   src = ./tests/tla;
                 }
                 ''
-                  cp -r $src tla
-                  chmod -R u+w tla
                   export HOME=$TMPDIR
                   w=''${NIX_BUILD_CORES:-0}
                   [ "$w" -gt 0 ] || w=auto
-                  TLC_WORKERS=$w sh tla/check.sh >check.log 2>&1 || {
+                  python3 -B $src/test_check.py
+                  TLC_WORKERS=$w python3 $src/check.py >check.log 2>&1 || {
                     cat check.log
                     exit 1
                   }
@@ -3019,6 +3020,15 @@
             shellHook = docFontEnv + ''
               unset SOURCE_DATE_EPOCH
             '';
+          };
+
+          # pcal and tlc of the check tla, for tests/tla/check.py:
+          #   nix develop .#tla
+          tla = pkgs.mkShell {
+            packages = [
+              pkgs.python3
+              pkgs.tlaplus18
+            ];
           };
         };
 
