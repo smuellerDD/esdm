@@ -542,10 +542,14 @@ ssize_t esdm_rpcc_get_random_bytes_pr_noblock(uint8_t *buf, size_t buflen);
 ssize_t esdm_rpcc_get_random_bytes_pr_noblock_int(uint8_t *buf, size_t buflen,
 						  void *int_data);
 
+/* Shared by esdm.h and esdm_rpc_client.h. */
+#ifndef ESDM_GET_SEED_FLAGS_DEFINED
+#define ESDM_GET_SEED_FLAGS_DEFINED
 enum esdm_get_seed_flags {
 	ESDM_GET_SEED_NONBLOCK = 0x0001, /**< Do not block the call */
 	ESDM_GET_SEED_FULLY_SEEDED = 0x0002, /**< DRNG is fully seeded */
 };
+#endif
 
 /**
  * @brief RPC-version of esdm_get_seed

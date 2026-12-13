@@ -26,6 +26,8 @@
 #include <unistd.h>
 
 #include "env.h"
+/* Both installed APIs use the same seed flags. */
+#include "../../esdm/esdm.h"
 #include "esdm_rpc_client.h"
 #include "test_pertubation.h"
 

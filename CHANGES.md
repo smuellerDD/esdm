@@ -258,6 +258,8 @@ updated together:
     return -EPERM. An empty directory at the name of a semaphore is removed
 
 * libesdm:
+  - Fix: esdm.h and esdm_rpc_client.h can be included together without
+    declaring the seed flags twice
   - A process forked from one that runs the ESDM gets no output: every call
     for random data or a seed fails with -EOPNOTSUPP in the child, which
     initializes the ESDM itself if it needs it
