@@ -151,10 +151,9 @@ static void usage(void)
 #endif
 #ifdef ESDM_SERVER_EGD
 	fprintf(stderr,
-		"\t-E --egd_socket_pr <PATH>\tThe same, but serving the prediction\n");
-	fprintf(stderr,
-		"\t\t\tresistance generator - the EGD protocol cannot select it\n");
-	fprintf(stderr, "\t\t\tper request, so it gets a socket of its own\n");
+		"\t-E --egd_socket_pr <PATH>\tServe original EGD reads with\n"
+		"\t\t\tprediction resistance on socket PATH. ESDM commands\n"
+		"\t\t\t0xe0 and 0xe1 request it on either socket. 0xe2 does not.\n");
 #endif
 	fprintf(stderr,
 		"\t   --es_ext <PATH>\tRead the external entropy source of the\n"

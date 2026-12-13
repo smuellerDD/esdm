@@ -152,9 +152,9 @@ $ esdm-server [OPTION]...
       build without `esdm-server-rpc` serves the socket of
       `esdm-server-egd-socket-path` without the option. Refused by a build
       without `esdm-server-egd`.],
-    [`-E`, `--egd_socket_pr` _PATH_], [The same, served by the prediction
-      resistance #ac("DRNG") (section @sec:usage-egd-pr); disabled by default
-      in every build. Refused by a build without `esdm-server-egd`.],
+    [`-E`, `--egd_socket_pr` _PATH_], [Serve the original #ac("EGD") reads
+      with prediction resistance (section @sec:usage-egd-pr). Disabled by
+      default in every build. Refused by a build without `esdm-server-egd`.],
     [`--es_ext` _PATH_], [Read the external entropy source of the provider on
       the Unix domain socket _PATH_ (section @sec:ext-es); default
       `es_ext_path`, empty. Refused by a build without `es_ext`.],

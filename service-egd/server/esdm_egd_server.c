@@ -216,7 +216,7 @@ struct esdm_egd_listener {
 	 */
 	bool systemd_socket;
 
-	/* Serve from esdm_get_random_bytes_pr() rather than _full()? */
+	/* Use prediction resistance for the original EGD reads. */
 	bool prediction_resistance;
 };
 

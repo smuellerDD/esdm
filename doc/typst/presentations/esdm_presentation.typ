@@ -1124,9 +1124,8 @@
       #set text(size: t-small)
       - The protocol of the Entropy Gathering Daemon on a Unix domain
         socket, enabled at runtime
-      - It has no prediction resistance per request: a second socket serves
-        the prediction resistance DRNG
-      - Commands of the ESDM for what EGD cannot express
+      - Original EGD reads use prediction resistance on the second socket
+      - The ESDM commands 0xe0 and 0xe1 request it on either socket
       - Clients: `libesdm_egd_client`, the OpenSSL EGD providers,
         `esdm_cdev`, libgcrypt
     ],

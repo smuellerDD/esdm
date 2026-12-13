@@ -57,12 +57,11 @@ int esdm_egd_server_enable(const char *socket_path);
 /**
  * @brief Enable the prediction resistance variant of the EGD interface
  *
- * The EGD protocol cannot ask for prediction resistance per request, so it is a
- * property of the socket: every request on this second one is served from
- * esdm_get_random_bytes_pr() rather than esdm_get_random_bytes_full(). That
- * generator delivers no more than the entropy sources just produced, so answers
- * take as long as collecting that entropy does. Everything stated at
- * esdm_egd_server_enable() applies here too; the two sockets are independent.
+ * The original EGD reads 0x01 and 0x02 and bulk reads of 0x01 use
+ * esdm_get_random_bytes_pr_noblock() on this socket. Commands 0xe0 and
+ * 0xe1 request prediction resistance on either socket. Command 0xe2 and
+ * bulk reads of 0xe2 use the ordinary generator on either socket.
+ * The two sockets can be enabled independently.
  *
  * @param [in] socket_path Path of the Unix domain socket to create
  *

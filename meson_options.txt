@@ -974,10 +974,10 @@ option('esdm-server-egd-socket-path', type: 'string', value: '/run/esdm-egd.sock
 option('esdm-server-egd-pr-socket-path', type: 'string', value: '/run/esdm-egd-pr.socket',
        description: '''Path of the optional prediction resistance EGD socket
 
-       Counterpart of esdm-server-egd-socket-path serving the prediction
-       resistance generator. The EGD protocol cannot ask for prediction
-       resistance per request, so it is a property of the socket: everything
-       arriving here is answered from esdm_get_random_bytes_pr().
+       On this socket, reads 0x01 and 0x02 and bulk reads of 0x01 use
+       the prediction resistance generator. The ESDM commands 0xe0 and
+       0xe1 request prediction resistance on either socket. Command 0xe2
+       and bulk reads of 0xe2 use the ordinary generator on both sockets.
        ''')
 
 option('esdm-server-rpc-path-privileged', type: 'string', value: '/run',
