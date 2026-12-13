@@ -35,29 +35,29 @@ and
 .BR __real_getentropy ()
 available for the original kernel behaviour.
 .PP
-Should the ESDM be unreachable or not answer within a few seconds, the call
-falls back to the
+If the ESDM is unreachable or times out, requests for random bytes fall
+back to the
 .BR getrandom (2)
-system call, so preloading the library cannot leave a program without random
-data. PID 1 and processes that embed libesdm, such as
+system call. PID 1 and processes that embed libesdm, such as
 .BR esdm\-server (8),
-always use the system call.
+use the system call directly for random bytes.
+.B GRND_SEED
+has no kernel equivalent. Such requests never fall back to the kernel
+and fail with
+.B EOPNOTSUPP
+in processes that bypass the ESDM.
 .SH FLAGS
-The
-.I flags
-argument of
-.BR getrandom (2)
-keeps its usual meaning:
 .B GRND_NONBLOCK
-does not wait for the ESDM to be seeded but fails with
+requests a nonblocking read. For ordinary and prediction\-resistant reads,
 .B EAGAIN
-as long as it is not - also for a request of no bytes, which reports the
-readiness as with the system call,
+indicates that no bytes are ready, including for a readiness probe of zero
+bytes.
 .B GRND_RANDOM
-selects the prediction\-resistance generator, and
+selects the prediction\-resistance generator.
 .B GRND_INSECURE
-accepts data from a not fully seeded state. Two additional flags reach the
-parts of the ESDM the system call has no equivalent for:
+requests an ordinary read without waiting for seeding. If the ESDM is not
+operational, the kernel handles the request with the original flags.
+Two additional flags select ESDM seed operations.
 .TP
 .B GRND_SEED
 (0x0010) Return seed material taken directly from the entropy sources rather

@@ -67,7 +67,12 @@ form with a NULL
 .SS Obtaining random data
 .TP
 .BI "ssize_t esdm_rpcc_get_random_bytes(uint8_t *" buf ", size_t " buflen ");"
-Random data without a guarantee that the ESDM is fully seeded.
+Request random bytes without waiting for seeding. A nonempty request returns
+.B \-EOPNOTSUPP
+while the ESDM is not operational. If every DRNG awaits a reseed, the
+call returns the number of bytes already generated or
+.B \-EAGAIN
+if there are none.
 .TP
 .BI "ssize_t esdm_rpcc_get_random_bytes_full(uint8_t *" buf ", size_t " buflen ");"
 Random data, blocking until the ESDM is fully seeded.

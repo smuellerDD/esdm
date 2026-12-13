@@ -27,8 +27,7 @@ is for building a daemon like
 itself, or for a self\-contained application that deliberately runs its own
 ESDM.
 .PP
-Symbols are versioned. The supported API described here is exported under the
-version node
+The public symbols are versioned under
 .BR LIBESDM_1.0 .
 Symbols carrying the
 .B LIBESDM_PRIVATE_1.0
@@ -105,7 +104,12 @@ can be a multiple of 4 GiB on systems with a 64\-bit
 Check the number of bytes returned before using the buffer.
 .TP
 .BI "ssize_t esdm_get_random_bytes(uint8_t *" buf ", size_t " nbytes ");"
-Random data without a guarantee that the ESDM is fully seeded.
+Request random bytes without waiting for seeding. A nonempty request returns
+.B \-EOPNOTSUPP
+while the ESDM is not operational. If every DRNG awaits a reseed, the
+call returns the number of bytes already generated or
+.B \-EAGAIN
+if there are none.
 .TP
 .BI "ssize_t esdm_get_random_bytes_full(uint8_t *" buf ", size_t " nbytes ");"
 Random data, blocking until the ESDM is fully seeded.

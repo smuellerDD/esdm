@@ -75,12 +75,12 @@ int esdm_init_monitor(void (*priv_init_completion)(void));
 void esdm_fini(void);
 
 /**
- * @brief esdm_get_random_bytes() - Provider of cryptographic strong random
- * numbers without a guarantee of the ESDM being properly seeded
+ * @brief esdm_get_random_bytes() - Request random bytes without waiting
+ * for seeding.
  *
- * It provides access to the full functionality of ESDM including the
- * switchable DRNG support, that may support other DRNGs such as the SP800-90A
- * DRBG.
+ * A nonempty request returns -EOPNOTSUPP while the ESDM is not operational.
+ * If all DRNGs await a reseed, it returns the number of bytes already
+ * generated or -EAGAIN if there are none.
  *
  * @buf: buffer to store the random bytes
  * @nbytes: size of the buffer

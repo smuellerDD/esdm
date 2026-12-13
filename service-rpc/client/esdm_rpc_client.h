@@ -460,8 +460,8 @@ ssize_t esdm_rpcc_get_random_bytes_pr_int(uint8_t *buf, size_t buflen,
  * This call uses the unprivileged RPC endpoint of the ESDM server. It therefore
  * can be invoked by any user.
  *
- * This function never blocks and therefore provides no guarantee whether the
- * DRNG is seeded or the initial seed level stipulated by SP800-90C is reached.
+ * The server does not wait for seeding. A nonempty request returns
+ * -EOPNOTSUPP while the ESDM is not operational.
  *
  * @param [out] buf Buffer to be filled with random bits.
  * @param [in] buflen Size of the buffer to be filled.
