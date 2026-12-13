@@ -987,13 +987,13 @@ static uint32_t esdm_aux_get_pool(struct esdm_aux_pool *pool, uint8_t *outbuf,
 			return 0;
 		}
 
-		esdm_logger(
-			LOGGER_DEBUG, LOGGER_C_ES,
-			"obtained %u bits of entropy from the blocks of the aux pool, %u bits remaining\n",
-			seed_ent_bits, pool->blocks_ent_bits);
-
 		returned_ent_bits += seed_ent_bits;
 	}
+
+	esdm_logger(
+		LOGGER_DEBUG, LOGGER_C_ES,
+		"obtained %u bits of entropy from the blocks of the aux pool, %u bits remaining\n",
+		returned_ent_bits, pool->blocks_ent_bits);
 
 	return returned_ent_bits;
 }
