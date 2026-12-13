@@ -123,11 +123,12 @@ Request the data from the prediction\-resistance generator, which reseeds from
 the entropy sources for every request.
 .TP
 .B \-\-timeout\-msec " \fIMSEC\fR"
-Bound
-.B \-\-get\-random
-by a timeout of
+For
+.BR \-\-get\-random ,
+apply a timeout of
 .I MSEC
-milliseconds instead of blocking indefinitely.
+milliseconds to each request of up to 8192 bytes. A larger read can take
+longer than one timeout.
 .TP
 .B \-\-allow\-unseeded
 Let
