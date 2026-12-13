@@ -585,10 +585,10 @@ details.
 `common/meson.build` passes it to the code as a define of `config.h`; a
 source file that only the option needs is added in its `meson.build` when
 the option is enabled, as `esdm/meson.build` does for the entropy sources.
-`doc/tools/gen_meson_options.py` then updates the reference of chapter
-@sec:build-options; its `--check` and `doc/tools/check_identifiers.py` fail
-when the documentation names an option that does not exist or the reference
-is not current.
+Run `doc/tools/gen_meson_options.py` to update the reference of chapter
+@sec:build-options and the excerpts in the slides. Its `--check` detects
+stale output. `doc/tools/check_identifiers.py` checks that the options
+named in the documentation exist.
 
 == Debugging <sec:debugging>
 

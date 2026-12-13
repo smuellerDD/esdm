@@ -2721,11 +2721,14 @@
             pname = "esdm-doc";
             inherit (self.packages.${system}.esdm) version;
             src = lib.fileset.toSource {
-              root = ./doc;
+              root = ./.;
               fileset = lib.fileset.unions [
                 ./doc/typst
-                ./doc/tools/check_palette.py
-                ./doc/tools/gray_svg.py
+                ./meson_options.txt
+                # Inputs of check_identifiers.py and the documentation tools.
+                (lib.fileset.fileFilter (file:
+                  lib.any file.hasExt [ "c" "h" "in" "build" "py" ]
+                ) ./.)
               ];
             };
             nativeBuildInputs = docTools;
@@ -2734,8 +2737,7 @@
               ${docEnv}
               cores=$NIX_BUILD_CORES
               [ "$cores" -gt 0 ] || cores=$(nproc)
-              # meson.build is not in the source: the version comes from here.
-              make -C typst -j"$cores" DRAWIO_SERIAL=1 VERSION=${version} \
+              make -C doc/typst -j"$cores" DRAWIO_SERIAL=1 VERSION=${version} \
                 OUT="$out/share/doc/esdm"
               runHook postBuild
             '';

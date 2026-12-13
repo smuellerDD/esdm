@@ -25,9 +25,9 @@ source (section @sec:tool-esdm-server). The call that overrides the entropy
 rates works only in a build with `testmode` or of the build type `debug`\; any
 other build answers it with `-EOPNOTSUPP`.
 
-The reference below is generated from `meson_options.txt` by
-`doc/tools/gen_meson_options.py`; its check (`make check-options` in
-`doc/typst`, run by #ac("CI")) fails when the two differ. Color marks the type of an
-option and whether its default enables.
+`doc/tools/gen_meson_options.py` generates this reference and the excerpts
+in the slides from `meson_options.txt`. The Nix build and #ac("CI") run
+`make check-options` in `doc/typst` to detect stale output. Color marks the
+type of an option and whether it is enabled by default.
 
 #include "build-options-list.typ"
