@@ -369,22 +369,17 @@ static struct esdm_cdev_conn *esdm_cdev_conn_get(void)
 
 	/*
 	 * finish_wait(), and a wakeup for the next waiter in two cases, so
-	 * that no waiter is left asleep next to a free connection with nobody
-	 * on the way to it.
+	 * that no waiter is left asleep next to a free connection.
 	 *
 	 * A wakeup taken since the last prepare may be for another freed
 	 * connection than the one taken, if any: it is passed on.
 	 *
-	 * A waiter that leaves with a connection wakes the next one. The scan
-	 * of esdm_cdev_conn_try() is not atomic: a connection may be freed
-	 * behind the scan of a waiter, and the wakeup for it go to another
-	 * waiter, which takes the connection the first one is about to look
-	 * at. The first one would then sleep next to the freed connection
-	 * until the next release or its timeout. The waiter woken here looks
-	 * again; if it finds nothing, it sleeps again, at the end of the
-	 * queue, and wakes nobody: a release costs two wakeups at most while
-	 * requests wait, and no wakeup begets another without a connection
-	 * taken.
+	 * A waiter that leaves with a connection wakes the next one: the scan
+	 * of esdm_cdev_conn_try() is not atomic, so a connection freed behind
+	 * a waiter's scan may have its wakeup go to another waiter, which
+	 * takes the connection the first one is about to look at. The waiter
+	 * woken here looks again and, finding nothing, sleeps at the end of
+	 * the queue and wakes nobody: a release costs two wakeups at most.
 	 */
 	__set_current_state(TASK_RUNNING);
 	spin_lock_irq(&esdm_cdev_conn_wait.lock);

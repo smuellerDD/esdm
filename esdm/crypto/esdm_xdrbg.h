@@ -75,20 +75,17 @@ extern "C" {
 #define ESDM_XDRBG_V_SIZE 64
 
 /*
- * Security strength of the XDRBG-256 in bits. A DRBG that serves as
- * conditioning component outputs no more than its security strength per
- * reseed (FIPS 140-3 IG D.K resolution 5), and its output has full entropy up
- * to that length only (resolution 19): it is the most one extraction of a pool
- * - one esdm_xdrbg_extract() - emits and is credited with. A pool generates a
- * longer output in blocks, each one by an extraction of its own.
+ * Security strength of the XDRBG-256 in bits: the most one
+ * esdm_xdrbg_extract() of a pool emits and is credited with. A DRBG serving
+ * as conditioning component outputs no more per reseed (FIPS 140-3 IG D.K
+ * resolution 5) and has full entropy up to that length only (resolution 19).
  */
 #define ESDM_XDRBG_SECURITY_STRENGTH_BITS 256
 
 /*
- * Entropy in bits the extractions of a pool deliver for the @ent_bits bits of
- * entropy it collected: each extraction credits at most the security strength
- * and spends on top of what it credits the @osr_bits bits of the SP800-90C
- * oversampling of a conditioning component (0 without it).
+ * Entropy in bits the extractions of a pool deliver for @ent_bits bits it
+ * collected: each credits at most the security strength and spends @osr_bits
+ * on top, the SP800-90C oversampling of a conditioning component (or 0).
  */
 static inline uint32_t esdm_xdrbg_extractable_bits(uint32_t ent_bits,
 						   uint32_t osr_bits)

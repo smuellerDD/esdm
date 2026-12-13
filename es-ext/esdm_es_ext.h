@@ -166,12 +166,11 @@ struct esdm_es_ext_server;
  * Creates the socket file @socket_path with mode @mode - replacing a socket
  * there, but no other file - and calls the @init callback. The ESDM connects
  * with its privileges dropped (user nobody by default). The file has the user
- * and the group of the caller: with the mode 0660, which the provider programs
- * of the ESDM use, the ESDM connects when it runs with that group
- * (esdm-server --groupname) or the socket is given a group of the ESDM
- * (esdm_es_ext_server_set_group()). A mode that lets every user connect leaves
- * it to esdm_es_ext_server_allow_uid() who is served, and every user can
- * occupy the backlog the ESDM connects through.
+ * and the group of the caller: with the mode 0660 of the ESDM's provider
+ * programs, the ESDM has to run with that group (esdm-server --groupname) or
+ * the socket be given a group of the ESDM (esdm_es_ext_server_set_group()).
+ * With a mode open to every user, esdm_es_ext_server_allow_uid() alone limits
+ * who is served, and every user can occupy the backlog.
  *
  * @param [in] plugin Callbacks to serve, referenced until
  *		      esdm_es_ext_server_free()
@@ -205,9 +204,8 @@ int esdm_es_ext_server_allow_uid(struct esdm_es_ext_server *server, uid_t uid);
 /**
  * @brief Give the socket file to the group @gid
  *
- * In place of the group of the caller, which the file has from
- * esdm_es_ext_server_alloc(): for the mode 0660 and a group the ESDM runs
- * with. The caller has to be a member of the group or hold CAP_CHOWN -
+ * In place of the group of the caller, for the mode 0660 and a group the ESDM
+ * runs with. The caller has to be a member of the group or hold CAP_CHOWN, see
  * chown(2).
  *
  * @param [in] server The server

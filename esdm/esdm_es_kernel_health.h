@@ -27,20 +27,15 @@
 #include "esdm_es_ioctl.h"
 
 /*
- * The state of the SP800-90B health tests of an entropy source of the kernel
- * module esdm_es - the interrupt and the scheduler entropy source - as the
- * module reports it with ESDM_IRQ_HEALTH / ESDM_SCHED_HEALTH: the error
- * status of SP800-90B section 4.3 requirement 2, of which the ESDM is the
- * consuming application.
+ * SP800-90B health test state of an entropy source of the kernel module
+ * esdm_es, as reported with ESDM_IRQ_HEALTH / ESDM_SCHED_HEALTH: the error
+ * status of SP800-90B section 4.3 requirement 2, the ESDM being the consuming
+ * application.
  *
- * @known: the module reported a state. False until the first report and for
- *	   a module that does not have the IOCTL: the ESDM then knows what it
- *	   knew before the IOCTL existed, the entropy the source delivers.
- * @unsupported: the module does not have the IOCTL, which is not issued
- *		 again on this descriptor.
+ * @known: the module reported a state; false before that or without the IOCTL
+ * @unsupported: no such IOCTL, not issued again on this descriptor
  * @state: ESDM_ES_HEALTH_*, valid if @known
- * @failures: health test failures since the module was loaded, valid if
- *	      @known
+ * @failures: health test failures since module load, valid if @known
  */
 struct esdm_kernel_health {
 	bool known;
@@ -53,9 +48,8 @@ struct esdm_kernel_health {
 void esdm_kernel_health_reset(struct esdm_kernel_health *health);
 
 /*
- * Take a state the module reported and log what changed since the last one:
- * a failure, the permanent failure, the return to operation - each once, not
- * with every report.
+ * Take a reported state and log what changed - a failure, the permanent
+ * failure, the return to operation - each once.
  *
  * @return true if the state or the number of failures changed
  */
@@ -64,22 +58,20 @@ bool esdm_kernel_health_update(struct esdm_kernel_health *health,
 			       const char *name);
 
 /*
- * Read the state from the module with the IOCTL @ioctl_cmd on @fd and take
- * it with esdm_kernel_health_update(). A module without the IOCTL leaves the
- * state unknown.
+ * Read the state with the IOCTL @ioctl_cmd on @fd and take it with
+ * esdm_kernel_health_update(). Without the IOCTL the state stays unknown.
  */
 void esdm_kernel_health_poll(struct esdm_kernel_health *health, int fd,
 			     unsigned long ioctl_cmd, const char *name);
 
-/* The name of a state in the status, NULL for a value this ESDM does not know */
+/* The name of a state in the status, NULL for an unknown value */
 const char *esdm_kernel_health_state_name(uint32_t state);
 
 /*
- * Write the ->state_json of the entropy source: the JSON object @kernel_json
- * the module rendered, with the members health_state, health_test_failures
- * and permanent_failure added if the state is known. The latter two have the
- * names and the meaning of the eBPF entropy sources. With an unknown state,
- * or a @kernel_json that is no JSON object, the result is @kernel_json.
+ * Write the ->state_json of the entropy source: the JSON object @kernel_json of
+ * the module, plus health_state, health_test_failures and permanent_failure
+ * (the latter two as for the eBPF entropy sources). With an unknown state, or a
+ * @kernel_json that is no JSON object, the result is @kernel_json.
  */
 void esdm_kernel_health_state_json(const struct esdm_kernel_health *health,
 				   const char *kernel_json, char *buf,

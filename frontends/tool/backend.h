@@ -27,15 +27,13 @@
 #include <time.h>
 
 /*
- * The interface of the esdm-server the tool works over. The commands of the
- * tool call the functions below, and one backend implements them:
+ * The interface of the esdm-server the tool works over. One backend implements
+ * the functions below:
  *
- * backend_rpc.c	the RPC interface through libesdm_rpc_client - every
- *			function is the esdm_rpcc_*() call of its name, repeated
- *			where that call was interrupted
- * backend_egd.c	the EGD interface through libesdm_egd_client, in a build
- *			without the RPC interface - what the EGD protocol with
- *			the extensions of the ESDM can express
+ * backend_rpc.c	libesdm_rpc_client - the esdm_rpcc_*() call of the same
+ *			name, repeated when interrupted
+ * backend_egd.c	libesdm_egd_client, in a build without the RPC
+ *			interface - what EGD with ESDM extensions can express
  *
  * They return what the RPC client library returns: 0 or the number of bytes on
  * success, a negative errno otherwise.
@@ -45,9 +43,9 @@
 extern const size_t tool_be_max_data;
 
 /*
- * What the commands the backend cannot carry out need and the build lacks, or
- * NULL for a backend that carries out every command. With it set, the functions
- * marked "may be missing" below return -EOPNOTSUPP.
+ * What the build lacks for the commands the backend cannot carry out, NULL if
+ * there are none. If set, the functions marked "may be missing" below return
+ * -EOPNOTSUPP.
  */
 const char *tool_be_missing(void);
 

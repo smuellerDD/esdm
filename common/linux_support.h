@@ -73,17 +73,12 @@ unsigned int linux_term_signals(int *sigs);
  *
  * @param [in] fwd_signals Signals the supervisor forwards to the daemon -
  *	       every signal the daemon handles. The daemon must install its
- *	       handlers for them before this call: the kernel drops a signal
- *	       sent to a PID namespace init from outside that has no handler
- *	       for it. The supervisor forwards the remaining signals a handler
- *	       can catch and a process ends by as well, as it would die from
- *	       one it does not forward and leave the daemon unsupervised. Only
- *	       a signal it cannot catch, as SIGKILL, ends it before the daemon:
- *	       the daemon then receives SIGTERM, the parent-death signal. A
- *	       change of its user or group ID clears that setting: the daemon
- *	       calls linux_pidns_arm_parent_death() after its last one, or
- *	       keeps a thread in linux_pidns_watch_supervisor() if it goes on
- *	       changing them.
+ *	       handlers before this call: the kernel drops a signal sent from
+ *	       outside to a PID namespace init without a handler for it. If
+ *	       the supervisor is killed, the daemon receives SIGTERM, the
+ *	       parent-death signal. A change of its user or group ID clears
+ *	       that: see linux_pidns_arm_parent_death() and
+ *	       linux_pidns_watch_supervisor().
  * @param [in] nr_fwd_signals Number of entries in fwd_signals.
  * @param [in] supervisor_exit_cb Optional callback (may be NULL) the
  *	       supervisor invokes - with its retained privileges - after the
@@ -95,14 +90,12 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 /**
  * @brief Have the kernel send SIGTERM when the PID namespace supervisor ends.
  *
- * For the daemon linux_isolate_namespace_prefork() returned in, which armed
- * the signal once; nothing is done in a process without supervisor. To be
- * called again after a change of the user or group ID, which clears the
- * setting in every thread, and by a thread that lives as long as the daemon:
- * the setting ends with the thread that made it. A supervisor that ended
- * before the call is noticed, the daemon then sends the signal to itself. As
- * init of its namespace the daemon receives SIGTERM only with a handler for
- * it installed.
+ * linux_isolate_namespace_prefork() arms the signal once; a no-op without
+ * supervisor. Call again after a change of the user or group ID, which clears
+ * the setting in every thread, from a thread that lives as long as the daemon:
+ * the setting ends with the thread that made it. If the supervisor ended
+ * already, the daemon signals itself. As namespace init it receives SIGTERM
+ * only with a handler installed.
  */
 void linux_pidns_arm_parent_death(void);
 /**

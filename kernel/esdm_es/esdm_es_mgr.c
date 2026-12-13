@@ -89,9 +89,8 @@ struct esdm_es_file {
 };
 
 /*
- * The system events reported to the ESDM, each counted since the module was
- * loaded, and those waiting for the next one. Not tied to an entropy source:
- * a module built without any still reports them.
+ * The system events reported to the ESDM, counted since the module was loaded,
+ * and those waiting for the next one. Not tied to an entropy source.
  */
 static atomic_t esdm_es_events[ESDM_ES_EVENT_LAST];
 static DECLARE_WAIT_QUEUE_HEAD(esdm_es_events_wait);

@@ -143,13 +143,12 @@ static bool esdm_testing_store(struct esdm_testing *data, u64 value, u32 *boot)
 	raw_spin_lock_irqsave(&data->lock, flags);
 
 	/*
-	 * The ring is filled once per run, from its reset on: a value beyond
-	 * that is not recorded - the caller then processes the event as if
-	 * the interface were off - instead of overwriting one the reader has
-	 * not copied yet, which would break the run of consecutive values.
-	 * This also disables the boot time testing. No printk: this runs
-	 * from the hooks with the raw lock held, and a console wake-up would
-	 * re-enter the hook on this CPU.
+	 * The ring is filled once per run: a value beyond that is not recorded
+	 * (the caller processes the event as if the interface were off)
+	 * rather than overwriting one the reader has not copied yet, which
+	 * would break the run of consecutive values. This also disables the
+	 * boot time testing. No printk: this runs from the hooks with the raw
+	 * lock held, and a console wake-up would re-enter the hook on this CPU.
 	 */
 	if (((u32)atomic_read(&data->rb_writer)) >=
 	    ESDM_TESTING_RINGBUFFER_SIZE) {
@@ -312,9 +311,8 @@ static int esdm_testing_extract_user(struct file *file, char __user *buf,
 		}
 
 		/*
-		 * Each call of the reader resets the ring and collects anew:
-		 * it is handed one run at most, and the values of two calls
-		 * are not consecutive.
+		 * Each reader call resets the ring: at most one run, and the
+		 * values of two calls are not consecutive.
 		 */
 		i = min_t(size_t, nbytes, ESDM_TESTING_RUN_BYTES);
 		i = reader(tmp_aligned, i);

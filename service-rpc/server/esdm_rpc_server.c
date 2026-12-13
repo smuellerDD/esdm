@@ -71,10 +71,9 @@
 #include "esdm_ppoll.h"
 
 /*
- * This file is the engine of the esdm-server - its start, the privilege drop,
- * its interfaces, its end - and the transport of the RPC interface. A build
- * without the RPC interface (meson option esdm-server-rpc) leaves out the
- * transport, everything within ESDM_SERVER_RPC, and keeps the engine.
+ * The engine of the esdm-server (start, privilege drop, interfaces, end) and
+ * the transport of the RPC interface. A build without the meson option
+ * esdm-server-rpc leaves out the transport: everything within ESDM_SERVER_RPC.
  */
 #ifdef ESDM_SERVER_RPC
 
@@ -152,7 +151,7 @@ static atomic_int esdm_rpcs_unpriv_init_ret = 0;
 /*
  * esdm_rpcs_unpriv_init() has not returned yet. esdm_rpc_server_fini() waits
  * for it before joining the pool: the join flags the worker slots that thread
- * may still wait for in thread_start(), and waits for that thread.
+ * may still wait for in thread_start().
  */
 static atomic_bool esdm_rpcs_unpriv_running = false;
 #endif /* ESDM_SERVER_RPC */
@@ -166,11 +165,9 @@ static atomic_int server_exit = 0;
 /*
  * Remove a potentially left-over old Unix Domain socket.
  *
- * The socket is checked and removed relative to a descriptor of its
- * directory: the name is looked up in the same directory each time, whatever
- * happens to the path that leads to it meanwhile. It is removed only if it is
- * a socket, nobody listens on it, and it still is the same file after the
- * connection attempt.
+ * It is looked up relative to a descriptor of its directory, so the path
+ * leading there cannot change under it, and removed only if it is a socket,
+ * nobody listens on it, and it still is the same file after the connect.
  */
 void esdm_server_remove_stale_socket(const char *path, int socktype)
 {
@@ -277,16 +274,11 @@ static int esdm_rpcs_write_data(struct esdm_rpcs_connection *rpc_conn,
 					      .events = POLLOUT };
 			int poll_ret = esdm_ppoll_ms(&pfd, 1, TIMEOUT_MS);
 
-			/* writeable again, or a signal: retry */
 			if ((poll_ret > 0 && pfd.revents & POLLOUT) ||
 			    (poll_ret < 0 && errno == EINTR))
 				continue;
 
-			/*
-			 * The connection is lost, the client does not read or
-			 * the poll failed - the EAGAIN of the write says none
-			 * of that.
-			 */
+			/* Report why: the EAGAIN of the write does not say */
 			if (poll_ret > 0)
 				err = EPIPE;
 			else
@@ -760,24 +752,19 @@ static void esdm_rpcs_close_conn(struct esdm_rpcs_worker *worker,
 /*
  * Close a connection the idle timer found unused for an interval.
  *
- * The client may have written a request since epoll_wait() returned, and may
- * write one until the descriptor is closed: closed with it, the request would
- * be lost and the client left to send it again, which it does not for a
- * request that must not run twice. Hence the read side is shut down first.
- * From then on a write of the client fails with EPIPE, upon which it connects
- * anew and nothing is lost, while what it wrote before stays readable and is
- * served before the connection goes. No look at the socket short of that (a
- * poll(), a read()) closes the gap up to the close().
+ * The client may write a request until the descriptor is closed; closed with
+ * it, the request is lost, and the client does not resend one that must not
+ * run twice. Hence the read side is shut down first: a later write fails with
+ * EPIPE and the client reconnects, while what it wrote before stays readable
+ * and is served. A poll() or read() before the close() would leave the gap.
  */
 static void esdm_rpcs_close_idle_conn(struct esdm_rpcs_worker *worker,
 				      struct esdm_rpcs_connection *rpc_conn)
 {
 	/*
-	 * Serve what was written before the shutdown - a client that pipelines
-	 * may have queued more than one request. Nothing joins the queue any
-	 * more: the loop ends with the EOF behind the last request, which
-	 * esdm_rpcs_process() refuses, or with a reply that cannot be
-	 * delivered.
+	 * Serve what was written before the shutdown, possibly several
+	 * pipelined requests. The loop ends with the EOF, which
+	 * esdm_rpcs_process() refuses, or with an undeliverable reply.
 	 */
 	if (!shutdown(rpc_conn->child_fd, SHUT_RD)) {
 		while (!esdm_rpcs_read(rpc_conn))
@@ -1106,11 +1093,9 @@ out:
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC, "Exiting worker thread\n");
 
 	/*
-	 * A worker that leaves on a failure ends the server, as a worker that
-	 * failed to start does: the interface would keep listening with fewer
-	 * workers, the privileged one with none, and its clients would wait in
-	 * the backlog. esdm_rpcs_workerloop() returns the error once every
-	 * worker is joined.
+	 * A failing worker ends the server, as one that failed to start does:
+	 * its interface would otherwise keep listening with too few workers.
+	 * esdm_rpcs_workerloop() returns the error once all are joined.
 	 */
 	if (ret) {
 		esdm_logger(LOGGER_ERR, LOGGER_C_RPC,
@@ -1189,7 +1174,6 @@ static int esdm_rpcs_workerloop(struct esdm_rpcs *proto)
 			    proto->privileged ? "" : "un", t);
 		ret = thread_start(esdm_rpcs_handler, &threads[t], 0, NULL);
 		if (ret) {
-			/* An interface short of workers ends the server */
 			esdm_logger(
 				LOGGER_ERR, LOGGER_C_RPC,
 				"Starting RPC worker thread %u failed: %d\n", t,
@@ -1511,10 +1495,7 @@ out:
 			     esdm_rpcs_state_unpriv_failed);
 		thread_wake_all(&esdm_rpc_thread_init_wait);
 	} else if (ret) {
-		/*
-		 * Failed while serving: end the server rather than run without
-		 * this interface - esdm_rpcs_interfaces_init() returns ret.
-		 */
+		/* Fails the server: esdm_rpcs_interfaces_init() returns ret */
 		atomic_store(&esdm_rpcs_unpriv_init_ret, ret);
 		esdm_rpc_server_signal_exit();
 	}
@@ -1687,26 +1668,20 @@ out:
 #else /* ESDM_SERVER_RPC */
 
 /*
- * Initialize the interfaces of a server without the RPC interface: the EGD
- * interface is the only one, served by its worker. The current thread, which
- * serves the privileged RPC interface otherwise, has nothing to serve and is
- * the main loop that waits for the request to exit.
+ * Without the RPC interface the EGD worker serves the only interface; the
+ * current thread just waits for the request to exit.
  */
 static int esdm_rpcs_interfaces_init(const char *username,
 				     const char *groupname)
 {
 	int ret;
 
-	/*
-	 * Obtain the EGD sockets while the privileges to bind them and to make
-	 * them accessible to all users are still held.
-	 */
+	/* Bind the EGD sockets while the privileges for it are still held */
 	CKINT(esdm_egd_server_socket_init());
 
 	if (atomic_load(&server_exit) != 0)
 		goto out;
 
-	/* Permanently drop all privileges */
 	CKINT(drop_privileges_permanent(username ? username : "nobody",
 					groupname ? groupname : NULL));
 
@@ -1715,10 +1690,7 @@ static int esdm_rpcs_interfaces_init(const char *username,
 
 	atomic_store(&esdm_rpc_init_state, esdm_rpcs_state_perm_dropped);
 
-	/*
-	 * Started only now so that all handling of the data the clients supply
-	 * happens unprivileged.
-	 */
+	/* Only now, so that all client supplied data is handled unprivileged */
 	CKINT(esdm_egd_server_start());
 
 	systemd_notify_status("ESDM ready, all sockets allocated");
@@ -1912,12 +1884,9 @@ void esdm_rpc_server_cleanup(void)
 #endif
 
 	/*
-	 * The EGD sockets are either bound by the server or handed over by
-	 * systemd socket activation. esdm_egd_server_cleanup() decides for
-	 * each of them and leaves a socket of systemd in place, so it is
-	 * called outside of the check above. The --keep_ipc request is still
-	 * honored: it is evaluated for all IPC objects at the top of this
-	 * function.
+	 * esdm_egd_server_cleanup() decides per EGD socket and leaves one of
+	 * systemd in place, so it is called outside of the check above;
+	 * --keep_ipc is evaluated at the top of this function.
 	 */
 	esdm_egd_server_cleanup();
 

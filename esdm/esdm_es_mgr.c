@@ -236,10 +236,7 @@ int esdm_es_mgr_monitor_initialize(void (*priv_init_completion)(void))
 {
 	bool priv_init_completed = false;
 
-	/*
-	 * The monitor always runs: the auxiliary pool, which is always
-	 * active, has a round in it (esdm_aux_monitor()).
-	 */
+	/* Always runs: the auxiliary pool needs it, see esdm_aux_monitor() */
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_ES,
 		    "Full entropy monitor started\n");
 
@@ -596,10 +593,9 @@ bool esdm_fully_seeded(bool do_full_init, uint32_t collected_entropy,
 }
 
 /*
- * Do collections like @eb bring a seeding closer to the fully seeded level of
- * esdm_fully_seeded()? The emergency reseeding of esdm_drng_seed_es() adds up
- * collections while this holds and returns otherwise, so it cannot go on
- * without an end over sources that never meet the rule.
+ * Do collections like @eb bring a seeding closer to esdm_fully_seeded()? The
+ * emergency reseeding of esdm_drng_seed_es() adds up collections only while
+ * this holds, so it ends over sources that never meet the rule.
  *
  * Any source that delivered counts, except for the NTG.1 initial seeding,
  * where only the jitter RNG does - see esdm_ntg1_jent_seeded().
@@ -739,21 +735,18 @@ void esdm_set_write_wakeup_bits(uint32_t val)
 		return;
 
 	/*
-	 * Cap at what the auxiliary pool can actually hold - all
-	 * ESDM_NUM_AUX_BLOCKS blocks of it, which is what esdm_set_wakeup_bits()
-	 * initializes this variable to. Capping at one digest, the size of a
-	 * single block, clamped every caller to 1/ESDM_NUM_AUX_BLOCKS of what it
-	 * asked for: the default read back from esdm_get_write_wakeup_bits()
-	 * could not be restored, and esdm_need_entropy() - hence the
-	 * /dev/random write poll - reported satisfied far too early.
+	 * Cap at what the auxiliary pool can hold - all ESDM_NUM_AUX_BLOCKS
+	 * blocks, which is what esdm_set_wakeup_bits() initializes this
+	 * variable to. A cap at one block would not let the default be
+	 * restored, and esdm_need_entropy() - hence the /dev/random write
+	 * poll - would report satisfied far too early.
 	 */
 	esdm_write_wakeup_bits = min_uint32(val, esdm_avail_poolsize_aux());
 
 	/*
-	 * The threshold is one side of esdm_need_entropy(): moving it changes
-	 * the need without any change of the pool, so publish it here, as the
-	 * pool does after its changes. Nothing is evaluated before the status
-	 * segment exists.
+	 * Moving the threshold changes esdm_need_entropy() without any change
+	 * of the pool, so publish it here. Nothing is evaluated before the
+	 * status segment exists.
 	 */
 	esdm_shm_status_set_need_entropy();
 }

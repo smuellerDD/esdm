@@ -132,10 +132,7 @@ void esdm_gcd_add_value(u64 time)
 
 		/*  Adjust all deltas by the observed (small) common factor. */
 		esdm_gcd_set_check(gcd);
-		/*
-		 * Back to the initial value, so that a recalculation after a
-		 * reset uses the full window again.
-		 */
+		/* So that a recalculation after a reset uses the full window */
 		atomic_set(&esdm_gcd_history_ptr, -1);
 	}
 }

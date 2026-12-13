@@ -1015,9 +1015,10 @@ static void test_privileged_ioctls(void)
  *
  * Both are machine-global names, so this test creates them in an IPC namespace
  * of its own (see tests/test_ipc_ns.c). What matters is that a segment nobody
- * is attached to is used as found, never removed: it may be the one a starting
- * server is about to attach, and a segment without the ready version is one no
- * server publishes to, for which poll() follows the kernel's device.
+ * is attached to is used if root or this user created it, never removed: it
+ * may be the one a starting server is about to attach, and a segment without
+ * the ready version is one no server publishes to, for which poll() follows
+ * the kernel's device.
  */
 static void test_shm_status(void)
 {

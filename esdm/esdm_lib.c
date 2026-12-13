@@ -199,9 +199,8 @@ int esdm_init_monitor(void (*priv_init_completion)(void))
 	esdm_selftest_periodic_start();
 
 	/*
-	 * The system events of the kernel module esdm_es, if it is loaded:
-	 * here, as the device is opened with the privileges that
-	 * priv_init_completion() ends.
+	 * Before priv_init_completion(): opening the device of the kernel
+	 * module esdm_es, if loaded, takes the privileges it ends.
 	 */
 	esdm_es_events_start();
 

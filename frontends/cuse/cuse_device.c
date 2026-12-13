@@ -62,17 +62,10 @@ static char *mount_dst = NULL;
 static struct esdm_shm_status *esdm_cuse_shm_status = NULL;
 static atomic_llong next_fh = 1;
 
-/*
- * The suspend generation of the status segment this daemon has acted on. The
- * segment's counter is shared with the other CUSE daemon and never cleared by
- * a reader: each daemon wakes its pollers once per generation it has not seen.
- */
+/* Last suspend generation acted on; the shared counter is never cleared */
 static atomic_uint esdm_cuse_suspend_seen = 0;
 
-/*
- * Is there a suspend notification the poll checker has yet to act on? The
- * generation this is answered with is handed out, if asked for.
- */
+/* A suspend notification the poll checker has yet to act on? */
 static bool esdm_cuse_suspend_pending(unsigned int *suspend_gen)
 {
 	unsigned int gen = atomic_load(&esdm_cuse_shm_status->suspend_gen);
@@ -219,8 +212,7 @@ static void esdm_cuse_shm_status_down(void)
 	}
 
 	/*
-	 * No server publishes its status: poll() follows the kernel's device
-	 * meanwhile, which posts nothing, so look again every second.
+	 * No server status: nothing posts the semaphore, look again in a second
 	 */
 	if (!esdm_cuse_shm_status_avail()) {
 		nanosleep(&ts, NULL);
@@ -561,10 +553,9 @@ void esdm_cuse_read_internal(fuse_req_t req, size_t size, off_t off,
 		esdm_cuse_unpriv_call_end();
 
 		/*
-		 * Nothing at hand: /dev/random before the ESDM is operational,
-		 * or every DRNG awaits its reseed - wait for that. /dev/urandom
-		 * keeps its getter, whose -EOPNOTSUPP reads the kernel's device
-		 * below once the ESDM is not operational any more.
+		 * Not operational yet (/dev/random) or every DRNG awaits its
+		 * reseed: wait. /dev/urandom keeps its getter, whose
+		 * -EOPNOTSUPP reads the kernel's device below.
 		 */
 		if (ret == -EAGAIN) {
 			/* As the kernel's device, never wait with O_NONBLOCK */
@@ -1094,10 +1085,7 @@ static void esdm_cuse_get_pollmask(unsigned int *outmask,
 		return;
 
 	if (!esdm_cuse_shm_status_avail()) {
-		/*
-		 * No server publishes its status: reads and writes use the
-		 * kernel's device, so poll() follows it.
-		 */
+		/* No server status: poll() follows the kernel's device */
 		*outmask = esdm_cuse_fallback_pollmask(ESDM_POLL_READER |
 						       ESDM_POLL_WRITER);
 	} else {
@@ -1112,12 +1100,10 @@ static void esdm_cuse_get_pollmask(unsigned int *outmask,
 
 	/*
 	 * Simply wake the poller no matter what it waits for. The suspend
-	 * generation is NOT marked as seen here: doing so as a side effect of
-	 * reading the mask would let whichever caller reads it first consume
-	 * the event, so pollers already parked in the checker's list would
-	 * never be woken. The checker marks it once, after it has evaluated
-	 * every registered poll handle against it (see
-	 * esdm_cuse_poll_checker()).
+	 * generation is NOT marked as seen here: whichever caller reads the
+	 * mask first would consume the event, and pollers parked in the
+	 * checker's list would never be woken. The checker marks it, see
+	 * esdm_cuse_poll_checker().
 	 */
 	if (esdm_cuse_suspend_pending(suspend_gen))
 		*outmask |= ESDM_POLL_READER | ESDM_POLL_WRITER;
@@ -1160,9 +1146,8 @@ void esdm_cuse_poll(fuse_req_t req, struct fuse_file_info *fi,
 	fuse_reply_poll(req, mask);
 
 	/*
-	 * The kernel sends no handle when nobody waited on the file. Such a
-	 * poll must not replace the registration of a waiter that registered
-	 * meanwhile: a NULL handle wakes nobody.
+	 * Without a waiter the kernel sends no handle: do not replace the
+	 * registration of one that registered meanwhile.
 	 */
 	if (!ph)
 		return;
@@ -1209,11 +1194,8 @@ void esdm_cuse_poll(fuse_req_t req, struct fuse_file_info *fi,
 				 * state became ready between the mask snapshot
 				 * above and this registration, deliver it now
 				 * instead of waiting for the next state change.
-				 * So for a suspend notification newer than the
-				 * one the reply was made with: the poll checker
-				 * may have acted on it meanwhile, when this
-				 * handle was not in its list, and the mask does
-				 * not show it any more.
+				 * Likewise for a suspend notification the poll
+				 * checker marked as seen meanwhile.
 				 */
 				esdm_cuse_get_pollmask(&recheck, &recheck_gen);
 				esdm_cuse_set_pollmask(events, &recheck);
@@ -1284,11 +1266,9 @@ static int esdm_cuse_poll_checker(void __unused *unused)
 
 		/*
 		 * Mark the generation captured above as seen only now - every
-		 * poll handle in the list has just been woken by it. A
-		 * notification that arrived since is a newer generation and
-		 * posts the status semaphore, so it is not lost; the segment
-		 * is not written, as the other CUSE daemon reads the same
-		 * counter.
+		 * poll handle in the list has just been woken by it. A later
+		 * notification is a newer generation and posts the status
+		 * semaphore, so it is not lost.
 		 */
 		if (esdm_cuse_shm_status)
 			atomic_store(&esdm_cuse_suspend_seen, suspend_gen);
@@ -1439,12 +1419,10 @@ static int esdm_cuse_process_arg(void *data, const char *arg, int key,
 }
 
 /*
- * How many worker threads libfuse may start to serve the device. A read
- * waiting for the ESDM holds its worker, and every other request, an interrupt
- * or a privileged ioctl included, waits for a free one: the default of libfuse
- * 3.12, 10, let as many blocking readers stall the device. Workers are started
- * on demand, so the limit only bounds what a flood of such readers costs; idle
- * ones beyond ESDM_CUSE_IDLE_THREADS end again.
+ * Worker threads libfuse may start. A read waiting for the ESDM holds its
+ * worker, so with the default of libfuse 3.12, 10, as many blocking readers
+ * stall every other request, interrupts and privileged ioctls included. Workers
+ * start on demand; idle ones beyond ESDM_CUSE_IDLE_THREADS end again.
  */
 #define ESDM_CUSE_MAX_THREADS 1024
 #define ESDM_CUSE_IDLE_THREADS 10

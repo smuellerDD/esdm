@@ -486,10 +486,9 @@ int esdm_egd_server_socket_init(void)
 
 #ifndef ESDM_SERVER_RPC
 	/*
-	 * A server built without the RPC interface has no other one. It is
-	 * given the default socket where it was given none, see
-	 * ESDM_EGD_DEFAULT_SOCKET, so that this only happens when systemd
-	 * started it with sockets none of which is an EGD one.
+	 * A server built without the RPC interface has no other one and
+	 * defaults to ESDM_EGD_DEFAULT_SOCKET, so this only happens when
+	 * systemd handed over sockets none of which is an EGD one.
 	 */
 	if (!esdm_egd_server_active()) {
 		esdm_logger(
@@ -1536,9 +1535,8 @@ static int esdm_egd_read(struct esdm_egd_conn *conn)
 
 	/*
 	 * While a request is deferred or parked, a response is on its way out
-	 * or the buffer is full, do not read further: the pending data stays in
-	 * the socket buffer, which applies backpressure to the client instead
-	 * of requiring unbounded buffering here.
+	 * or the buffer is full, do not read further: the data left in the
+	 * socket buffer applies backpressure instead of unbounded buffering.
 	 */
 	if (conn->deferred || conn->parked || esdm_egd_out_pending(conn) ||
 	    conn->in_len >= sizeof(conn->in))
@@ -1546,10 +1544,9 @@ static int esdm_egd_read(struct esdm_egd_conn *conn)
 
 	/*
 	 * One recv() per event: the descriptor is level-triggered, so epoll
-	 * reports what is left in the next round, after the other clients.
-	 * Reading until EAGAIN let a client sending faster than the worker
-	 * processes hold the worker for good. recv() for symmetry with the
-	 * send() of the response.
+	 * reports the rest in the next round, after the other clients.
+	 * Reading until EAGAIN would let a fast sender hold the worker for
+	 * good. recv() for symmetry with the send() of the response.
 	 */
 	do {
 		received = recv(conn->fd, conn->in + conn->in_len,
@@ -1961,9 +1958,8 @@ out:
 	atomic_store(&esdm_egd_worker_ret, ret);
 #ifndef ESDM_SERVER_RPC
 	/*
-	 * The only interface of this build: a server without it serves nobody,
-	 * so that a failure of the worker ends it, as a failure of an RPC
-	 * worker does.
+	 * The only interface of this build: a failure of the worker ends the
+	 * server, as a failure of an RPC worker does.
 	 */
 	if (ret)
 		esdm_rpc_server_signal_exit();

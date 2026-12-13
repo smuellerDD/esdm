@@ -64,10 +64,9 @@ struct esdm_drng {
 	atomic_llong seed_generation;
 
 	/*
-	 * Number of resets of this DRNG, changed under its lock. A seeding
-	 * that collects without the lock reads it before the collection and
-	 * under the lock: entropy collected before a reset is given no credit
-	 * after it, see esdm_reset().
+	 * Number of resets of this DRNG, changed under its lock. A seeding that
+	 * collects without the lock compares it before and after: entropy
+	 * collected before a reset gets no credit, see esdm_reset().
 	 */
 	atomic_ullong reset_generation;
 

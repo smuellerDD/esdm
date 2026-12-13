@@ -170,8 +170,7 @@ int esdm_egd_fuzz_stream(bool prediction_resistance, int out_fd,
 
 /*
  * A build without the EGD interface (meson option esdm-server-egd): the socket
- * cannot be requested, and the server engine drives a lifecycle that does
- * nothing.
+ * cannot be requested and the lifecycle does nothing.
  */
 static inline int esdm_egd_server_enable(const char *socket_path)
 {

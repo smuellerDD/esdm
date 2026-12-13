@@ -609,20 +609,17 @@ static uint64_t esdm_ebpf_events_for_bits(struct esdm_ebpf_es *es,
 }
 
 /*
- * Events one output block costs. An output block is what one extraction - one
- * reseed and one generate of the XDRBG - emits: at most the security strength
- * of the XDRBG, the limit of FIPS 140-3 IG D.K resolutions 5 and 19 for a
- * DRBG as conditioning component. The conditioning pool must absorb that much
- * entropy plus the oversampling surcharge esdm_compress_osr() demands in
- * FIPS / SP800-90C / NTG.1 mode to emit it, and an event carries 1 / OSR bits
- * of it.
+ * Events one output block costs. An extraction - one reseed and one generate of
+ * the XDRBG - emits one block of at most the security strength of the XDRBG,
+ * the limit of FIPS 140-3 IG D.K resolutions 5 and 19 for a DRBG as
+ * conditioning component. The pool must absorb that much entropy plus the
+ * oversampling surcharge of esdm_compress_osr(); an event carries 1 / OSR bits.
  *
  * This is what an extraction fetches and at the same time the ceiling for the
  * ingest: everything absorbed is compressed into that one block, so events
- * beyond it add data but no entropy. They stay in the ring buffer for the
- * next block - the second one of a request above the security strength, or
- * the one of the next request. The pool so never carries more than the state
- * of its XDRBG holds either (SP800-90B 3.1.5.1 table 1).
+ * beyond it add data but no entropy and stay in the ring buffer for the next
+ * block. The pool so never carries more than the state of its XDRBG holds
+ * (SP800-90B 3.1.5.1 table 1).
  */
 static uint64_t esdm_ebpf_events_per_block(struct esdm_ebpf_es *es)
 {
@@ -672,11 +669,9 @@ static uint32_t esdm_ebpf_collected_entropy(struct esdm_ebpf_es *es)
  * now, for what the conditioning pool absorbed plus what the eBPF programs
  * deposited and nobody fetched yet - an extraction fetches those first.
  *
- * An extraction emits one block of at most the security strength of the XDRBG
- * and spends what the block costs: its size plus the oversampling surcharge.
- * The pool holds the events of one block, the events waiting in the ring
- * buffer are those of the blocks that follow. Reported up to the maximum of
- * esdm_ebpf_max_entropy().
+ * An extraction spends what its block costs - esdm_ebpf_events_per_block(): the
+ * pool holds the events of one block, the ring buffer those of the blocks that
+ * follow. Reported up to the maximum of esdm_ebpf_max_entropy().
  */
 uint32_t esdm_ebpf_avail_entropy(struct esdm_ebpf_es *es)
 {
@@ -713,10 +708,6 @@ void esdm_ebpf_get_ent(struct esdm_ebpf_es *es, struct entropy_es *eb_es,
 	uint32_t collected_ent_bits, block_ent_bits,
 		returned_ent_bits = 0, block_bits, done_bits,
 		digestsize_bits = esdm_get_digestsize();
-	/*
-	 * Read once: force_fips may switch it meanwhile, and a discount less
-	 * than the oversampling taken would credit more than the output holds.
-	 */
 	const uint32_t osr_bits = esdm_compress_osr();
 	size_t alphalen;
 
@@ -735,12 +726,9 @@ void esdm_ebpf_get_ent(struct esdm_ebpf_es *es, struct entropy_es *eb_es,
 	alphalen = esdm_ebpf_pool_alpha(es, alpha);
 
 	/*
-	 * The output is generated in blocks of at most the security strength
-	 * of the XDRBG, each one by a reseed and a generate of its own - the
-	 * limit of FIPS 140-3 IG D.K resolutions 5 and 19 for the output of a
-	 * DRBG as conditioning component. A request above the security
-	 * strength - the seed of a build with the SP800-90C oversampling -
-	 * takes a second block, reseeded with the events fetched for it.
+	 * One block per reseed and generate - see esdm_ebpf_events_per_block().
+	 * A request above the security strength, the seed of a build with the
+	 * SP800-90C oversampling, takes a second block.
 	 */
 	for (done_bits = 0; done_bits < requested_bits;
 	     done_bits += block_bits) {
@@ -748,24 +736,19 @@ void esdm_ebpf_get_ent(struct esdm_ebpf_es *es, struct entropy_es *eb_es,
 					ESDM_XDRBG_SECURITY_STRENGTH_BITS);
 
 		/*
-		 * Fetch what this one output block still costs, once and
-		 * without waiting: the pool is emptied into the block below,
-		 * so an extraction takes over from what the monitor topped it
-		 * up to. A machine that has not produced the events by now is
-		 * not going to within this call, and the extraction proceeds
-		 * with the entropy it did collect.
+		 * Fetch what this block still costs, once and without waiting:
+		 * a machine that has not produced the events by now is not
+		 * going to within this call, and the extraction proceeds with
+		 * the entropy it did collect.
 		 */
 		esdm_ebpf_consume(es);
 
 		/*
 		 * Only block_bits of the block reach the caller, so the claim
 		 * cannot exceed what those bits hold: block_bits plus the
-		 * oversampling surcharge taken off below. Without this the
-		 * source would claim a whole block for the partial one it
-		 * handed out. It is also the only ceiling needed - the block
-		 * is capped at the security strength above and the ingest at
-		 * what one block costs, which is that same size plus the same
-		 * surcharge.
+		 * oversampling surcharge taken off below. No other ceiling is
+		 * needed: the block is capped at the security strength and the
+		 * ingest at what one block costs.
 		 */
 		collected_ent_bits = min_uint32(
 			block_bits + osr_bits, esdm_ebpf_collected_entropy(es));
@@ -783,13 +766,10 @@ void esdm_ebpf_get_ent(struct esdm_ebpf_es *es, struct entropy_es *eb_es,
 				       eb_es->e + (done_bits >> 3),
 				       block_bits >> 3)) {
 			/*
-			 * The XDRBG discarded its state and what it absorbed,
-			 * the credited events cleared above with it: fail
-			 * closed for those and for the blocks generated before,
-			 * which are part of an output that is not delivered.
-			 * But initialize the pool for the seed of a new
-			 * instantiation right away, so the source goes on
-			 * collecting and crediting the events still to come.
+			 * The XDRBG discarded its state and the credited events
+			 * with it: fail closed, also for the blocks generated
+			 * before. Initialize the pool for a new instantiation
+			 * right away, so the source goes on collecting.
 			 */
 			memset_secure(eb_es->e, 0, requested_bits >> 3);
 			if (esdm_xdrbg_seed_init(&es->pool))

@@ -57,9 +57,8 @@ static struct esdm_shm_status *_Atomic esdm_shm_status = NULL;
 static int esdm_shmid = -1;
 
 /*
- * A semaphore readers wait on. Its posts are combined: a caller finding
- * another one posting (req) leaves its notification to that one, which looks
- * again after its post. Posts thus never race, and as nothing blocks, the
+ * A semaphore readers wait on. Posts are combined: a caller finding another one
+ * posting (req) leaves its notification to that one. Nothing blocks, so the
  * suspend signal handler takes part too.
  */
 struct esdm_shm_sem {
@@ -73,10 +72,7 @@ static struct esdm_shm_sem esdm_semid_urandom = { SEM_FAILED, 0 };
 /* Level-triggered semaphore when the ESDM needs entropy */
 static struct esdm_shm_sem esdm_semid_need_entropy_level = { SEM_FAILED, 0 };
 
-/*
- * Serializes esdm_shm_status_set_need_entropy(): concurrent callers would
- * store an older evaluation last, leaving a stale flag until the next call.
- */
+/* Keeps concurrent callers from storing an older need_entropy last */
 static DEFINE_MUTEX_W_UNLOCKED(esdm_shm_need_lock);
 
 /*
@@ -199,11 +195,7 @@ static void esdm_shm_status_set_suspend(void)
 	esdm_shm_wake_all();
 }
 
-/*
- * The suspend notification from a thread, as the kernel module esdm_es reports
- * a suspend or a shutdown - the signal handler below is the one for
- * esdm-server-signal-helper.
- */
+/* Suspend notification from a thread, for the events esdm_es reports */
 void esdm_shm_status_suspend(void)
 {
 	esdm_shm_status_set_suspend();
@@ -531,17 +523,16 @@ int esdm_shm_status_init(void)
 
 	/*
 	 * Under the initial DRNG's lock, which the operational state changes
-	 * under (esdm_init_ops()): a seeding thread publishing a newer state
-	 * between the read and the store would be overwritten for good.
+	 * under (esdm_init_ops()): a seeding thread may publish a newer state
+	 * meanwhile.
 	 */
 	mutex_w_lock(&drng->lock);
 	esdm_shm_status_set_operational(esdm_state_operational());
 	mutex_w_unlock(&drng->lock);
 	esdm_shm_status_set_need_entropy();
 	/*
-	 * The suspend generation of a segment taken over from a predecessor
-	 * is kept: its readers compare it with the one they acted on, and a
-	 * reset could bring it back to just that value.
+	 * Keep the suspend generation of a segment taken over: a reset could
+	 * bring it back to the value its readers acted on.
 	 */
 	esdm_shm_status_install_signal_suspend();
 
@@ -556,11 +547,8 @@ int esdm_shm_status_init(void)
 	atomic_thread_fence(memory_order_seq_cst);
 
 	/*
-	 * The version is part of what a CUSE daemon acts on, so its change is
-	 * announced like every other one: a poll checker that looked while the
-	 * version was withdrawn and then found it published would otherwise
-	 * wait on its semaphore without having seen this status - the posts
-	 * above came before the version.
+	 * Announce the version like every other change: the posts above came
+	 * before it, and a poll checker may have looked while it was withdrawn.
 	 */
 	esdm_shm_status_up();
 
@@ -573,8 +561,8 @@ static void esdm_shm_status_exit_common(bool cleanup_ipc)
 
 	/*
 	 * Withdraw the version before the wakeup: readers take a segment
-	 * without it as one no server publishes to, and the CUSE daemons then
-	 * follow the kernel's device their calls fall back to.
+	 * without it as one no server publishes to, and the CUSE daemons fall
+	 * back to the kernel's device.
 	 */
 	if (status) {
 		status->version = 0;

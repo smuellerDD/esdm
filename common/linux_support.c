@@ -51,9 +51,8 @@ static volatile pid_t linux_pidns_child;
 
 /*
  * The daemon's end of the lifeline, a pipe only the supervisor holds the write
- * end of: it reports a hang-up once the supervisor ended, whatever ended it.
- * Other than the parent-death signal it is no setting the kernel clears, and
- * it can be asked at any time. -1 in a process without supervisor.
+ * end of: it hangs up once the supervisor ended, whatever ended it. Unlike the
+ * parent-death signal, the kernel never clears it. -1 without supervisor.
  */
 static int linux_pidns_lifeline = -1;
 
@@ -66,10 +65,10 @@ static void linux_pidns_forward_signal(int sig)
 }
 
 /*
- * The signals a handler can catch that end a process by default and are not
- * among linux_term_signals(). Sent to the supervisor, one would end it and
- * leave the daemon unsupervised, so the supervisor forwards them as well. The
- * daemon, as namespace init, drops a signal it has no handler for.
+ * Catchable signals that end a process by default and are not among
+ * linux_term_signals(). One would end the supervisor and leave the daemon
+ * unsupervised, so they are forwarded as well; the daemon, as namespace init,
+ * drops what it has no handler for.
  */
 static const int linux_pidns_sent_signals[] = {
 	SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGPIPE, SIGSEGV, SIGSYS, SIGTRAP,
@@ -84,10 +83,7 @@ static void linux_pidns_forward_sent(int sig, siginfo_t *info, void *ucontext)
 {
 	(void)ucontext;
 
-	/*
-	 * Raised by the kernel for a fault of the supervisor itself: take the
-	 * default action once the handler returned.
-	 */
+	/* A fault of the supervisor itself: take the default action */
 	if (info->si_code > 0) {
 		signal(sig, SIG_DFL);
 		raise(sig);
@@ -121,9 +117,9 @@ void linux_pidns_arm_parent_death(void)
 			    strerror(errno));
 
 	/*
-	 * The kernel sends the signal at the death of the supervisor only: for
-	 * one that ended before the prctl() nothing arrives. getppid() cannot
-	 * tell, it is 0 for a parent outside the PID namespace all along.
+	 * Nothing arrives for a supervisor that ended before the prctl().
+	 * getppid() cannot tell: it is 0 for a parent outside the PID
+	 * namespace.
 	 */
 	if (linux_pidns_supervisor_ended(0))
 		kill(getpid(), SIGTERM);
@@ -211,16 +207,16 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 	}
 
 	/*
-	 * Block the forwarded signals until the supervisor's forwarders are
-	 * installed. In between, one would run the caller's handler in the
-	 * supervisor, or kill it, instead of reaching the daemon.
+	 * Block the forwarded signals until the forwarders are installed: one
+	 * in between would run the caller's handler in the supervisor, or kill
+	 * it.
 	 */
 	sigprocmask(SIG_BLOCK, &fwd_set, &old_mask);
 
 	/*
-	 * An inherited SIG_IGN of SIGCHLD makes the kernel reap the daemon
-	 * itself, and the supervisor could neither wait for it nor mirror its
-	 * exit status or clean up after it.
+	 * With an inherited SIG_IGN of SIGCHLD the kernel reaps the daemon
+	 * itself: the supervisor could neither wait for it nor mirror its exit
+	 * status.
 	 */
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = SIG_DFL;
@@ -247,10 +243,9 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 		/*
 		 * Child: PID 1 of the new namespace, continues as the actual
 		 * daemon. Tie its lifetime to the supervisor so a SIGKILLed
-		 * supervisor does not leak an unreachable daemon. The kernel
-		 * clears the parent-death signal in every thread when the
-		 * daemon changes its user or group ID: the caller arms it
-		 * again after that, or watches the lifeline.
+		 * supervisor does not leak an unreachable daemon. A change of
+		 * the user or group ID clears the parent-death signal: see
+		 * linux_pidns_arm_parent_death().
 		 */
 		close(lifeline[1]);
 		linux_pidns_lifeline = lifeline[0];
@@ -268,10 +263,7 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 	 */
 	linux_pidns_child = pid;
 
-	/*
-	 * The write end stays open, unused, for as long as the supervisor
-	 * lives: the kernel closes it at its end, which the daemon is told.
-	 */
+	/* The unused write end stays open: its close at exit is the hang-up */
 	close(lifeline[0]);
 
 	/* Name must fit the 15 character kernel limit on thread names */
@@ -318,11 +310,10 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 	}
 
 	/*
-	 * A child of the supervisor would be placed in the namespace of the
-	 * daemon, which ended with it: the kernel refuses every fork from now
-	 * on with ENOMEM - also one made at the exit, as LeakSanitizer forks
-	 * to check for leaks, which then fails the supervisor. Its children
-	 * go into its own namespace again. Best effort, nothing else forks.
+	 * The namespace for children of the supervisor ended with the daemon,
+	 * so the kernel refuses every fork with ENOMEM - also the one
+	 * LeakSanitizer makes at exit. Enter the supervisor's own namespace
+	 * again; best effort, nothing else forks.
 	 */
 	nsfd = open("/proc/self/ns/pid", O_RDONLY | O_CLOEXEC);
 	if (nsfd >= 0) {

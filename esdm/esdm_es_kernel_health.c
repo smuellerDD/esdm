@@ -74,10 +74,7 @@ bool esdm_kernel_health_update(struct esdm_kernel_health *health,
 				"%s ES: SP800-90B permanent health test failure reported by the kernel - the entropy source delivers no entropy until the kernel module is loaded again\n",
 				name);
 	} else if (state == ESDM_ES_HEALTH_FAILURE) {
-		/*
-		 * Reported when the failure begins: the count goes on with
-		 * every further sample that fails, which is no news.
-		 */
+		/* Once, when it begins: a growing count is no news */
 		if (!known || old_state != state)
 			esdm_logger(
 				LOGGER_ERR, LOGGER_C_ES,
@@ -120,9 +117,8 @@ void esdm_kernel_health_poll(struct esdm_kernel_health *health, int fd,
 
 	if (ioctl(fd, ioctl_cmd, words) < 0) {
 		/*
-		 * ENOTTY: a module older than the IOCTL, with which the ESDM
-		 * works as it did before the IOCTL existed. Every other
-		 * error is treated alike, as none tells a state.
+		 * ENOTTY: a module older than the IOCTL. Every other error is
+		 * treated alike, as none tells a state.
 		 */
 		esdm_logger(
 			LOGGER_VERBOSE, LOGGER_C_ES,

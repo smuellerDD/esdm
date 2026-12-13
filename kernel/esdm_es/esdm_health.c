@@ -91,10 +91,7 @@ struct esdm_health_es_state {
 	atomic_t sp80090b_startup_blocks;
 	/* Changes of it in progress, see esdm_sp80090b_change_begin() */
 	atomic_t sp80090b_resetting;
-	/*
-	 * A permanent failure was detected: set once and never cleared, the
-	 * entropy source delivers nothing until the module is loaded again
-	 */
+	/* Sticky permanent failure, see esdm_sp80090b_permanent_failure() */
 	bool permanent_failure;
 	/* Health test failures since the module was loaded */
 	atomic_t failures;
@@ -374,10 +371,8 @@ static void esdm_sp80090b_startup(struct esdm_health *health,
 	int blocks;
 
 	/*
-	 * The startup test passed, the common case of every window completing
-	 * at runtime: nothing to change, as if this window had completed before
-	 * any failure that re-arms the test concurrently. Counted as a change
-	 * in progress, it would fail a request running at this very moment.
+	 * Passed already, the common case at runtime: nothing to change.
+	 * Counted as a change in progress, it would fail a concurrent request.
 	 */
 	if (!atomic_read(&es_state->sp80090b_startup_blocks))
 		return;
@@ -452,16 +447,14 @@ static bool esdm_sp80090b_startup_restart(struct esdm_health *health,
 
 /*
  * A permanent failure is sticky: SP800-90B section 4.3 requirement 2 has the
- * entropy source produce no outputs once a persistent failure is detected,
- * until the consuming application or the system resets it. The reset is the
- * unloading and loading of the module, which has no other interface that
- * clears the failure. Until then esdm_sp80090b_startup_complete_es() gates the
- * output and esdm_health_test() drops the events of the entropy source, so
- * that neither test counts nor reports again.
+ * entropy source produce no outputs after a persistent failure until it is
+ * reset, which here is reloading the module. Until then
+ * esdm_sp80090b_startup_complete_es() gates the output and esdm_health_test()
+ * drops the events, so that neither test counts nor reports again.
  *
- * The flag is set before the startup test is re-armed and is never cleared:
- * a request that does not see it yet is one that overlaps the failure, which
- * the re-arming and its reset fail as for an intermittent failure.
+ * The flag is set before the startup test is re-armed: a request that does
+ * not see it yet overlaps the failure, which the re-arming and its reset fail
+ * as for an intermittent failure.
  */
 static void esdm_rct_reset(struct esdm_rct *rct);
 static void esdm_apt_reset(struct esdm_apt *apt);
@@ -517,11 +510,10 @@ bool esdm_sp80090b_startup_complete_es(enum esdm_internal_es es)
 	 * The counter first, then the count of changes in progress: a change
 	 * raises the count before it changes the counter, so a reader seeing
 	 * the changed counter sees the count raised until the change's reset is
-	 * done. Read the other way round, a change could begin and complete the
-	 * startup test between the two reads. The acquire reads pair with the
-	 * barriers of esdm_sp80090b_change_begin()/_end() and order the count
-	 * read, and the caller's ring generation read after it, as the
-	 * sequentially consistent model in tests/tla/EsdmKernelEs.tla assumes.
+	 * done; the other way round, a change could begin and complete between
+	 * the two reads. The acquire reads pair with the barriers of
+	 * esdm_sp80090b_change_begin()/_end() and order the caller's ring
+	 * generation read after them, as tests/tla/EsdmKernelEs.tla assumes.
 	 */
 	if (atomic_read_acquire(&es_state->sp80090b_startup_blocks))
 		return false;
@@ -538,10 +530,8 @@ bool esdm_sp80090b_compliant(enum esdm_internal_es es)
 /*
  * The state of the health tests of an entropy source as ESDM_IRQ_HEALTH /
  * ESDM_SCHED_HEALTH report it: the notification of a health test failure to
- * the consuming application of SP800-90B section 4.3 requirement 2. The
- * states are those of the start-up test and the permanent failure; a
- * start-up test that runs is one restarted by a failure once a failure was
- * counted.
+ * the consuming application of SP800-90B section 4.3 requirement 2. A running
+ * start-up test counts as restarted by a failure once a failure was counted.
  *
  * @es [in] Entropy source
  * @failures [out] Health test failures since the module was loaded
@@ -585,14 +575,13 @@ static void esdm_apt_reset(struct esdm_apt *apt)
 /*
  * Insert a new entropy event into APT
  *
- * This function is void as it does not decide about the fate of a time
- * stamp: the stuck test does. A time stamp the APT fails on need not be
- * stuck. It then passes esdm_health_test(), and the caller adds it to the
- * ring. It is not used all the same: the first failure of an APT window
- * gates the output and resets the entropy source before the time stamp is
- * added, and the end of that window resets the entropy source again, see
- * esdm_sp80090b_startup_restart(). After a permanent failure the output
- * stays gated.
+ * This function is void as the stuck test, not the APT, decides about the
+ * fate of a time stamp: one the APT fails on passes esdm_health_test() and is
+ * added to the ring. The window's first failure gates the output and resets
+ * the entropy source, and the end of that window resets it again, see
+ * esdm_sp80090b_startup_restart(). The time stamp that triggers a reset is
+ * added after it and stays: one event per reset, credited once the start-up
+ * test has passed again.
  *
  * @health [in] Reference to health state
  * @now_time [in] Time stamp to process

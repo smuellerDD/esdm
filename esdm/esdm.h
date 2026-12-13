@@ -56,10 +56,9 @@ int esdm_reinit(void);
  * Yet, it is also permissible to call it in the current thread if one
  * wants to synchronously wait until all DRNGs are initialized.
  *
- * The monitor also publishes the need for entropy of the auxiliary pool
- * in every round: writers thus learn of entropy that reached its maximum
- * age without an operation on the pool. Without the monitor, the next
- * operation on the pool publishes it.
+ * The monitor also publishes the need for entropy of the auxiliary pool in
+ * every round: writers thus learn of entropy that reached its maximum age.
+ * Without the monitor, the next operation on the pool publishes it.
  *
  * @param [in] priv_init_completion Optional function pointer that is called
  *				    when privileged initialization is complete
@@ -214,8 +213,7 @@ enum esdm_get_seed_flags {
  *	   the call would block, but NONBLOCK is specified, when another call
  *	   is in flight or when a DRNG needs the entropy for its own seeding,
  *	   -EOPNOTSUPP after a failed self test, after esdm_fini() or in a
- *	   forked process, > 0 the
- *	   size of the filled buffer (seedlen).
+ *	   forked process, > 0 the size of the filled buffer (seedlen).
  */
 ssize_t esdm_get_seed(uint64_t *buf, size_t nbytes,
 		      enum esdm_get_seed_flags flags);
@@ -357,17 +355,14 @@ void esdm_pool_set_entropy(uint32_t entropy_bits);
 /**
  * @brief Credit entropy to the data in the auxiliary pool
  *
- * Credits data that were inserted without entropy before - what
- * RNDADDTOENTCNT of the kernel's random devices does. Such data wait in the
- * input hash of the pool, and the credit takes the way of data inserted with
- * entropy: with the SP800-90C oversampling in effect, esdm_get_aux_ent()
- * reports 64 bits less. All credits given since the last insert of data
- * without entropy add up to esdm_get_digestsize() bits at most; beyond that,
- * and without such data, no entropy is credited.
+ * Credits data inserted without entropy before, as RNDADDTOENTCNT of the
+ * kernel's random devices does. With the SP800-90C oversampling in effect,
+ * esdm_get_aux_ent() reports 64 bits less. All credits given since the last
+ * insert of data without entropy add up to esdm_get_digestsize() bits at most;
+ * beyond that, and without such data, no entropy is credited.
  *
- * The preferred way is to insert data together with their entropy,
- * esdm_pool_insert_aux(): the entropy is then stated for the data it belongs
- * to.
+ * Preferred is esdm_pool_insert_aux(), which states the entropy for the data it
+ * belongs to.
  *
  * @param [in] entropy_bits Entropy in bits to add
  */

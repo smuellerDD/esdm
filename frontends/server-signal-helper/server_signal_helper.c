@@ -132,9 +132,9 @@ static bool signal_resume(void)
 	int ret;
 
 	/*
-	 * A build without the RPC interface: the same reseed of every DRNG,
-	 * by the reseed command the ESDM adds to the EGD protocol. The ESDM
-	 * carries it out for a peer connected as root; the unit runs as root.
+	 * Without the RPC interface: the same reseed, by the reseed command the
+	 * ESDM adds to the EGD protocol. It is privileged; the unit runs as
+	 * root.
 	 */
 	if (esdm_egd_client_alloc(&client,
 				  (path && *path) ? path :

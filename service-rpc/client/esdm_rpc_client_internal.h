@@ -102,10 +102,9 @@ struct esdm_rpc_client_connection {
 	struct timespec deadline;
 
 	/*
-	 * Identifier and method of the request in flight. The identifier counts
-	 * the requests of this connection structure; the server echoes both,
-	 * and esdm_rpc_client_read_handler() takes no response that carries
-	 * others. Guarded by lock.
+	 * Identifier and method of the request in flight, echoed by the server
+	 * and checked by esdm_rpc_client_read_handler(). The identifier counts
+	 * the requests of this connection structure. Guarded by lock.
 	 */
 	uint32_t request_id;
 	uint32_t method_index;

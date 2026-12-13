@@ -116,8 +116,7 @@ struct esdm_shm_status {
 	/*
 	 * Suspend/hibernate notifications so far. Only the server writes it,
 	 * and only by counting up: every reader compares it with the count it
-	 * has acted on, so that one notification reaches all of them. A flag a
-	 * reader clears would be gone for the others.
+	 * has acted on, so that one notification reaches all readers.
 	 */
 	atomic_uint suspend_gen;
 };
