@@ -43,15 +43,8 @@
 /* Requests made - twice the threshold */
 #define ESDM_SEC_REQUESTS (1U << 11)
 
-/*
- * Bytes per request. All requests stay below the SP800-90C output limit of a
- * seed, ESDM_DRNG_RESEED_THRESH_BITS, so it cannot cause a reseed.
- */
+/* Bytes per request. A single seed serves at most ESDM_SEC_THRESH calls. */
 #define ESDM_SEC_REQSIZE 1
-
-#if (ESDM_SEC_REQUESTS * ESDM_SEC_REQSIZE * 8 >= ESDM_DRNG_RESEED_THRESH_BITS)
-#error "the requests reach the reseed threshold in bits"
-#endif
 
 /*
  * Reseed interval, and how much later the reseed may show up: the request has
@@ -276,6 +269,12 @@ int main(int argc, char *argv[])
 	(void)argv;
 
 #ifdef ESDM_TESTMODE
+	/* A bit-based reseed would invalidate the request count check. */
+	if (ESDM_SEC_THRESH * ESDM_SEC_REQSIZE * 8 >=
+	    ESDM_DRNG_RESEED_THRESH_BITS) {
+		printf("test requests reach the reseed threshold in bits\n");
+		return 77;
+	}
 	return esdm_reseed_security_test();
 #else
 	printf("test mode not compiled in\n");

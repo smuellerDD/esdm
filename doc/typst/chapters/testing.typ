@@ -590,7 +590,9 @@ tests the continuous integration runs.]
       forked process"; `ebpf_*` for the wiped buffers], [IU-7],
     [T-10], [Functional tests of the reseed triggers with lowered
       thresholds], ["ESDM security - reseed on interval and request
-      threshold", "ESDM DRNG manager max w/o reseed - …", "ESDM asynchronous
+      threshold" (requires the threshold of `drng_reseed_threshold_bits`
+      above 8192 bits to isolate the request count),
+      "ESDM DRNG manager max w/o reseed - …", "ESDM asynchronous
       reseed worker"; model of section @sec:fv-reseed], [–],
     [T-11], [Test of the reaction to a change of the #ac("VM")
       generation], ["ESDM system events of the kernel module"; `events_*`
@@ -635,8 +637,8 @@ tests the continuous integration runs.]
   table(columns: (auto, 1.1fr, 1.9fr, auto),
     table.header([Decision], [Necessary verification], [Existing],
       [In use]),
-    [DD-1], [Functional tests of the server and its interfaces; model
-      checking of the servers], [Suites `server`, `rpc_client`,
+    [DD-1], [Server and interface tests, model checking of the servers],
+      [Suites `server`, `rpc_client`,
       `rpc_service` and `egd`; table @tab:if-verification], [IU-6, IU-9],
     [DD-2], [Virtual machine tests of the kernel hooks; verification of
       the privilege drop], [`live_*`, `ebpf_*`], [IU-10],
