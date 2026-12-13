@@ -40,9 +40,9 @@ status shared memory segment. Must be called before any other function.
 Returns 0 on success and a negative errno value on error.
 .TP
 .BI "int esdm_reinit(void);"
-Reinitialize configuration, DRNG manager and entropy sources without losing
-state or entropy \- for instance after a configuration change. Must not run
-concurrently with
+Reinitialize the configuration, DRNG manager and entropy sources.
+This discards the auxiliary pool's input hash, blocks, XDRBG state and
+all entropy credit. Must not run concurrently with
 .BR esdm_init ().
 .TP
 .BI "int esdm_init_monitor(void (*" priv_init_completion ")(void));"
@@ -209,8 +209,10 @@ Insert data into the auxiliary pool and credit it with
 .I entropy_bits
 bits of entropy, at most 8 bits per byte. Data with entropy goes into the
 input hash of the pool, whose digest becomes a block of 512 bits with full
-entropy once it is credited with 512 bits, or with 576 bits while the
-SP800\-90C oversampling is in effect. With all blocks in use, a new block
+entropy once it is credited with 512 bits. Oversampling raises the required
+credit to 576 bits unless the build enables
+.BR aux\-has\-full\-entropy .
+With all blocks in use, a new block
 replaces the oldest one. Data without entropy is credited with nothing: it
 is absorbed by the XDRBG\-256 that generates the output of the pool, and by
 the input hash, where it waits for a later credit
@@ -259,10 +261,11 @@ ioctl, and
 .BR esdm_pool_insert_aux ()
 with the entropy of the data is the preferred way. Such data waits in the
 input hash of the pool. The credit of the input hash is raised, and the data
-takes the way of data inserted with entropy: while the SP800\-90C
-oversampling is in effect,
+follows the same path as data inserted with entropy. When the pool requires
+576 bits per block,
 .BR esdm_get_aux_ent ()
-reports 64 bits less. The credits given since the last insertion of data
+deducts 64 bits from the input hash credit, down to zero.
+The credits given since the last insertion of data
 without entropy add up to at most 512 bits and to no more than the input
 hash has room for. Nothing is credited while the input hash holds no such
 data: none was inserted, or the input hash was closed into a block, retired

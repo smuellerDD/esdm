@@ -36,11 +36,9 @@ int esdm_init(void);
 /**
  * @brief esdm_reinit() - reinitialize the ESDM library
  *
- * The reinitialization implies that all parts re-initialized like the entropy
- * sources or the configuration but without loosing any state or entropy.
- *
- * It is intended to re-initialize the ESDM after configuration changes or
- * entropy source changes, i.e. after esdm_init() was run.
+ * Reinitialize the configuration, DRNG manager and entropy sources.
+ * The auxiliary pool loses its input hash, blocks, XDRBG state and all
+ * entropy credit.
  *
  * It MUST NOT be run concurrently with esdm_init().
  *
@@ -345,8 +343,9 @@ void esdm_pool_set_entropy(uint32_t entropy_bits);
  * @brief Credit entropy to the data in the auxiliary pool
  *
  * Credits data inserted without entropy before, as RNDADDTOENTCNT of the
- * kernel's random devices does. With the SP800-90C oversampling in effect,
- * esdm_get_aux_ent() reports 64 bits less. All credits given since the last
+ * kernel's random devices does. With oversampling active, the input
+ * hash contributes its credit less 64 bits, down to zero, unless
+ * aux-has-full-entropy is enabled. All credits given since the last
  * insert of data without entropy add up to esdm_get_digestsize() bits at most;
  * beyond that, and without such data, no entropy is credited.
  *
