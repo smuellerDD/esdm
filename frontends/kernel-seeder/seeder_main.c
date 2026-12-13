@@ -84,7 +84,7 @@ static int64_t parse_int64_arg(const char *str, const char *name)
 
 static bool pr_mode(void)
 {
-#if defined(ESDM_AIS2031_NTG1_SEEDING_STRATEGY) || defined(ESDM_JENT_NTG1)
+#ifdef ESDM_JENT_NTG1
 	return true;
 #else
 	return force_pr;
@@ -380,6 +380,9 @@ int main(int argc, char **argv)
 		if (-1 == c)
 			break;
 		switch (c) {
+		case '?':
+			usage();
+			return EXIT_FAILURE;
 		case 0:
 			switch (opt_index) {
 			case 0:
@@ -422,6 +425,10 @@ int main(int argc, char **argv)
 			force_pr = true;
 			break;
 		}
+	}
+	if (optind < argc) {
+		usage();
+		return EXIT_FAILURE;
 	}
 
 	/*

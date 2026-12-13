@@ -211,19 +211,11 @@ void esdm_ebpf_health_cutoffs(uint32_t osr, struct esdm_ebpf_config *cfg)
 void esdm_ebpf_fill_config(struct esdm_ebpf_es *es,
 			   struct esdm_ebpf_config *cfg)
 {
-	#ifdef ESDM_AIS2031_NTG1_SEEDING_STRATEGY
-	bool ntg1_seeding = true;
-	#else
-	bool ntg1_seeding = false;
-	#endif
 	uint32_t rate = es->entropy_rate(), osr = esdm_ebpf_osr(es);
 
-	/*
-	 * Health tests are requested in every mode an assessment is claimed
-	 * for: FIPS, SP800-90C (which FIPS implies) and NTG.1.
-	 */
+	/* Health tests in every mode claiming an assessment: FIPS, SP800-90C */
 	es->health_enabled = !!esdm_config_fips_enabled() ||
-			     !!esdm_config_sp80090c_compliant() || ntg1_seeding;
+			     !!esdm_config_sp80090c_compliant();
 
 	cfg->health_enabled = es->health_enabled;
 	esdm_ebpf_health_cutoffs(osr, cfg);
@@ -407,24 +399,14 @@ out:
 /******************************** Status map **********************************/
 
 /*
- * Read the per-CPU state the eBPF programs maintain. This is what tells user
- * space how much entropy is still to be had - the events deposited but not yet
- * fetched - and the SP800-90B health state, which arrives here directly rather
- * than behind however many events are still in the ring buffer.
+ * Evaluate the per-CPU state read into es->cpu_state, and erase it. Apart from
+ * the map read so that it can be tested without the eBPF programs.
  */
-static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
+static void esdm_ebpf_eval_state(struct esdm_ebpf_es *es)
 {
-	uint64_t events = 0, failures = 0;
+	uint64_t events = 0, failures = 0, voided, fetched;
 	unsigned int i, startup_done = 0, test = 0;
 	bool permanent = false;
-	uint32_t zero = 0;
-
-	if (!es->state_map || !es->cpu_state)
-		return;
-
-	if (bpf_map__lookup_elem(es->state_map, &zero, sizeof(zero),
-				 es->cpu_state, es->cpu_state_sz, 0))
-		return;
 
 	for (i = 0; i < es->nr_cpus; i++) {
 		const struct esdm_ebpf_percpu_state *cpu = &es->cpu_state[i];
@@ -464,9 +446,6 @@ static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
 	memset_secure(es->cpu_state, 0, es->cpu_state_sz);
 
 	es->submitted_events = events;
-	es->pending_events = (events > es->consumed_events) ?
-				     events - es->consumed_events :
-				     0;
 
 	if (startup_done != es->startup_done_cpus) {
 		if (startup_done > es->startup_done_cpus)
@@ -479,12 +458,25 @@ static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
 
 	/*
 	 * SP800-90B fail-closed handling: a health test failure invalidates all
-	 * collected entropy. The data itself stays in the pool as uncredited
-	 * stirring input. A count that dropped is a reset having cleared the
-	 * per-CPU counters, which is no new failure.
+	 * collected entropy - what the pool holds and what was deposited in the
+	 * ring buffer before the failure was seen here, which the watermark
+	 * keeps from being credited when it is fetched. The data itself goes
+	 * into the pool as uncredited stirring input. The count sums the CPUs
+	 * of the current generation only and a reset starts it over, so every
+	 * increase is a new failure.
+	 *
+	 * The watermark is one batch per CPU above the deposited count: the
+	 * programs count a batch after they put it into the ring buffer, so
+	 * the count may lack one of each CPU. The records are fetched in the
+	 * order they were deposited, and an uncounted one would push a counted
+	 * batch of the failing CPU beyond the plain count. The price is as many
+	 * events deposited after the failure that are not credited either.
 	 */
+	voided = events + (uint64_t)ESDM_EBPF_BATCH_EVENTS * es->nr_cpus;
+
 	if (failures > es->health_failures) {
 		es->credited_events = 0;
+		es->voided_events = voided;
 		esdm_logger(
 			LOGGER_ERR, LOGGER_C_ES,
 			"%s ES: SP800-90B %s health test failure - invalidating all existing entropy\n",
@@ -496,11 +488,40 @@ static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
 	if (permanent && !es->perm_failure) {
 		es->perm_failure = true;
 		es->credited_events = 0;
+		es->voided_events = voided;
 		esdm_logger(
 			LOGGER_ERR, LOGGER_C_ES,
 			"%s ES: SP800-90B permanent health test failure - invalidating all existing entropy\n",
 			es->name);
 	}
+
+	/*
+	 * After the failure handling, so that the read which sees a failure
+	 * does not report the backlog it voids: void events are fetched, but
+	 * are no entropy to be had.
+	 */
+	fetched = max_uint64(es->consumed_events, es->voided_events);
+	es->pending_events = (events > fetched) ? events - fetched : 0;
+}
+
+/*
+ * Read the per-CPU state the eBPF programs maintain. This is what tells user
+ * space how much entropy is still to be had - the events deposited but not yet
+ * fetched - and the SP800-90B health state, which arrives here directly rather
+ * than behind however many events are still in the ring buffer.
+ */
+static void esdm_ebpf_update_status(struct esdm_ebpf_es *es)
+{
+	uint32_t zero = 0;
+
+	if (!es->state_map || !es->cpu_state)
+		return;
+
+	if (bpf_map__lookup_elem(es->state_map, &zero, sizeof(zero),
+				 es->cpu_state, es->cpu_state_sz, 0))
+		return;
+
+	esdm_ebpf_eval_state(es);
 }
 
 /* Write the status map: bump the reset generation and clear the failure */
@@ -588,20 +609,17 @@ static uint64_t esdm_ebpf_events_for_bits(struct esdm_ebpf_es *es,
 }
 
 /*
- * Events one output block costs. An output block is what one extraction - one
- * reseed and one generate of the XDRBG - emits: at most the security strength
- * of the XDRBG, the limit of FIPS 140-3 IG D.K resolutions 5 and 19 for a
- * DRBG as conditioning component. The conditioning pool must absorb that much
- * entropy plus the oversampling surcharge esdm_compress_osr() demands in
- * FIPS / SP800-90C / NTG.1 mode to emit it, and an event carries 1 / OSR bits
- * of it.
+ * Events one output block costs. An extraction - one reseed and one generate of
+ * the XDRBG - emits one block of at most the security strength of the XDRBG,
+ * the limit of FIPS 140-3 IG D.K resolutions 5 and 19 for a DRBG as
+ * conditioning component. The pool must absorb that much entropy plus the
+ * oversampling surcharge of esdm_compress_osr(); an event carries 1 / OSR bits.
  *
  * This is what an extraction fetches and at the same time the ceiling for the
  * ingest: everything absorbed is compressed into that one block, so events
- * beyond it add data but no entropy. They stay in the ring buffer for the
- * next block - the second one of a request above the security strength, or
- * the one of the next request. The pool so never carries more than the state
- * of its XDRBG holds either (SP800-90B 3.1.5.1 table 1).
+ * beyond it add data but no entropy and stay in the ring buffer for the next
+ * block. The pool so never carries more than the state of its XDRBG holds
+ * (SP800-90B 3.1.5.1 table 1).
  */
 static uint64_t esdm_ebpf_events_per_block(struct esdm_ebpf_es *es)
 {
@@ -651,11 +669,9 @@ static uint32_t esdm_ebpf_collected_entropy(struct esdm_ebpf_es *es)
  * now, for what the conditioning pool absorbed plus what the eBPF programs
  * deposited and nobody fetched yet - an extraction fetches those first.
  *
- * An extraction emits one block of at most the security strength of the XDRBG
- * and spends what the block costs: its size plus the oversampling surcharge.
- * The pool holds the events of one block, the events waiting in the ring
- * buffer are those of the blocks that follow. Reported up to the maximum of
- * esdm_ebpf_max_entropy().
+ * An extraction spends what its block costs - esdm_ebpf_events_per_block(): the
+ * pool holds the events of one block, the ring buffer those of the blocks that
+ * follow. Reported up to the maximum of esdm_ebpf_max_entropy().
  */
 uint32_t esdm_ebpf_avail_entropy(struct esdm_ebpf_es *es)
 {
@@ -692,10 +708,6 @@ void esdm_ebpf_get_ent(struct esdm_ebpf_es *es, struct entropy_es *eb_es,
 	uint32_t collected_ent_bits, block_ent_bits,
 		returned_ent_bits = 0, block_bits, done_bits,
 		digestsize_bits = esdm_get_digestsize();
-	/*
-	 * Read once: force_fips may switch it meanwhile, and a discount less
-	 * than the oversampling taken would credit more than the output holds.
-	 */
 	const uint32_t osr_bits = esdm_compress_osr();
 	size_t alphalen;
 
@@ -714,12 +726,9 @@ void esdm_ebpf_get_ent(struct esdm_ebpf_es *es, struct entropy_es *eb_es,
 	alphalen = esdm_ebpf_pool_alpha(es, alpha);
 
 	/*
-	 * The output is generated in blocks of at most the security strength
-	 * of the XDRBG, each one by a reseed and a generate of its own - the
-	 * limit of FIPS 140-3 IG D.K resolutions 5 and 19 for the output of a
-	 * DRBG as conditioning component. A request above the security
-	 * strength - the seed of a build with the SP800-90C oversampling -
-	 * takes a second block, reseeded with the events fetched for it.
+	 * One block per reseed and generate - see esdm_ebpf_events_per_block().
+	 * A request above the security strength, the seed of a build with the
+	 * SP800-90C oversampling, takes a second block.
 	 */
 	for (done_bits = 0; done_bits < requested_bits;
 	     done_bits += block_bits) {
@@ -727,24 +736,19 @@ void esdm_ebpf_get_ent(struct esdm_ebpf_es *es, struct entropy_es *eb_es,
 					ESDM_XDRBG_SECURITY_STRENGTH_BITS);
 
 		/*
-		 * Fetch what this one output block still costs, once and
-		 * without waiting: the pool is emptied into the block below,
-		 * so an extraction takes over from what the monitor topped it
-		 * up to. A machine that has not produced the events by now is
-		 * not going to within this call, and the extraction proceeds
-		 * with the entropy it did collect.
+		 * Fetch what this block still costs, once and without waiting:
+		 * a machine that has not produced the events by now is not
+		 * going to within this call, and the extraction proceeds with
+		 * the entropy it did collect.
 		 */
 		esdm_ebpf_consume(es);
 
 		/*
 		 * Only block_bits of the block reach the caller, so the claim
 		 * cannot exceed what those bits hold: block_bits plus the
-		 * oversampling surcharge taken off below. Without this the
-		 * source would claim a whole block for the partial one it
-		 * handed out. It is also the only ceiling needed - the block
-		 * is capped at the security strength above and the ingest at
-		 * what one block costs, which is that same size plus the same
-		 * surcharge.
+		 * oversampling surcharge taken off below. No other ceiling is
+		 * needed: the block is capped at the security strength and the
+		 * ingest at what one block costs.
 		 */
 		collected_ent_bits = min_uint32(
 			block_bits + osr_bits, esdm_ebpf_collected_entropy(es));
@@ -762,13 +766,10 @@ void esdm_ebpf_get_ent(struct esdm_ebpf_es *es, struct entropy_es *eb_es,
 				       eb_es->e + (done_bits >> 3),
 				       block_bits >> 3)) {
 			/*
-			 * The XDRBG discarded its state and what it absorbed,
-			 * the credited events cleared above with it: fail
-			 * closed for those and for the blocks generated before,
-			 * which are part of an output that is not delivered.
-			 * But initialize the pool for the seed of a new
-			 * instantiation right away, so the source goes on
-			 * collecting and crediting the events still to come.
+			 * The XDRBG discarded its state and the credited events
+			 * with it: fail closed, also for the blocks generated
+			 * before. Initialize the pool for a new instantiation
+			 * right away, so the source goes on collecting.
 			 */
 			memset_secure(eb_es->e, 0, requested_bits >> 3);
 			if (esdm_xdrbg_seed_init(&es->pool))
@@ -801,28 +802,30 @@ void esdm_ebpf_pool_reset(struct esdm_ebpf_es *es)
 	 * as pending would have the reset report the very entropy it just
 	 * invalidated.
 	 *
-	 * Written off by moving the consumed count up to what was deposited,
-	 * rather than by zeroing the difference: the records are still in the
-	 * ring buffer and will still be consumed, and a fetch that ran after a
-	 * plain zeroing would count them a second time.
+	 * Written off by moving the watermark up to what was deposited, not
+	 * the consumed count: the records are still in the ring buffer and are
+	 * counted when they are consumed, so a consumed count moved ahead of
+	 * them would count them twice and report too little as pending from
+	 * then on. This also replaces a watermark a health test failure left
+	 * above the deposited count - what it covers is of the old generation.
 	 */
 	esdm_ebpf_update_status(es);
-	es->consumed_events = es->submitted_events;
+	es->voided_events = es->submitted_events;
 	es->pending_events = 0;
 
 	/*
-	 * es->health_failures is deliberately left alone: it mirrors the
-	 * counters of the programs, which clear them when they observe the new
-	 * generation. Zeroing it here would make the next status read see the
-	 * old count as a fresh failure.
-	 *
 	 * Clear a sticky permanent failure and announce a new reset
 	 * generation: the eBPF program reinitializes its per-CPU state and
 	 * restarts the SP800-90B startup test.
+	 *
+	 * The failure count starts over with the generation: the status read
+	 * sums the CPUs that observed the current one only, so a count kept
+	 * from the old one would hide the first failures of the new one.
 	 */
 	es->perm_failure = false;
 	if (es->loaded) {
 		es->reset_gen++;
+		es->health_failures = 0;
 		esdm_ebpf_write_status(es);
 	}
 
@@ -862,6 +865,14 @@ static void esdm_ebpf_handle_events(struct esdm_ebpf_es *es,
 		es->credited_events = 0;
 		return;
 	}
+
+	/*
+	 * Events up to the watermark were in the ring buffer when a health test
+	 * failure or a reset invalidated what the source had collected: their
+	 * data has been inserted as uncredited stirring input above.
+	 */
+	if (es->consumed_events <= es->voided_events)
+		return;
 
 	/*
 	 * Events observed under a previous reset generation were in flight in
@@ -1231,6 +1242,7 @@ void esdm_ebpf_fini_es(struct esdm_ebpf_es *es)
 	es->consumed_events = 0;
 	es->pending_events = 0;
 	es->submitted_events = 0;
+	es->voided_events = 0;
 	es->health_failures = 0;
 	es->startup_done_cpus = 0;
 }

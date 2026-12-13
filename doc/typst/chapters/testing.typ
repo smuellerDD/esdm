@@ -4,9 +4,9 @@
 
 This chapter addresses auditors and developers. It describes how the
 #ac("ESDM") is tested, from the functional test suite to fuzzing, the security
-tests, sanitizers and static analysis, virtual machines and coverage, and what
-is not tested automatically. The entropy assessments of chapters @sec:kernel-es-assessment and
-@sec:ebpf-assessment, the self tests the #ac("ESDM") runs itself (section
+tests, sanitizers and static analysis, virtual machines and coverage. It also
+states what is not tested automatically. The entropy assessments of chapters @sec:kernel-es-assessment and
+@sec:ebpf-assessment, the self tests that the #ac("ESDM") runs (section
 @sec:self-tests) and the model checking of chapter @sec:formal-verification
 complement it. Figure @fig:testing shows where each kind
 of test runs. Section @sec:validation relates the tests to the goals, the
@@ -21,14 +21,15 @@ what is not verified.
 == The Test Suite <sec:test-suite>
 
 `meson test` runs 177 tests in 20 suites, one per directory below
-`tests/` (`core` for `tests/esdm`), in the build of the listing below, test
-mode with the defaults otherwise, in the development shell of the flake
-(`meson test --list`), and two more suites with the build options
-`fuzzing` and `openssl-rand-provider`: unit tests and known-answer tests of
-the cryptographic primitives, every entropy source, the health tests of the
-kernel module in user space (suite `kernel_health`), the #ac("ESDM") core with
-its seeding, reseeding, status and compliance modes, every #ac("RPC") call, the
-#ac("CUSE"), `getrandom` and `/proc` frontends, the #ac("EGD") server and
+`tests/` (`core` for `tests/esdm`). The count holds for the build of the
+listing below, i.e. test mode with the defaults otherwise, in the
+development shell of the flake (`meson test --list`); the build options
+`fuzzing` and `openssl-rand-provider` add two more suites. The suites
+comprise unit tests and known-answer tests of the cryptographic primitives,
+every entropy source, the health tests of the kernel module in user space
+(suite `kernel_health`), the #ac("ESDM") core with its seeding, reseeding,
+status and compliance modes, every #ac("RPC") call, the #ac("CUSE"),
+`getrandom` and `/proc` frontends, the #ac("EGD") server and
 client, the kernel seeder, the OpenSSL providers, `esdm_cdev`, the external
 entropy source providers, `esdm-tool` and `esdm-server`:
 
@@ -40,25 +41,25 @@ sudo meson test -C build --suite cuse    # the tests that need root
 ```
 
 A test that lacks root rights, a device or test mode is skipped (exit code 77)
-instead of failing. The tests of the servers start an `esdm-server` of their
-own per test and wait for its socket; as root they isolate themselves in
-mount and #ac("IPC") namespaces with a private `/dev/shm` and `/tmp`
-(`tests/test_namespace.h`), the in-process tests in an #ac("IPC") namespace of
-their own (`tests/test_ipc_ns.c`), so that tests running in parallel do not
+instead of failing. Each test of the servers starts its own `esdm-server`
+and waits for its socket. As root, these tests isolate themselves in mount
+and #ac("IPC") namespaces with a private `/dev/shm` and `/tmp`
+(`tests/test_namespace.h`), and the in-process tests in their own #ac("IPC")
+namespace (`tests/test_ipc_ns.c`), so that tests running in parallel do not
 share the shared memory segment or the semaphores of the #ac("ESDM").
 
-#paragraph[Test mode][The build option `testmode` compiles the hooks the
-suite needs into the #ac("ESDM"): recording the seed entropy, failing the next
-reads of the Jitter #acs("RNG") or the #ac("CPU") source, disabling the fallback
-of the #ac("CUSE") daemons, setters for the reseed thresholds, self test failure
-injection, a self test interval of 1 second instead of 600, and an #ac("RPC")
-server in the process of the test. It moves the sockets, the shared memory
-and the #ac("CUSE") devices to names of their own, so that a test build does not
-interfere with an installed #ac("ESDM").]
+#paragraph[Test mode][The build option `testmode` compiles the hooks that
+the suite requires into the #ac("ESDM"): recording the seed entropy, failing
+the next reads of the Jitter #acs("RNG") or the #ac("CPU") source, disabling
+the fallback of the #ac("CUSE") daemons, setters for the reseed thresholds,
+self test failure injection, a self test interval of 1 second instead of
+600, and an #ac("RPC") server in the process of the test. It moves the
+sockets, the shared memory and the #ac("CUSE") devices to separate names, so
+that a test build does not interfere with an installed #ac("ESDM").]
 
 #warning-note[Never enable `testmode` in production: its hooks inject
-faults and its sockets are located in `/tmp`, a directory every user can write
-to.]
+faults and its sockets are located in `/tmp`, a directory writable by every
+user.]
 
 == Running and Writing Tests <sec:writing-tests>
 
@@ -69,7 +70,7 @@ meson test -C build --suite core --repeat 20   # flaky ones show up
 meson test -C build --gdb 'ESDM status text'   # under the debugger
 ```
 
-`build/meson-logs/testlog.txt` keeps the output of every test of the last
+`build/meson-logs/testlog.txt` holds the output of every test of the last
 run. A new test is a program in the directory of its component below
 `tests/`, registered in that directory's `meson.build` with `test()` and the
 suite of the directory; it returns 0 on success, 77 when it cannot run – no
@@ -78,10 +79,10 @@ the top of `tests/` support the tests:
 
 / `test_run.h`: Runs an installed program with arguments and collects its
   output, for tests of the command lines.
-/ `test_wait.h`: Waits until a daemon the test started has created its socket
-  or device, of the right type, instead of sleeping for a fixed time.
-/ `test_namespace.h`, `test_ipc_ns.c`: Set up the namespaces that keep
-  tests running in parallel apart (section @sec:test-suite).
+/ `test_wait.h`: Waits until a daemon started by the test has created its
+  socket or device, of the right type, instead of sleeping for a fixed time.
+/ `test_namespace.h`, `test_ipc_ns.c`: Set up the namespaces that separate
+  tests running in parallel (section @sec:test-suite).
 / `status_json_check.h`, `es_state_check.h`: Check the #ac("JSON") status
   of the #ac("ESDM") and the state an entropy source reports.
 / `test_plan.h`: Prints the plan of a test – its steps and the conditions it
@@ -90,18 +91,19 @@ the top of `tests/` support the tests:
 
 == Fuzzing <sec:fuzzing>
 
-The build option `fuzzing` builds libFuzzer harnesses for the input the
-#ac("ESDM") takes from others: the #ac("RPC") requests and responses and their
-codec, the #ac("RPC") client, the #ac("EGD") server and client, the library
-#ac("API"), the protocol of the external entropy source and, with
-`openssl-rand-provider`, the five OpenSSL providers. The protocol of the
-external entropy source has three harnesses: `es_ext_protocol_fuzz` calls
+The build option `fuzzing` builds libFuzzer harnesses for the input that the
+#ac("ESDM") receives from other parties: the #ac("RPC") requests and
+responses and their codec, the #ac("RPC") client, the #ac("EGD") server and
+client, the library #ac("API"), the protocol of the external entropy source
+and, with `openssl-rand-provider`, the five OpenSSL providers. The protocol
+of the external entropy source has three harnesses: `es_ext_protocol_fuzz` calls
 the checks of a request, a response, a status, a name and a text, which both
 sides compile; `es_ext_request_fuzz` sends messages to the provider server
 of `libesdm_es_ext`; `es_ext_response_fuzz` answers the requests of the
 external entropy source of the #ac("ESDM") as a provider. Every
-harness has a replay driver that needs no fuzzing engine; `meson test` replays
-seed inputs generated in code with it (suite `fuzz`, tests "Fuzz seeds - …"):
+harness has a replay driver that requires no fuzzing engine; with it,
+`meson test` replays seed inputs generated in code (suite `fuzz`, tests
+"Fuzz seeds - …"):
 
 ```sh
 CC=clang meson setup build-fuzz -Dfuzzing=enabled \
@@ -118,30 +120,36 @@ A finding can be replayed with any compiler:
 `tests/fuzz/README.md` gives the details and the throughput of each harness.
 The package `esdm-fuzz` of the flake, which is its check `fuzz_replay`,
 builds the harnesses in this way, fails when a harness has no libFuzzer
-binary, and runs the suite `fuzz`. It replays the seed inputs and does not
+binary and runs the suite `fuzz`. It replays the seed inputs and does not
 fuzz.
 
 == Security Tests <sec:security-tests>
 
 The suite `security` checks one security property per test, in test mode,
-unprivileged: the output reaches more than 6 bits of min-entropy per byte
-(#ac("SP") 800-90B non-#ac("IID") estimate of 1 MiB, skipped without
-`ea_non_iid`); a failed self test stops all output and the periodic self test
-worker; with the Jitter #acs("RNG") as the only credited source, output stops
-once it fails,
-also for OpenSSL through the provider – random bits and #ac("ECDSA") keys; the
-#ac("DRNG") reseeds on its interval and on a lowered request threshold. Each
+unprivileged:
+
+- The output reaches more than 6 bits of min-entropy per byte
+  (#ac("SP") 800-90B non-#ac("IID") estimate of 1 MiB, skipped without
+  `ea_non_iid`).
+- A failed self test stops all output and the periodic self test worker.
+- With the Jitter #acs("RNG") as the only credited source, output stops
+  once it fails. This holds for OpenSSL through the provider as well, for
+  random bits and #ac("ECDSA") keys.
+- The #ac("DRNG") reseeds on its interval and on a lowered request
+  threshold.
+
+#par(first-line-indent: 0pt)[Each
 test prints its property, plan and steps, which
 `nix build .#esdm-security-report` typesets into a report: per test its
-headline, description, plan, output and code.
+headline, description, plan, output and code.]
 
 == Sanitizers and Static Analysis <sec:sanitizers>
 
 #ac("CI", cap: true) builds the #ac("ESDM") with the address and undefined
 behavior sanitizers, runs the suite and a stress run of `esdm-tool` against a
-server as root, and searches the server log for findings. The package
+server as root and searches the server log for findings. The package
 `esdm-tsan` runs the suite with the thread sanitizer. The build option
-`memory-debug` turns on the consistency checks of the glibc allocator. CodeQL
+`memory-debug` enables the consistency checks of the glibc allocator. CodeQL
 analyzes every push to the master branch, every pull request against it and,
 weekly, the master branch. The compiler warnings are those of meson's warning
 level 3 and the further ones of section @sec:compiler-flags; the kernel
@@ -150,7 +158,7 @@ supported kernel.
 
 == Virtual Machine Tests <sec:vm-tests>
 
-The Nix flake boots NixOS virtual machines for the tests that need a kernel:
+The Nix flake boots NixOS virtual machines for the tests that require a kernel:
 
 #figure(
   table(columns: (auto, 1fr),
@@ -166,8 +174,8 @@ The Nix flake boots NixOS virtual machines for the tests that need a kernel:
       restarts, an unreachable #ac("ESDM") and a fake #ac("EGD") server, no
       oops],
     [`events_*`], [A stock kernel with `esdm_es` built without an entropy
-      source: the server logs a suspend and the resume the module reports and
-      reseeds its #ac("DRNG", pl: true) after the resume],
+      source: the server logs a suspend and the resume that the module
+      reports and reseeds its #ac("DRNG", pl: true) after the resume],
     [`ebpf_raw`], [One million raw deltas through the #ac("SP") 800-90B tool],
     [`egd_gnupg`], [libgcrypt with #ac("EGD") as its only source: random
     numbers,
@@ -195,12 +203,12 @@ flake, on x86_64. A check `config_<name>` is the package
 `esdm-config-<name>`: a build with the options of one configuration of
 chapter @sec:configurations (table @tab:config-checks), whose check phase
 runs `meson test` as an unprivileged user in the sandbox of the build. Every
-option the table does not name has its default of `meson_options.txt`, apart
-from four that no configuration is about: `testmode`, `werror`,
+option that the table does not name has its default of `meson_options.txt`,
+except four that concern no configuration: `testmode`, `werror`,
 `selinux=disabled` and `openssl-rand-provider=enabled`. The package takes the
 source and the build inputs of the package `esdm` of the flake and none of
 its meson options, as that package selects a #ac("DRNG") and entropy rates
-that no configuration documents. The defaults give the builtin crypto backend
+that no configuration documents. The defaults select the builtin crypto backend
 with the Hash #ac("DRBG") with SHA-512 of #ac("SP") 800-90A (section
 @sec:sp80090c, item 1). The check `config_rejected`
 succeeds when `meson setup` refuses `ais2031_drg3` together with
@@ -218,13 +226,12 @@ the limits of these checks.
       `es_ext_entropy_rate`],
     [`config_fips140`], [`fips140` and the entropy rates of
       `config_sp80090c`],
-    [`config_ntg1`], [`ais2031_ntg1`, `es_cpu_entropy_rate=256`],
-    [`config_ntg1-jent`], [`ais2031_ntg1`, `es_jent_ntg1`],
+    [`config_ntg1-jent`], [`es_jent_ntg1` and 0 for `es_irq_entropy_rate`,
+      `es_kernel_entropy_rate`, `es_cpu_entropy_rate`,
+      `es_jent_kernel_entropy_rate` and `es_ext_entropy_rate`],
     [`config_drg3`], [`ais2031_drg3`],
-    [`config_drg3-ntg1`], [`ais2031_drg3`, `ais2031_ntg1`,
-      `es_cpu_entropy_rate=256`],
-    [`config_drg3-ntg1-jent`], [`ais2031_drg3`, `ais2031_ntg1`,
-      `es_jent_ntg1`],
+    [`config_drg3-ntg1-jent`], [`ais2031_drg3`, `es_jent_ntg1` and the
+      entropy rates of `config_ntg1-jent`],
     [`config_drg4`], [`ais2031_drg4`, `es_cpu_entropy_rate=256`, and 0 for
       `es_irq_entropy_rate`, `es_sched_entropy_rate`,
       `es_irq_ebpf_entropy_rate`, `es_sched_ebpf_entropy_rate`,
@@ -240,9 +247,13 @@ The checks `config_sp80090c` and `config_fips140` credit one entropy source,
 the Jitter #acs("RNG"), and set the rate of every other entropy source that
 section @sec:90c-config names to 0. The section admits a credited entropy
 source only with a validation to #ac("SP") 800-90B; the checks take the Jitter
-#acs("RNG") as that entropy source, as the sandbox of the build has no other
-one that delivers, and make no statement on its validation. The interrupt
+#acs("RNG") as that entropy source, as no other entropy source delivers in
+the sandbox of the build, and make no statement on its validation. The interrupt
 entropy source keeps its default rate and is not present in the sandbox.
+The checks `config_ntg1-jent` and `config_drg3-ntg1-jent` set the rate of
+every other entropy source whose default rate is not 0 to 0: the NTG.1
+claim holds only when no other entropy source is credited (section
+@sec:example-ntg1).
 
 == Coverage <sec:coverage>
 
@@ -266,8 +277,8 @@ within these limits:
 - The suite runs as an unprivileged user in the sandbox of the build. A test
   that needs root is skipped, and no virtual machine check runs the suite of
   a configuration as root. The package `esdm-coverage-vm-ais2031` runs the
-  suite of a build with `ais2031_ntg1` and `ais2031_drg4` as root in a
-  virtual machine; it is no check and is run by hand.
+  suite of a build with `es_jent_ntg1` and `ais2031_drg4` as root in a
+  virtual machine; it is not a check and is run manually.
 - The sandbox does not enter the #ac("FIPS") mode, which a kernel booted
   with `fips=1` establishes. The check `config_fips140` tests the build with
   `fips140`; of the #ac("FIPS") mode it runs only the tests that force the
@@ -328,16 +339,16 @@ run.]
 
 A claim of chapter @sec:configurations therefore rests on a build that
 #ac("CI") produces and tests within the limits above. Before a release,
-the following is run by hand; nothing enforces it:
+the following is run manually; nothing enforces it:
 
 ```sh
 nix flake check          # VM tests, models, configurations, fuzz seeds
-TLA_ALL=1 nix shell nixpkgs#tlaplus18 -c tests/tla/check.sh   # slow models
+nix develop .#tla -c tests/tla/check.py --all            # slow models
 nix build .#esdm-tsan .#esdm-coverage
 sudo meson test -C build                 # the tests that need root
 ```
 
-The models are kept consistent with the code by hand (section
+The models are kept consistent with the code manually (section
 @sec:fv-limitations): a change of modeled code requires its model to be changed
 and checked again, which no check enforces either.
 
@@ -347,8 +358,8 @@ This section states, for every goal, regulatory requirement group, threat
 and design decision of section @sec:traceability, which verification is
 necessary and why, and what exists in the source tree. Complete test
 coverage is not attainable within a reasonable time frame and is not the
-aim. Table @tab:tests-in-use lists what remains to be tested by whoever
-uses the affected part or combination in practice, on the target system; the
+aim. Table @tab:tests-in-use lists what remains to be tested on the target
+system by the party that uses the affected part or combination in practice; the
 column "In use" of the tables that follow refers to its entries, and a dash
 states that nothing remains. The kind of verification follows from the kind
 of property:
@@ -362,10 +373,10 @@ of property:
   distribution, which no functional test decides. #ac("SP") 800-90B
   @sp80090b section 3.1 prescribes the estimation on raw data and the
   restart tests.
-/ Model checking: concurrent code fails in interleavings that a test meets
-  by chance only; a model checks all interleavings of a bounded instance
-  (chapter @sec:formal-verification).
-/ Fuzzing: a parser at a trust boundary receives input the attacker
+/ Model checking: concurrent code fails in interleavings that a test
+  encounters only by chance; a model checks all interleavings of a bounded
+  instance (chapter @sec:formal-verification).
+/ Fuzzing: a parser at a trust boundary receives input that the attacker
   chooses, which hand-written cases do not exhaust.
 / Functional and negative test: an interface is verified by its behavior
   for a valid request and by its refusal of an invalid or unauthorized one.
@@ -382,7 +393,7 @@ of property:
 #par(first-line-indent: 0pt)[The tables name tests by the names that
 `meson test --list` prints, suites and fuzzing harnesses by their names, models by
 their sections and virtual machine tests by the checks of table
-@tab:vm-tests. Table @tab:if-verification gives the same per interface.
+@tab:vm-tests. Table @tab:if-verification gives the same for each interface.
 A test named here exists in the tree; section @sec:test-gaps states which
 tests the continuous integration runs.]
 
@@ -398,7 +409,7 @@ tests the continuous integration runs.]
       (section @sec:measurement-limits)], [Always: the measurements of the
       documentation cover one system],
     [IU-4], [The restart test (`analyze_restart.sh`)], [As IU-3],
-    [IU-5], [The suite as root, and under a kernel booted with `fips=1`
+    [IU-5], [The suite as root and under a kernel booted with `fips=1`
       (section @sec:test-gaps)], [A compliance claim of chapter
       @sec:configurations is made; `fips=1` for a claim in the #ac("FIPS")
       mode],
@@ -443,9 +454,11 @@ tests the continuous integration runs.]
       manager max w/o reseed - 2 DRNG", "ESDM reseed of node DRNGs without a
       worker"], [IU-1],
     [G-5], [Measurement with parallel requests; thread sanitizer and stress
-      tests for the locks], [Latency benchmark of section
-      @sec:usage-performance; package `esdm-tsan`; "Parallel device stress",
-      "RPC request path under concurrent load"], [IU-2],
+      tests for the locks; tests of the connection distribution], [Latency
+      benchmark of section @sec:usage-performance; package `esdm-tsan`;
+      "Parallel device stress"; "RPC request path under concurrent load" of
+      the suite `fuzz`, in a build with `fuzzing` only; "RPC server
+      robustness"], [IU-2],
     [G-6], [Statistical assessment in the environments named; tests of the
       system events], [Measurements in one #ac("KVM") guest (section
       @sec:kvm-measurements); "ESDM system events of the kernel module",
@@ -467,8 +480,8 @@ tests the continuous integration runs.]
     [G-11], [Build and test of every configuration with a claim], [The
       builds with `fips140` in the continuous integration; the checks
       `config_*` of table @tab:config-checks and `config_rejected`; "ESDM
-      NTG.1 seeding strategy"; package `esdm-coverage-ais2031`, built by
-      hand], [IU-5],
+      NTG.1 seeding by the Jitter RNG"; package `esdm-coverage-ais2031`, built
+      manually], [IU-5],
   )
 }
 , caption: [Verification of the goals: necessary, existing, in use])
@@ -482,8 +495,8 @@ tests the continuous integration runs.]
       [In use]),
     [R-90A], [Known-answer test of the #ac("DRBG")\; functional tests of its
       limits], ["Hash DRBG SHA512"; the self test of the #ac("DRBG") of each
-      backend; "ESDM DRNG manager max w/o reseed - …", "ESDM security -
-      reseed on interval and request threshold"; property `OutputBound` of
+      backend; "ESDM 4 GiB read with a limited output budget", reseed
+      tests of T-10; property `OutputBound` of
       the model of section @sec:fv-reseed], [–],
     [R-90B], [Statistical assessment of the noise source; tests of the
       health tests on sequences with known results; model checking of the
@@ -494,10 +507,10 @@ tests the continuous integration runs.]
       on timestamp sequences with known results, and "esdm_es raw entropy
       interface …", which run `kernel/esdm_es/esdm_testing.c` on events of
       known values; "ES kernel health state" of the suite `es` for the
-      health state the #ac("ESDM") server reads from the kernel module;
-      "ES eBPF health test
-      sequences", "ES eBPF health cutoffs"; model of section
-      @sec:fv-kernel-es; `live_*` with `fips=1`; `ebpf_raw`], [IU-3, IU-4],
+      health state that the #ac("ESDM") server reads from the kernel module;
+      "ES eBPF health test sequences", "ES eBPF health cutoffs"; model of
+      section @sec:fv-kernel-es; `live_*` with `fips=1`; `ebpf_raw`],
+      [IU-3, IU-4],
     [R-RBG2], [Functional tests of the seed amounts and of the output
       limit in a build with the oversampling; model checking], ["ESDM seed
       entropy - …, FIPS", "ESDM get seed - all ES, FIPS", "ESDM DRNG manager
@@ -509,7 +522,7 @@ tests the continuous integration runs.]
       time], ["ESDM PR request bounded by its reseed", "ESDM PR request with
       a reseed below the seed size", "ESDM PR request with a forced reseed
       below the seed size", "ESDM PR request during another PR
-      request"; properties `PROutput`, `PRReseed` and `PRInitiated` of the
+      request"; properties `PROutput` and `PRReseed` of the
       model of
       section @sec:fv-reseed; "ESDM security - Jitter RNG as the only
       credited source"; "EGD server raw protocol"], [–],
@@ -522,16 +535,16 @@ tests the continuous integration runs.]
       "common FIPS integrity check", "ESDM FIPS mode detection"; model of
       section @sec:fv-selftest; `live_*` with `fips=1` on the latest
       kernel; check `config_fips140`], [IU-5],
-    [R-NTG1], [Functional test of the seeding strategy; the verification of
-      R-90B for the health tests], ["ESDM NTG.1 seeding strategy", "ESDM
-      NTG.1 seeding with one entropy source that delivers"; properties
-      `Ntg1Seed` and `SeedingBounded` of the model of section
-      @sec:fv-reseed; checks `config_ntg1`, `config_ntg1-jent`,
-      `config_drg3-ntg1` and `config_drg3-ntg1-jent`; package
+    [R-NTG1], [Functional test of the seeding rule; the verification of
+      R-90B for the health tests], ["ESDM NTG.1 seeding by the Jitter RNG",
+      "ESDM NTG.1 seeding with another entropy source that delivers";
+      properties `Ntg1Seed` and `SeedingBounded` of the model of section
+      @sec:fv-reseed; checks `config_ntg1-jent` and
+      `config_drg3-ntg1-jent`; package
       `esdm-coverage-ais2031`], [IU-5],
     [R-DRG3], [As R-90A; argument for the backtracking resistance], [As
-      R-90A; the conformity proofs section @sec:ais2031 refers to; checks
-      `config_drg3`, `config_drg3-ntg1` and `config_drg3-ntg1-jent`], [IU-5],
+      R-90A; the conformity proofs that section @sec:ais2031 cites; checks
+      `config_drg3` and `config_drg3-ntg1-jent`], [IU-5],
     [R-DRG4], [As R-DRG3; functional tests of the limit in bits], ["ESDM
       DRNG manager max w/o reseed bits - …"; check `config_drg4`; package
       `esdm-coverage-ais2031`], [IU-5],
@@ -559,7 +572,8 @@ tests the continuous integration runs.]
     [T-3, T-9], [Argument from the construction of the #ac("DRNG")\;
       known-answer tests], [As R-90A and G-8], [–],
     [T-4], [Stress tests; model checking of the liveness], ["RPC request
-      path under concurrent load", "Parallel device stress"; models of
+      path under concurrent load" of the suite `fuzz`, in a build with
+      `fuzzing` only; "Parallel device stress"; models of
       sections @sec:fv-rpc-server and @sec:fv-egd; "ESDM PR request during
       another PR request"], [–],
     [T-5], [Negative tests and model checking of the output gate],
@@ -569,7 +583,7 @@ tests the continuous integration runs.]
     [T-6], [None: accepted], [–], [–],
     [T-7], [Functional tests of the fallback and of the error of the
       interfaces without fallback], ["Read /dev/random - w/o ESDM server"
-      and the tests of the same family; property `UrandomFallback` (section
+      and the tests of the same family; configuration `UrandomWaitFix` (section
       @sec:fv-cuse); `cdev_*`], [–],
     [T-8], [Inspection of the object code of the wiping; tests of the
       forked child, of the memory locking and of the core dump settings],
@@ -577,7 +591,9 @@ tests the continuous integration runs.]
       forked process"; `ebpf_*` for the wiped buffers], [IU-7],
     [T-10], [Functional tests of the reseed triggers with lowered
       thresholds], ["ESDM security - reseed on interval and request
-      threshold", "ESDM DRNG manager max w/o reseed - …", "ESDM asynchronous
+      threshold" (requires the threshold of `drng_reseed_threshold_bits`
+      above 8192 bits to isolate the request count),
+      "ESDM DRNG manager max w/o reseed - …", "ESDM asynchronous
       reseed worker"; model of section @sec:fv-reseed], [–],
     [T-11], [Test of the reaction to a change of the #ac("VM")
       generation], ["ESDM system events of the kernel module"; `events_*`
@@ -608,8 +624,8 @@ tests the continuous integration runs.]
     [T-19], [Functional tests of the consumers while the server is
       absent], [As T-7; `egd_gnupg` for a restart of the #ac("ESDM")], [–],
     [T-20 to T-23], [None: out of scope], [–], [–],
-    [T-24], [Functional test of the bound: secret data is gone after its
-      use and after the maximum age], ["ESDM aux pool XDRBG-256", cases of
+    [T-24], [Functional test of the bound: secret data is removed after
+      its use and after the maximum age], ["ESDM aux pool XDRBG-256", cases of
       the retirement and of its fuzz; for the wiping as T-8], [–],
   )
 }
@@ -622,8 +638,8 @@ tests the continuous integration runs.]
   table(columns: (auto, 1.1fr, 1.9fr, auto),
     table.header([Decision], [Necessary verification], [Existing],
       [In use]),
-    [DD-1], [Functional tests of the server and its interfaces; model
-      checking of the servers], [Suites `server`, `rpc_client`,
+    [DD-1], [Server and interface tests, model checking of the servers],
+      [Suites `server`, `rpc_client`,
       `rpc_service` and `egd`; table @tab:if-verification], [IU-6, IU-9],
     [DD-2], [Virtual machine tests of the kernel hooks; verification of
       the privilege drop], [`live_*`, `ebpf_*`], [IU-10],

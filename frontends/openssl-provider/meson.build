@@ -84,10 +84,10 @@ if get_option('esdm-server-egd').enabled()
 	)
 	pkgconfig.generate(esdm_openssl_egd_provider_lib)
 
-	# Variant talking to the prediction resistance EGD socket. The protocol cannot
-	# select the generator per request, so this is a matter of which socket the
-	# provider connects to - which is exactly what the different default path here
-	# expresses. Its algorithms carry "provider=esdm-egd-pr".
+	# Variant for prediction resistance. The read commands of EGD cannot ask for
+	# it, so this one sends every request as the read command of the ESDM for it,
+	# which is served so on either socket, and defaults to the prediction
+	# resistance EGD socket. Its algorithms carry "provider=esdm-egd-pr".
 	esdm_openssl_egd_provider_pr_lib = library(
 		'esdm-egd-provider-pr',
 		[

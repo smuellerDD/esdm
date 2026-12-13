@@ -73,17 +73,12 @@ unsigned int linux_term_signals(int *sigs);
  *
  * @param [in] fwd_signals Signals the supervisor forwards to the daemon -
  *	       every signal the daemon handles. The daemon must install its
- *	       handlers for them before this call: the kernel drops a signal
- *	       sent to a PID namespace init from outside that has no handler
- *	       for it. The supervisor forwards the remaining signals a handler
- *	       can catch and a process ends by as well, as it would die from
- *	       one it does not forward and leave the daemon unsupervised. Only
- *	       a signal it cannot catch, as SIGKILL, ends it before the daemon:
- *	       the daemon then receives SIGTERM, the parent-death signal. A
- *	       change of its user or group ID clears that setting: the daemon
- *	       calls linux_pidns_arm_parent_death() after its last one, or
- *	       keeps a thread in linux_pidns_watch_supervisor() if it goes on
- *	       changing them.
+ *	       handlers before this call: the kernel drops a signal sent from
+ *	       outside to a PID namespace init without a handler for it. If
+ *	       the supervisor is killed, the daemon receives SIGTERM, the
+ *	       parent-death signal. A change of its user or group ID clears
+ *	       that: see linux_pidns_arm_parent_death() and
+ *	       linux_pidns_watch_supervisor().
  * @param [in] nr_fwd_signals Number of entries in fwd_signals.
  * @param [in] supervisor_exit_cb Optional callback (may be NULL) the
  *	       supervisor invokes - with its retained privileges - after the
@@ -95,14 +90,12 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 /**
  * @brief Have the kernel send SIGTERM when the PID namespace supervisor ends.
  *
- * For the daemon linux_isolate_namespace_prefork() returned in, which armed
- * the signal once; nothing is done in a process without supervisor. To be
- * called again after a change of the user or group ID, which clears the
- * setting in every thread, and by a thread that lives as long as the daemon:
- * the setting ends with the thread that made it. A supervisor that ended
- * before the call is noticed, the daemon then sends the signal to itself. As
- * init of its namespace the daemon receives SIGTERM only with a handler for
- * it installed.
+ * linux_isolate_namespace_prefork() arms the signal once; a no-op without
+ * supervisor. Call again after a change of the user or group ID, which clears
+ * the setting in every thread, from a thread that lives as long as the daemon:
+ * the setting ends with the thread that made it. If the supervisor ended
+ * already, the daemon signals itself. As namespace init it receives SIGTERM
+ * only with a handler installed.
  */
 void linux_pidns_arm_parent_death(void);
 /**
@@ -122,26 +115,21 @@ int linux_personalization_string(char **ptr, size_t *length);
  * @brief Create a POSIX named semaphore of value 0 and mode 0644, or open the
  *	  one of that name if it can be trusted.
  *
- * Every local user can create a file in the directory of the named semaphores
- * and, with a wide mode, keep the right to post and to take what others post
- * there. A semaphore that exists is therefore used only if its file
- * /dev/shm/sem.<name> (sem_overview(7)) - /dev/shm/<name> where the C library
- * adds no prefix and the former does not exist - is a regular file that root
- * or the effective user of the caller owns and whose mode grants nothing
- * beyond 0644.
+ * Any local user can create a semaphore file and, with a wide mode, post it
+ * and take what others post. An existing one is therefore used only if its
+ * file /dev/shm/sem.<name> (sem_overview(7)), or /dev/shm/<name> for a C
+ * library without prefix, is a regular file of root or the caller's effective
+ * user with a mode granting nothing beyond 0644.
  * The file is examined without following a link, before and after sem_open(3),
- * and has to be the same one both times, as a sem_t tells nothing about its
- * file. What remains: an owner that the check accepts unlinks the semaphore
- * between the first look and sem_open(3), another user creates one in its
- * place and removes it again, and a third file of an accepted owner gets the
- * file serial number of the first before the second look. The sticky bit of
- * the directory, as tmpfs sets it, is assumed: without it any user could
- * replace the file of another.
+ * and must be the same both times, as a sem_t does not tell its file. Not
+ * caught: a file replaced after the first look and again before the second by
+ * one of an accepted owner with the same file serial number. The sticky bit of
+ * the directory, as tmpfs sets it, is assumed.
  *
  * @param [in] name Name of the semaphore as given to sem_open(3).
- * @param [in] replace Remove a semaphore that cannot be trusted and create it
- *	       anew - the right of the user that owns it and, in a directory
- *	       with the sticky bit, of root. Without: fail.
+ * @param [in] replace Remove a semaphore that cannot be trusted, or an empty
+ *	       directory at its name, and create it anew, which only its owner
+ *	       and root can. Without: fail.
  * @param [out] sem The semaphore; SEM_FAILED on error.
  * @param [out] existed Whether the semaphore was opened as found (may be
  *	       NULL).
@@ -151,6 +139,24 @@ int linux_personalization_string(char **ptr, size_t *length);
  */
 int linux_sem_create(const char *name, bool replace, sem_t **sem,
 		     bool *existed);
+
+/**
+ * @brief Whether a System V shared memory segment can be trusted.
+ *
+ * Any local user can create a segment under a key that is well known, and
+ * with it the content its readers act on. One that exists is therefore used
+ * only if root or the caller's effective user created it and it has at least
+ * the size the caller accesses.
+ *
+ * @param [in] id Identifier of the segment, as of shmget(key, 0, 0), which
+ *	       requests no access and finds a segment of any size and mode.
+ * @param [in] size Size the segment must have at least.
+ *
+ * @return 0 for a segment to trust, -EPERM for one of another creator or one
+ *	   whose mode denies the caller its status, -EINVAL for a smaller one,
+ *	   < 0 on other errors.
+ */
+int linux_shm_check(int id, size_t size);
 
 #ifdef __cplusplus
 }

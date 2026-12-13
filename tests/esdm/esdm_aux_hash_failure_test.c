@@ -72,6 +72,16 @@ static int esdm_ahh_final(void *hash, uint8_t *digest)
 				     esdm_ahh_real->hash_final(hash, digest);
 }
 
+/* Oversampling of the input hash in bits */
+static uint32_t esdm_ahh_osr(void)
+{
+#ifdef ESDM_AUX_INPUT_HAS_FULL_ENTROPY
+	return 0;
+#else
+	return esdm_compress_osr();
+#endif
+}
+
 /* 32 bytes credited with 256 bits: they stay in the input hash */
 static int esdm_ahh_insert(void)
 {
@@ -225,9 +235,10 @@ static int esdm_ahh_test_init(struct esdm_es_cb *aux)
 	esdm_ahh_fail_init = true;
 	aux->get_ent(&eb_es, 256);
 	esdm_ahh_fail_init = false;
-	if (eb_es.e_bits != 256) {
-		printf("Init: %u of 256 bits credited from the closed block\n",
-		       eb_es.e_bits);
+	/* With oversampling (SP800-90C), the block is credited less of it */
+	if (eb_es.e_bits != 256 - esdm_ahh_osr()) {
+		printf("Init: %u of %u bits credited from the closed block\n",
+		       eb_es.e_bits, 256 - esdm_ahh_osr());
 		ret = 1;
 	}
 

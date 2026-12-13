@@ -201,10 +201,10 @@ static void esdm_drng_set_seeded_now(struct esdm_drng *drng)
  * drng->requests. That counter runs down from ESDM_DRNG_RESEED_THRESH, so a
  * lower configured threshold is reached that much earlier.
  */
-static int esdm_drng_requests_left(int requests)
+static long long esdm_drng_requests_left(long long requests)
 {
-	return requests - (int)(ESDM_DRNG_RESEED_THRESH -
-				esdm_config_drng_reseed_thresh());
+	return requests - (long long)(ESDM_DRNG_RESEED_THRESH -
+				      esdm_config_drng_reseed_thresh());
 }
 
 /* The share of the reseed interval the seed times are spread over */
@@ -266,10 +266,7 @@ void esdm_drng_reset(struct esdm_drng *drng)
 	atomic_store(&drng->requests, 1);
 	atomic_store(&drng->requests_since_fully_seeded, 0);
 	atomic_store(&drng->request_bits_since_fully_seeded, 0);
-	/*
-	 * A seeding that collected its entropy before this reset, without the
-	 * lock of the DRNG, finds out here - see esdm_drng_seed_es().
-	 */
+	/* Lets a seeding detect the reset - see esdm_drng_seed_es() */
 	atomic_fetch_add(&drng->reset_generation, 1);
 	/*
 	 * drng->seed_generation and drng->last_seeded_wtime are deliberately
@@ -337,11 +334,9 @@ out:
 
 /* Initialize the default DRNG during start time and perform its seeding */
 /*
- * A fork copies the DRNG states into the child, which would hand out the same
- * bits as the parent until a reseed - and has none of the threads that seed.
- * A forked process therefore gets no output at all. The handler only records
- * the fork: nothing else is safe in the child of a threaded process, whose
- * locks may be held by threads that do not exist there.
+ * A forked child would hand out the same bits as the parent and has no thread
+ * that seeds: it gets no output at all. The handler only records the fork, as
+ * the locks may be held by threads that do not exist in the child.
  */
 static atomic_bool esdm_drng_mgr_forked = false;
 static pthread_once_t esdm_drng_mgr_atfork_once = PTHREAD_ONCE_INIT;
@@ -362,10 +357,8 @@ static bool esdm_drng_cb_builtin(const struct esdm_drng_cb *cb)
 }
 
 /*
- * Clear the copy of a DRNG state the child got, without its lock. The state
- * of another crypto library stays: releasing it calls into a library whose
- * locks may be held, and a child hanging in fork() is worse than a copy it
- * can never output.
+ * Clear the child's copy of a DRNG state, without its lock. The state of
+ * another crypto library stays: releasing it may hang on a lock held there.
  */
 static void esdm_drng_wipe_forked(struct esdm_drng *drng)
 {
@@ -421,11 +414,7 @@ static int esdm_drng_mgr_check_forked(void)
 	return -EOPNOTSUPP;
 }
 
-/*
- * esdm_fini() is final - see esdm_finalized(): the DRNG states are released
- * and the entropy sources shut down. An output call serves nothing after it,
- * and collects nothing from sources that are gone.
- */
+/* esdm_fini() is final - see esdm_finalized(): no output call is served */
 static int esdm_drng_mgr_check_finalized(void)
 {
 	return atomic_load(&esdm_drng_mgr_terminate) ? -EOPNOTSUPP : 0;
@@ -504,6 +493,7 @@ void esdm_drng_mgr_finalize(void)
 	esdm_drng_dealloc_common(&esdm_drng_pr);
 }
 
+DSO_PUBLIC
 int esdm_es_oversampling(void)
 {
 #ifndef ESDM_OVERSAMPLE_ENTROPY_SOURCES
@@ -542,13 +532,13 @@ int esdm_ntg1_compliant(void)
 DSO_PUBLIC
 int esdm_ntg1_2024_compliant(void)
 {
-	return
-#ifdef ESDM_AIS2031_NTG1_SEEDING_STRATEGY
-		true
-#else
-		false
-#endif
-		;
+	/*
+	 * A DRG.3 must be seeded by an NTG.1, not by two entropy sources of an
+	 * NTG.1 seeding strategy: that strategy only held for the _pr
+	 * interfaces and is dropped. The Jitter RNG in its NTG.1 mode is the
+	 * only NTG.1 here.
+	 */
+	return esdm_jent_ntg1();
 }
 
 DSO_PUBLIC
@@ -654,9 +644,9 @@ static void esdm_drng_stats_one(struct esdm_drng *drng, const char *type,
 	stats.requests_until_reseed =
 		esdm_drng_requests_left(atomic_load(&drng->requests));
 	stats.requests_since_fully_seeded =
-		atomic_read_u32(&drng->requests_since_fully_seeded);
+		atomic_load(&drng->requests_since_fully_seeded);
 	stats.bits_since_fully_seeded =
-		atomic_read_u32(&drng->request_bits_since_fully_seeded);
+		atomic_load(&drng->request_bits_since_fully_seeded);
 	stats.seed_generation = atomic_load(&drng->seed_generation);
 	stats.seconds_until_reseed = (long long)esdm_drng_reseed_in(drng);
 
@@ -811,11 +801,12 @@ static bool esdm_drng_inject(struct esdm_drng *drng, const uint8_t *inbuf,
 		atomic_store(&drng->force_reseed, true);
 		return false;
 	} else {
-		int gc = ESDM_DRNG_RESEED_THRESH - atomic_load(&drng->requests);
+		long long gc = (long long)ESDM_DRNG_RESEED_THRESH -
+			       atomic_load(&drng->requests);
 
 		esdm_logger(
 			LOGGER_DEBUG, LOGGER_C_DRNG,
-			"%s DRNG stats since last seeding: %lu secs; generate calls: %d\n",
+			"%s DRNG stats since last seeding: %lu secs; generate calls: %lld\n",
 			drng_type,
 			esdm_time_after_now(
 				(time_t)atomic_load(&drng->last_seeded_time)),
@@ -830,7 +821,8 @@ static bool esdm_drng_inject(struct esdm_drng *drng, const uint8_t *inbuf,
 			atomic_store(&drng->requests_since_fully_seeded, 0);
 			atomic_store(&drng->request_bits_since_fully_seeded, 0);
 		} else
-			atomic_fetch_add(&drng->requests_since_fully_seeded, gc);
+			atomic_fetch_add(&drng->requests_since_fully_seeded,
+					 (unsigned long long)gc);
 
 		esdm_drng_set_seeded_now(drng);
 		esdm_drng_stagger_seed_time(drng);
@@ -867,7 +859,8 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 			   addtl __aligned(ESDM_KCAPI_ALIGN),
 		collected_seedbuf;
 	uint32_t requested_bits, collected_entropy = 0, injected_entropy = 0;
-	unsigned int i, reset_generation;
+	unsigned long long reset_generation;
+	unsigned int i;
 	bool seeded = false, reached = false, stale = false, progress = false;
 	bool failed = false;
 	bool pr = (drng == &esdm_drng_pr);
@@ -876,10 +869,7 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 		(drng != &esdm_drng_pr && !atomic_load(&drng->fully_seeded));
 	bool forced = atomic_load(&drng->force_reseed) | do_full_init;
 
-	/*
-	 * A failed self test is final: the implementations that failed seed
-	 * no DRNG, and the entropy sources are not drained for no output.
-	 */
+	/* A failed self test is final: seed nothing, drain no entropy source */
 	if (esdm_selftest_crypto_failed())
 		return 0;
 
@@ -924,12 +914,7 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 			mutex_w_lock(&drng->lock);
 			/* One taken out of the fully seeded state needs more */
 			do_full_init |= !atomic_load(&drng->fully_seeded);
-			/*
-			 * esdm_reset() since the collection began: the entropy
-			 * of before the reset is worth no credit - not this
-			 * collection, which is injected as data only, nor the
-			 * ones added up before it.
-			 */
+			/* Reset meanwhile: no credit for all so far */
 			stale = reset_generation !=
 				atomic_load(&drng->reset_generation);
 		}
@@ -951,9 +936,9 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 		}
 
 		/*
-		 * Whether a further collection like this one gets closer to the
-		 * fully seeded level, by the rule that applies now: with @lock
-		 * the DRNG may have left the fully seeded state since the call.
+		 * Whether a further collection gets closer to the fully seeded
+		 * level, by the rule that applies now: with @lock the DRNG may
+		 * have left that state since the call.
 		 */
 		progress = esdm_fully_seeded_progress(do_full_init, &seedbuf);
 
@@ -982,7 +967,6 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 					  &collected_seedbuf) &&
 			(!pr || do_full_init ||
 			 collected_entropy >= requested_bits);
-		/* Nor after a self test failed during the collection */
 		if (!esdm_selftest_crypto_failed() &&
 		    esdm_drng_inject(drng, (uint8_t *)&seedbuf, sizeof(seedbuf),
 				     (uint8_t *)&addtl, sizeof(addtl),
@@ -994,10 +978,7 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 			/* Ends the seeding - see the loop condition */
 			failed = true;
 
-			/*
-			 * What a failed injection collected is not in the DRNG:
-			 * it must not count towards an injection.
-			 */
+			/* Not in the DRNG, so not counted */
 			if (!stale) {
 				collected_entropy -= pass_entropy;
 				for_each_esdm_es (i)
@@ -1014,14 +995,10 @@ static uint32_t esdm_drng_seed_es(struct esdm_drng *drng,
 	 * entropy, keep doing it until we reached fully seeded level for
 	 * at least one DRNG. This operation is not continued if the
 	 * ES do not deliver entropy such that we cannot reach the fully seeded
-	 * level - see esdm_fully_seeded_progress(). The DRNG then stays as it
-	 * is, and the next seeding tries again.
-	 *
-	 * Nor is it continued after an injection that failed: a seed operation
-	 * of the DRNG that fails for good would otherwise take one collection
-	 * after the other from the ES, as long as they deliver, and lose each.
-	 * The failed injection left the reseed forced, see esdm_drng_inject(),
-	 * and the next seeding tries again.
+	 * level - see esdm_fully_seeded_progress() - nor after a failed
+	 * injection, which would otherwise take one collection after the other
+	 * from the ES and lose each. The next seeding tries again; a failed
+	 * injection left the reseed forced, see esdm_drng_inject().
 	 *
 	 * The emergency reseeding implies that the consecutively injected
 	 * entropy can be added up. This is applicable due to the fact that
@@ -1101,22 +1078,24 @@ static uint32_t esdm_drng_budget(struct esdm_drng *drng);
  * serving during the collection, which takes milliseconds with a slow source,
  * and is locked for the injection only. One being brought up is locked
  * throughout: it serves nothing, and its emergency seeding adds up collections.
+ *
+ * False: the seed operation of a DRNG that keeps serving failed. One that
+ * serves nothing before its seeding is not reported.
  */
-static void esdm_drng_reseed_seed_locked(struct esdm_drng *drng)
+static bool esdm_drng_reseed_seed_locked(struct esdm_drng *drng)
 {
 	struct entropy_buf seedbuf __aligned(ESDM_KCAPI_ALIGN),
 		addtl __aligned(ESDM_KCAPI_ALIGN);
 	uint32_t entropy;
-	unsigned int reset_generation;
-	bool fully_seeded;
+	unsigned long long reset_generation;
+	bool fully_seeded, failed = false;
 
-	/* Nothing seeds after a failed self test - see esdm_drng_seed_es() */
 	if (esdm_selftest_crypto_failed())
-		return;
+		return true;
 
 	if (drng == &esdm_drng_pr || !atomic_load(&drng->fully_seeded)) {
 		esdm_drng_seed(drng);
-		return;
+		return true;
 	}
 
 	/*
@@ -1130,7 +1109,7 @@ static void esdm_drng_reseed_seed_locked(struct esdm_drng *drng)
 	if (!esdm_drng_budget(drng)) {
 		atomic_store(&drng->force_reseed, true);
 		esdm_drng_seed_es(drng, "regular", true);
-		return;
+		return true;
 	}
 
 	memset(&seedbuf, 0, sizeof(seedbuf));
@@ -1143,28 +1122,32 @@ static void esdm_drng_reseed_seed_locked(struct esdm_drng *drng)
 
 	mutex_w_lock(&drng->lock);
 	/*
-	 * One that left the fully seeded state meanwhile needs more, and after
-	 * an esdm_reset() since the collection began, entropy of after the
-	 * reset: what was collected before it is injected as data only.
+	 * A DRNG that left the fully seeded state meanwhile needs more; a
+	 * collection from before an esdm_reset() is injected as data only.
 	 */
 	fully_seeded = reset_generation ==
 			       atomic_load(&drng->reset_generation) &&
 		       esdm_fully_seeded(!atomic_load(&drng->fully_seeded),
 					 entropy, &seedbuf);
-	/* Nor after a self test failed during the collection */
-	if (!esdm_selftest_crypto_failed() &&
-	    esdm_drng_inject(drng, (uint8_t *)&seedbuf, sizeof(seedbuf),
-			     (uint8_t *)&addtl, sizeof(addtl), fully_seeded,
-			     "regular")) {
+	if (esdm_selftest_crypto_failed()) {
+		/* Nothing is generated either, see esdm_drng_get() */
+	} else if (esdm_drng_inject(drng, (uint8_t *)&seedbuf, sizeof(seedbuf),
+				    (uint8_t *)&addtl, sizeof(addtl),
+				    fully_seeded, "regular")) {
 		atomic_fetch_add(&drng->seed_generation, 1);
 		if (drng == esdm_drng_init_instance() &&
 		    atomic_load(&drng->fully_seeded))
 			esdm_init_ops(entropy);
+	} else {
+		/* Not esdm_fini(), after which nothing is generated either */
+		failed = drng->drng != NULL;
 	}
 	mutex_w_unlock(&drng->lock);
 
 	memset_secure(&seedbuf, 0, sizeof(seedbuf));
 	memset_secure(&addtl, 0, sizeof(addtl));
+
+	return !failed;
 }
 
 static void esdm_drng_seed_work_one(struct esdm_drng *drng, uint32_t node)
@@ -1324,11 +1307,11 @@ bool esdm_drng_seed_work_try(void)
 static bool esdm_drng_check_disable_threshold(struct esdm_drng *drng)
 {
 	bool request_limit_reached =
-		atomic_read_u32(&drng->requests_since_fully_seeded) >=
+		atomic_load(&drng->requests_since_fully_seeded) >=
 		esdm_config_drng_max_wo_reseed();
 	bool bit_limit_reached =
 		(esdm_config_drng_max_wo_reseed_bits() != UINT32_MAX) &&
-		(atomic_read_u32(&drng->request_bits_since_fully_seeded) >=
+		(atomic_load(&drng->request_bits_since_fully_seeded) >=
 		 esdm_config_drng_max_wo_reseed_bits());
 
 	return request_limit_reached || bit_limit_reached;
@@ -1397,7 +1380,7 @@ static bool esdm_drng_must_reseed(struct esdm_drng *drng, bool dec_requests)
 	time_t check_time = (time_t)atomic_load(&drng->last_seeded_time);
 	bool request_bits_since_fully_seeded_reached =
 		(ESDM_DRNG_RESEED_THRESH_BITS != UINT32_MAX) &&
-		(atomic_read_u32(&drng->request_bits_since_fully_seeded) >=
+		(atomic_load(&drng->request_bits_since_fully_seeded) >=
 		 ESDM_DRNG_RESEED_THRESH_BITS);
 	/*
 	 * The decrement-and-test will only trigger for zero, but we may also are
@@ -1406,9 +1389,16 @@ static bool esdm_drng_must_reseed(struct esdm_drng *drng, bool dec_requests)
 	bool requests_check =
 		esdm_drng_requests_left(atomic_load(&drng->requests)) <= 0;
 
-	/* The counters are beside the point - the answer is yes every time. */
-	if (esdm_drng_reseed_per_request())
+	/*
+	 * The answer is yes every time. The request is counted all the same:
+	 * the maximum without a full reseed holds with sources that deliver
+	 * less than a full seed.
+	 */
+	if (esdm_drng_reseed_per_request()) {
+		if (dec_requests)
+			atomic_fetch_sub(&drng->requests, 1);
 		return true;
+	}
 
 	if (dec_requests)
 		requests_check |= (esdm_drng_requests_left(atomic_fetch_sub(
@@ -1473,10 +1463,7 @@ static atomic_bool esdm_drng_reseed_worker_terminate = false;
 /* Is the worker to stop what it is doing and leave? */
 static bool esdm_drng_reseed_stop(void)
 {
-	/*
-	 * A failed self test is not recovered from, so the worker leaves like
-	 * the periodic self test worker: nothing is seeded any more.
-	 */
+	/* A failed self test is final: the worker leaves, nothing is seeded */
 	return atomic_load(&esdm_drng_mgr_terminate) ||
 	       atomic_load(&esdm_drng_reseed_worker_terminate) ||
 	       esdm_selftest_crypto_failed();
@@ -1959,7 +1946,7 @@ static void esdm_drng_reseed_kick(void)
 static uint32_t esdm_drng_budget(struct esdm_drng *drng)
 {
 	uint32_t max = esdm_config_drng_max_wo_reseed_bits();
-	uint32_t used = atomic_read_u32(&drng->request_bits_since_fully_seeded);
+	uint64_t used = atomic_load(&drng->request_bits_since_fully_seeded);
 
 	if (max == UINT32_MAX)
 		return UINT32_MAX;
@@ -1972,17 +1959,23 @@ static uint32_t esdm_drng_budget(struct esdm_drng *drng)
 	if (drng == esdm_drng_init_instance())
 		max = min_uint32(max, ESDM_DRNG_RESEED_THRESH_BITS);
 
-	return (used < max) ? ((max - used) >> 3) : 0;
+	return (used < max) ? (uint32_t)((max - used) >> 3) : 0;
 }
 
 /*
  * Reseed @drng ahead of its next chunk if that is due - not the PR DRNG, which
  * seeds every chunk itself.
+ *
+ * With a reseed interval of zero, the chunk must not be generated without its
+ * reseed: -EAGAIN when that could not be done without waiting, -EFAULT when
+ * the seed operation failed. 0 otherwise.
  */
-static void esdm_drng_get_reseed(struct esdm_drng *drng, bool nonblock)
+static int esdm_drng_get_reseed(struct esdm_drng *drng, bool nonblock)
 {
+	bool seeded = true;
+
 	if (!esdm_drng_must_reseed(drng, true))
-		return;
+		return 0;
 
 	if (esdm_drng_reseed_async_capable(drng)) {
 		/*
@@ -1996,25 +1989,26 @@ static void esdm_drng_get_reseed(struct esdm_drng *drng, bool nonblock)
 		 */
 		if (esdm_drng_mgr_reseed_worker_running()) {
 			esdm_drng_reseed_kick();
-			return;
+			return 0;
 		}
 	}
 
 	/*
 	 * The DRNG is being seeded, or no Jitter RNG collector is free, and the
 	 * caller may not wait: reseed next time - the worker is woken for it -
-	 * and generate within the maximum meanwhile.
+	 * and generate within the maximum meanwhile. Not with a reseed
+	 * interval of zero, which promises a reseed before every request.
 	 */
 	if (nonblock) {
 		if (mutex_w_trylock(&drng->seed_lock)) {
 			atomic_store(&drng->force_reseed, true);
-			return;
+			return esdm_drng_reseed_per_request() ? -EAGAIN : 0;
 		}
 		if (!esdm_jent_seed_admit()) {
 			mutex_w_unlock(&drng->seed_lock);
 			atomic_store(&drng->force_reseed, true);
 			esdm_drng_reseed_kick();
-			return;
+			return esdm_drng_reseed_per_request() ? -EAGAIN : 0;
 		}
 	} else {
 		mutex_w_lock(&drng->seed_lock);
@@ -2022,10 +2016,12 @@ static void esdm_drng_get_reseed(struct esdm_drng *drng, bool nonblock)
 
 	/* Another path may have reseeded it in the meantime */
 	if (esdm_drng_must_reseed(drng, false))
-		esdm_drng_reseed_seed_locked(drng);
+		seeded = esdm_drng_reseed_seed_locked(drng);
 	mutex_w_unlock(&drng->seed_lock);
 	if (nonblock)
 		esdm_jent_seed_done();
+
+	return (!seeded && esdm_drng_reseed_per_request()) ? -EFAULT : 0;
 }
 
 /**
@@ -2086,10 +2082,10 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 
 	/* Loop to collect random bits for the caller. */
 	while (outbuflen) {
-		uint32_t todo =
-			min_uint32((uint32_t)outbuflen,
-				   pr ? ESDM_DRNG_MAX_REQSIZE :
-					ESDM_DRNG_CHUNK_BYTES);
+		/* Limit before narrowing, including at a multiple of 4 GiB. */
+		uint32_t todo = (uint32_t)min_size(outbuflen,
+						   pr ? ESDM_DRNG_MAX_REQSIZE :
+							ESDM_DRNG_CHUNK_BYTES);
 		ssize_t ret;
 
 		if (pr) {
@@ -2115,10 +2111,8 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 			injected = esdm_drng_seed_es(drng, "regular", false);
 
 			/*
-			 * esdm_fini() released the state while this request
-			 * waited for the lock: nothing was injected, which is
-			 * not the lack of fresh entropy the checks below are
-			 * for - see the guard further down.
+			 * esdm_fini() released the state meanwhile: not the
+			 * lack of fresh entropy checked below.
 			 */
 			if (!drng->drng) {
 				mutex_w_unlock(&drng->lock);
@@ -2126,9 +2120,8 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 			}
 
 			/*
-			 * Like every DRNG, it serves only once fully seeded:
-			 * until then, each request tries the initial full seed
-			 * again.
+			 * Serves only once fully seeded: until then, each
+			 * request tries the initial full seed again.
 			 */
 			if (!atomic_load(&drng->initiated)) {
 				mutex_w_unlock(&drng->lock);
@@ -2137,15 +2130,11 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 
 			/*
 			 * No output from a reseed below the security strength:
-			 * SP800-90A 8.6.3 and SP800-90C 5.3 requirement 8 and
-			 * 6.3 requirement 6 ask for at least that much entropy
-			 * in a reseed. A seeding collects less when it reads
-			 * the entropy sources although they hold less - it is
-			 * forced, the initial DRNG is not fully seeded, or a
-			 * source waits for a working read, see
-			 * esdm_get_seed_buffers(). What it collected stays in
-			 * the DRNG; the request ends like one that found no
-			 * entropy.
+			 * SP800-90A 8.6.3, SP800-90C 5.3 requirement 8 and 6.3
+			 * requirement 6. A seeding collects less when it reads
+			 * sources that hold less, see esdm_get_seed_buffers().
+			 * That stays in the DRNG; the request ends like one
+			 * that found no entropy.
 			 */
 			if (injected < esdm_security_strength()) {
 				mutex_w_unlock(&drng->lock);
@@ -2167,7 +2156,11 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 			}
 		} else {
 			/* In normal operation, check whether to reseed */
-			esdm_drng_get_reseed(drng, nonblock);
+			ret = esdm_drng_get_reseed(drng, nonblock);
+			if (ret == -EAGAIN)
+				break;
+			if (ret < 0)
+				return processed ? processed : ret;
 
 			mutex_w_lock(&drng->lock);
 
@@ -2235,11 +2228,7 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 			return processed ? processed : -EOPNOTSUPP;
 		}
 
-		/*
-		 * Nor after a self test failed since the check at the entry: a
-		 * large request, or one waiting for its reseed, would otherwise
-		 * outlast a failure recorded meanwhile.
-		 */
+		/* Nor after a self test failed since the check at the entry */
 		if (!esdm_selftest_crypto_passed()) {
 			mutex_w_unlock(&drng->lock);
 			return processed ? processed : -EOPNOTSUPP;
@@ -2250,10 +2239,9 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 						   outbuf + processed, todo);
 
 		/*
-		 * The verdict is not written under this lock, so a self test
-		 * may have failed between the check above and the generation.
-		 * Checked again, every chunk handed out was generated before
-		 * a failure was recorded; this one was not and is wiped.
+		 * The verdict is not written under this lock: checked again,
+		 * every chunk handed out was generated before a failure was
+		 * recorded. This one is wiped.
 		 */
 		if (ret > 0 && !esdm_selftest_crypto_passed()) {
 			memset_secure(outbuf + processed, 0, (size_t)ret);
@@ -2263,23 +2251,11 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 
 		if (ret > 0) {
 			/*
-			 * Saturate at INT_MAX so the counter cannot wrap: it is
-			 * only reset on a full-entropy reseed, so with disabled
-			 * max-reseed it grows without bound. atomic_read_u32()
-			 * reads it unsigned, so a saturated value still forces
-			 * a reseed. The test is unsigned: old + delta as signed
-			 * int is undefined exactly at the saturation point.
-			 *
 			 * Under the lock, so the next chunk's budget includes
 			 * this one, whoever generates it.
 			 */
-			if (((unsigned int)atomic_fetch_add(
-				     &drng->request_bits_since_fully_seeded,
-				     (int)ret << 3) +
-			     ((unsigned int)ret << 3)) > INT_MAX)
-				atomic_store(
-					&drng->request_bits_since_fully_seeded,
-					INT_MAX);
+			atomic_fetch_add(&drng->request_bits_since_fully_seeded,
+					 (unsigned long long)ret << 3);
 
 			/* The seed of the PR DRNG is spent */
 			if (pr) {
@@ -2328,25 +2304,10 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 	return processed;
 }
 
-static ssize_t esdm_drng_get_sleep_live(uint8_t *outbuf, size_t outbuflen,
-					bool pr, bool nonblock);
-
 static ssize_t esdm_drng_get_sleep(uint8_t *outbuf, size_t outbuflen, bool pr,
 				   bool nonblock)
 {
-	int ret = esdm_drng_mgr_check_forked();
-
-	if (!ret)
-		ret = esdm_drng_mgr_check_finalized();
-
-	return ret ? ret : esdm_drng_get_sleep_live(outbuf, outbuflen, pr,
-						   nonblock);
-}
-
-static ssize_t esdm_drng_get_sleep_live(uint8_t *outbuf, size_t outbuflen,
-					bool pr, bool nonblock)
-{
-	struct esdm_drng **esdm_drng = esdm_drng_get_instances();
+	struct esdm_drng **esdm_drng;
 	struct esdm_drng *drng = &esdm_drng_init;
 	/*
 	 * Bound by the published array size, not only the live config:
@@ -2360,6 +2321,14 @@ static ssize_t esdm_drng_get_sleep_live(uint8_t *outbuf, size_t outbuflen,
 	ssize_t ret;
 	uint32_t i;
 	uint32_t j;
+
+	ret = esdm_drng_mgr_check_forked();
+	if (!ret)
+		ret = esdm_drng_mgr_check_finalized();
+	if (ret)
+		return ret;
+
+	esdm_drng = esdm_drng_get_instances();
 
 	if (pr) {
 		esdm_logger(
@@ -2439,10 +2408,9 @@ static void esdm_drng_reset_locked(struct esdm_drng *drng)
 /*
  * Reset ESDM such that all existing entropy is gone.
  *
- * The entropy of the sources first: a DRNG that is reset wakes the ES monitor,
- * and a seeding running next to this function must not bring a DRNG reset
- * here back up with entropy of before the reset. One that collected such
- * entropy already is told by the reset generation of its DRNG.
+ * The entropy of the sources first: a seeding running next to this function
+ * must not bring a reset DRNG back up with entropy of before the reset. One
+ * that collected already is told by the reset generation of its DRNG.
  */
 void esdm_reset(void)
 {
@@ -2510,7 +2478,7 @@ void esdm_force_fully_seeded_all_drbgs(void)
 		 * Each pass fully seeds at most one DRNG. If a pass cannot bring
 		 * its DRNG to the fully-seeded level, the available entropy is
 		 * insufficient for the configured policy (e.g. NTG.1 requires
-		 * two entropy sources but only one delivers). Stop instead of
+		 * the Jitter RNG but another source delivers). Stop instead of
 		 * spinning forever: otherwise a single, continuously refilled
 		 * source keeps esdm_es_reseed_wanted() true on the synchronous,
 		 * pre-RPC startup path, hanging daemon startup. The terminate
@@ -2534,10 +2502,7 @@ static void esdm_drng_try_seed(void)
 		esdm_drng_seed_work_try();
 }
 
-/*
- * When the next waiting request seeds again, in nanoseconds on
- * CLOCK_MONOTONIC - see esdm_drng_wait_retry().
- */
+/* When the next waiting request seeds again, in CLOCK_MONOTONIC ns */
 static _Atomic uint64_t esdm_drng_wait_retry_at = 0;
 
 /* A waiting request seeds now: the next one does an interval from here */
@@ -2548,18 +2513,11 @@ static void esdm_drng_wait_retry_arm(void)
 }
 
 /*
- * Is the caller, waiting for a seeding, to seed again itself? The reseed
- * worker brings up every DRNG that is not fully seeded, pass by pass. Without
- * one on duty - a process using libesdm without esdm_init_monitor(), or one
- * whose worker could not start - nothing does: the seeding a request makes
- * before it waits is the only one, and if that collected too little the
- * request waits also after the entropy sources recovered. The ES monitor is no
- * substitute, as it seeds only when a source it polls delivers.
- *
- * At the interval of the ES monitor, and by one of the waiting requests only:
- * the others find the DRNG seeded, or the time moved on. Not once esdm_fini()
- * asked the worker to leave, which shuts the entropy sources down next, nor
- * after a failed self test - see esdm_drng_reseed_stop().
+ * Is the caller, waiting for a seeding, to seed again itself? Without a reseed
+ * worker on duty - libesdm without esdm_init_monitor(), or a worker that could
+ * not start - nothing else does: the ES monitor seeds only when a source it
+ * polls delivers. At the interval of the ES monitor, by one waiting request
+ * only, and not once the worker is to leave - see esdm_drng_reseed_stop().
  */
 static bool esdm_drng_wait_retry(void)
 {
@@ -2584,7 +2542,6 @@ static int esdm_drng_sleep_while_not_all_nodes_seeded(unsigned int nonblock)
 	if (esdm_selftest_crypto_failed())
 		return -EOPNOTSUPP;
 
-	/* Nor after esdm_fini(), which shut the entropy sources down */
 	if (esdm_drng_mgr_check_finalized())
 		return -EOPNOTSUPP;
 
@@ -2628,7 +2585,6 @@ static int esdm_drng_sleep_while_nonoperational(unsigned int nonblock)
 		return esdm_state_operational() ? 0 : -EAGAIN;
 	}
 
-	/* See esdm_drng_sleep_while_not_all_nodes_seeded() */
 	for (;;) {
 		esdm_drng_wait_retry_arm();
 		esdm_force_fully_seeded();
@@ -2737,9 +2693,8 @@ ssize_t esdm_get_seed(uint64_t *buf, size_t nbytes,
 	}
 
 	/*
-	 * The collection may have waited for entropy: a self test failing
-	 * meanwhile holds the seed back as well, wiped. So does esdm_fini(),
-	 * which ends the collection: the sources it ran over are shut down.
+	 * A self test failing or esdm_fini() during the collection, which may
+	 * have waited for entropy, holds the seed back, wiped.
 	 */
 	if (!esdm_selftest_crypto_passed() || esdm_drng_mgr_check_finalized()) {
 		memset_secure(eb, 0, sizeof(*eb));
@@ -2760,7 +2715,7 @@ ssize_t esdm_get_random_bytes_pr(uint8_t *buf, size_t nbytes)
 {
 	ssize_t ret;
 
-	/* What ends this wait other than the seeding is final: no data follows */
+	/* A wait not ended by the seeding ended for good: no data follows */
 	ret = esdm_drng_sleep_while_nonoperational(0);
 	if (ret)
 		return ret;
@@ -2843,7 +2798,7 @@ ssize_t esdm_get_random_bytes_full(uint8_t *buf, size_t nbytes)
 		/*
 		 * The ESDM stopped since the wait above, as the initial DRNG
 		 * does at its reseed threshold: wait again rather than fail a
-		 * blocking request. A failed self test ends the next wait.
+		 * blocking request.
 		 */
 		if (ret == -EOPNOTSUPP && esdm_get_available() &&
 		    !atomic_load(&esdm_drng_mgr_terminate) &&

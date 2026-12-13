@@ -558,46 +558,64 @@ static void fuzz_seed_record(const uint8_t *rec, size_t len, bool more)
 	seed->len += 2 + len;
 }
 
-static void fuzz_seed_msg(const EsExtResponse *msg, bool more)
+static void fuzz_seed_msg(const EsdmEsExt__Response *msg, bool more)
 {
 	static uint8_t packed[FUZZ_RECORD_MAX];
 
-	if (es_ext_response__get_packed_size(msg) <= sizeof(packed))
-		fuzz_seed_record(packed, es_ext_response__pack(msg, packed),
+	if (esdm_es_ext__response__get_packed_size(msg) <= sizeof(packed))
+		fuzz_seed_record(packed,
+				 esdm_es_ext__response__pack(msg, packed),
 				 more);
 }
 
-/* An answer without data: to SELFTEST, or an errno to any request */
-static void fuzz_seed_answer(uint16_t type, int32_t status)
+/* An errno, the answer to any request */
+static void fuzz_seed_errno(int32_t error)
 {
-	EsExtResponse msg = ES_EXT_RESPONSE__INIT;
+	EsdmEsExt__Response msg = ESDM_ES_EXT__RESPONSE__INIT;
 
 	msg.version = ESDM_ES_EXT_PROTO_VERSION;
-	msg.type = (EsExtType)type;
-	msg.status = status;
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_ERROR;
+	msg.error = error;
+	fuzz_seed_msg(&msg, false);
+}
+
+/* A self test passed */
+static void fuzz_seed_selftest(void)
+{
+	EsdmEsExt__Response msg = ESDM_ES_EXT__RESPONSE__INIT;
+	EsdmEsExt__SelftestResponse selftest =
+		ESDM_ES_EXT__SELFTEST_RESPONSE__INIT;
+
+	msg.version = ESDM_ES_EXT_PROTO_VERSION;
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_SELFTEST;
+	msg.selftest = &selftest;
 	fuzz_seed_msg(&msg, false);
 }
 
 static void fuzz_seed_info(const char *name, uint32_t rate, bool more)
 {
-	EsExtResponse msg = ES_EXT_RESPONSE__INIT;
+	EsdmEsExt__Response msg = ESDM_ES_EXT__RESPONSE__INIT;
+	EsdmEsExt__InfoResponse info = ESDM_ES_EXT__INFO_RESPONSE__INIT;
 
+	info.entropy_rate = rate;
+	info.name.data = (uint8_t *)name;
+	info.name.len = strlen(name);
 	msg.version = ESDM_ES_EXT_PROTO_VERSION;
-	msg.type = ES_EXT_TYPE__ES_EXT_INFO;
-	msg.rate = rate;
-	msg.name.data = (uint8_t *)name;
-	msg.name.len = strlen(name);
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_INFO;
+	msg.info = &info;
 	fuzz_seed_msg(&msg, more);
 }
 
 static void fuzz_seed_status(const char *status)
 {
-	EsExtResponse msg = ES_EXT_RESPONSE__INIT;
+	EsdmEsExt__Response msg = ESDM_ES_EXT__RESPONSE__INIT;
+	EsdmEsExt__StatusResponse stat = ESDM_ES_EXT__STATUS_RESPONSE__INIT;
 
+	stat.json.data = (uint8_t *)status;
+	stat.json.len = strlen(status);
 	msg.version = ESDM_ES_EXT_PROTO_VERSION;
-	msg.type = ES_EXT_TYPE__ES_EXT_STATUS;
-	msg.data.data = (uint8_t *)status;
-	msg.data.len = strlen(status);
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_STATUS;
+	msg.status = &stat;
 	fuzz_seed_msg(&msg, false);
 }
 
@@ -605,14 +623,17 @@ static void fuzz_seed_status(const char *status)
 static void fuzz_seed_entropy(size_t len, uint32_t bits)
 {
 	static uint8_t data[ESDM_ES_EXT_PROTO_MAX_DATA];
-	EsExtResponse msg = ES_EXT_RESPONSE__INIT;
+	EsdmEsExt__Response msg = ESDM_ES_EXT__RESPONSE__INIT;
+	EsdmEsExt__GetEntropyResponse get =
+		ESDM_ES_EXT__GET_ENTROPY_RESPONSE__INIT;
 
 	memset(data, 0xa5, sizeof(data));
+	get.entropy_bits = bits;
+	get.data.data = data;
+	get.data.len = len;
 	msg.version = ESDM_ES_EXT_PROTO_VERSION;
-	msg.type = ES_EXT_TYPE__ES_EXT_GET_ENTROPY;
-	msg.entropy_bits = bits;
-	msg.data.data = data;
-	msg.data.len = len;
+	msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_GET_ENTROPY;
+	msg.get_entropy = &get;
 	fuzz_seed_msg(&msg, false);
 }
 
@@ -627,7 +648,7 @@ static void fuzz_seed_entropy(size_t len, uint32_t bits)
 static void fuzz_seed_connection(const char *name, uint32_t rate)
 {
 	fuzz_seed_info(name, rate, false);
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_SELFTEST, 0);
+	fuzz_seed_selftest();
 	fuzz_seed_status(FUZZ_STATUS);
 }
 
@@ -704,7 +725,7 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	fuzz_seed_start("get-entropy-errno-probed", script_probe,
 			sizeof(script_probe));
 	fuzz_seed_connection("fuzz", 256);
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_GET_ENTROPY, -ENODATA);
+	fuzz_seed_errno(-ENODATA);
 	fuzz_seed_entropy(ESDM_DRNG_SECURITY_STRENGTH_BYTES, 0);
 	fuzz_seed_status(FUZZ_STATUS);
 	fuzz_seed_entropy(32, 256);
@@ -717,15 +738,15 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	fuzz_seed_start("selftest-failing", script_selftest,
 			sizeof(script_selftest));
 	fuzz_seed_connection("fuzz", 256);
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_SELFTEST, -EFAULT);
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_SELFTEST, 0);
+	fuzz_seed_errno(-EFAULT);
+	fuzz_seed_selftest();
 	fuzz_seed_entropy(32, 256);
 
 	/* A provider that answers INFO and STATUS with an errno */
 	fuzz_seed_start("info-errno", script_get, sizeof(script_get));
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_INFO, -EOPNOTSUPP);
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_SELFTEST, 0);
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_STATUS, -EOPNOTSUPP);
+	fuzz_seed_errno(-EOPNOTSUPP);
+	fuzz_seed_selftest();
+	fuzz_seed_errno(-EOPNOTSUPP);
 	fuzz_seed_entropy(32, 256);
 
 	/* An escape sequence for a name, which is not shown */
@@ -746,14 +767,14 @@ const struct fuzz_seed *fuzz_seed_corpus(size_t *num)
 	fuzz_seed_start("status-bidi-override", script_state,
 			sizeof(script_state));
 	fuzz_seed_info("fuzz", 256, false);
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_SELFTEST, 0);
+	fuzz_seed_selftest();
 	fuzz_seed_status("{\"evil\":\"\\u202e\"}");
 
 	/* An answer nobody asked for, taken for the one to the next request */
 	fuzz_seed_start("answer-unasked", script_get, sizeof(script_get));
 	fuzz_seed_info("fuzz", 256, true);
 	fuzz_seed_info("fuzz", 256, false);
-	fuzz_seed_answer(ESDM_ES_EXT_PROTO_SELFTEST, 0);
+	fuzz_seed_selftest();
 
 	/* A message larger than any answer */
 	fuzz_seed_start("answer-too-long", script_state, sizeof(script_state));

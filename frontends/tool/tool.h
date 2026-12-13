@@ -20,6 +20,7 @@
 #ifndef ESDM_TOOL_H
 #define ESDM_TOOL_H
 
+#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
@@ -57,7 +58,7 @@ extern void handle_stress_thread(double timeout_sec, int num_threads,
 				 uint32_t request_size, bool show_cpu_usage);
 extern int handle_stress_init_fini(double timeout_sec, int num_threads);
 
-extern void handle_messages(int *sockets, size_t num_sockets,
+extern void handle_messages(struct pollfd *sockets, size_t num_sockets,
 			    bool show_cpu_usage);
 
 #endif /* ESDM_TOOL_H */

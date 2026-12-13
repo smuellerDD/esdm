@@ -153,10 +153,13 @@ Disabled by default; a daemon built without the RPC interface serves
 without this option. Rejected by a daemon built without the EGD interface.
 .TP
 .BR \-E ", " \-\-egd_socket_pr " \fIPATH\fR"
-Serve the EGD protocol backed by the prediction\-resistance generator on
+Serve the original EGD reads (0x01 and 0x02) and bulk reads of 0x01
+from the prediction\-resistance generator on
 .IR PATH .
-The EGD protocol cannot select the generator per request, hence the separate
-socket. Rejected by a daemon built without the EGD interface.
+The ESDM extensions 0xe0 and 0xe1 request prediction resistance on either
+socket. Command 0xe2 and bulk reads of 0xe2 use the ordinary generator
+on either socket. A daemon built without the EGD interface rejects this
+option.
 .TP
 .BR \-\-es_ext " \fIPATH\fR"
 Read the external entropy source served on the UNIX domain socket

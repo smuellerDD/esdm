@@ -119,18 +119,19 @@ struct esdm_es_ext_plugin {
  *
  * The ESDM connects to a SOCK_SEQPACKET Unix domain socket and sends one
  * request at a time, each answered by one response: the protobuf messages
- * EsExtRequest and EsExtResponse of es_ext.proto in the ESDM sources, one per
- * message of the socket.
+ * Request and Response of es_ext.proto in the ESDM sources, one per message
+ * of the socket. Both have the version ESDM_ES_EXT_PROTO_VERSION and the
+ * message of one method of the service EntropySource - GET_ENTROPY, SELFTEST,
+ * STATUS, INFO.
  *
- * A request has the version ESDM_ES_EXT_PROTO_VERSION, a type - GET_ENTROPY,
- * SELFTEST, STATUS or INFO - and the bytes asked for: 1 to
- * ESDM_ES_EXT_PROTO_MAX_DATA for GET_ENTROPY, 1 to
- * ESDM_ES_EXT_PROTO_STATUS_MAX for STATUS, else 0.
+ * A request for GET_ENTROPY has the bytes asked for, 1 to
+ * ESDM_ES_EXT_PROTO_MAX_DATA, one for STATUS the largest status taken, 1 to
+ * ESDM_ES_EXT_PROTO_STATUS_MAX bytes.
  *
- * A response has the version and the type of the request, and a status of 0
- * or a negative errno. With status 0 only, it carries for GET_ENTROPY the
- * bytes asked for and their entropy, at most 8 bits per byte; for STATUS a
- * JSON object of 1 to the bytes asked for; for INFO the entropy rate declared
+ * A response is the message that answers the type of the request, or an
+ * error, a negative errno. It carries for GET_ENTROPY the bytes asked for and
+ * their entropy, at most 8 bits per byte; for STATUS a JSON object of 1 to
+ * the bytes taken; for INFO the entropy rate declared
  * (ESDM_ES_EXT_PROTO_RATE_NONE for none) and 0 to ESDM_ES_EXT_NAME_MAX bytes
  * of name.
  *
@@ -147,10 +148,6 @@ struct esdm_es_ext_plugin {
  ******************************************************************************/
 
 #define ESDM_ES_EXT_PROTO_VERSION 1
-#define ESDM_ES_EXT_PROTO_GET_ENTROPY 1
-#define ESDM_ES_EXT_PROTO_SELFTEST 2
-#define ESDM_ES_EXT_PROTO_STATUS 4
-#define ESDM_ES_EXT_PROTO_INFO 5
 #define ESDM_ES_EXT_PROTO_RATE_NONE 0xffffffffU
 #define ESDM_ES_EXT_PROTO_MAX_DATA 512
 
@@ -169,12 +166,11 @@ struct esdm_es_ext_server;
  * Creates the socket file @socket_path with mode @mode - replacing a socket
  * there, but no other file - and calls the @init callback. The ESDM connects
  * with its privileges dropped (user nobody by default). The file has the user
- * and the group of the caller: with the mode 0660, which the provider programs
- * of the ESDM use, the ESDM connects when it runs with that group
- * (esdm-server --groupname) or the socket is given a group of the ESDM
- * (esdm_es_ext_server_set_group()). A mode that lets every user connect leaves
- * it to esdm_es_ext_server_allow_uid() who is served, and every user can
- * occupy the backlog the ESDM connects through.
+ * and the group of the caller: with the mode 0660 of the ESDM's provider
+ * programs, the ESDM has to run with that group (esdm-server --groupname) or
+ * the socket be given a group of the ESDM (esdm_es_ext_server_set_group()).
+ * With a mode open to every user, esdm_es_ext_server_allow_uid() alone limits
+ * who is served, and every user can occupy the backlog.
  *
  * @param [in] plugin Callbacks to serve, referenced until
  *		      esdm_es_ext_server_free()
@@ -208,9 +204,8 @@ int esdm_es_ext_server_allow_uid(struct esdm_es_ext_server *server, uid_t uid);
 /**
  * @brief Give the socket file to the group @gid
  *
- * In place of the group of the caller, which the file has from
- * esdm_es_ext_server_alloc(): for the mode 0660 and a group the ESDM runs
- * with. The caller has to be a member of the group or hold CAP_CHOWN -
+ * In place of the group of the caller, for the mode 0660 and a group the ESDM
+ * runs with. The caller has to be a member of the group or hold CAP_CHOWN, see
  * chown(2).
  *
  * @param [in] server The server

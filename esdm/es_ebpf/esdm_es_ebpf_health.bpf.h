@@ -120,10 +120,10 @@ esdm_ebpf_sp80090b_permanent_failure(struct esdm_ebpf_percpu_state *state,
  * each other one equal to A increments B, and B reaching a cutoff fails. The
  * time stamp after a window is the A of the next.
  *
- * The function does not decide about the fate of the time stamp: the stuck
- * test does. A time stamp the APT fails on need not be stuck. It is not
- * collected all the same: the failure restarts the startup test, and
- * esdm_ebpf_health_ok() keeps this CPU from collecting until it passed.
+ * The stuck test, not this function, decides about the time stamp. One the APT
+ * fails on is not collected all the same: the failure restarts the startup
+ * test, and esdm_ebpf_health_ok() keeps this CPU from collecting until it
+ * passed.
  */
 static __always_inline void
 esdm_ebpf_apt_insert(struct esdm_ebpf_percpu_state *state, __u64 now_time)

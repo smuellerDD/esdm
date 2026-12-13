@@ -16,8 +16,8 @@ digraph drt1 {
     label="Host – one operator, one security boundary"; fontsize=14;
     style="rounded,filled"; color="#CBD5E1"; fillcolor="#F1F5F9";
     {rank=same; es; host; pr; vmm;}
-    es [label="Entropy sources\n2 × 240 bits\nat start-up", fillcolor="#E9C08F"];
-    host [label="ESDM with ais2031_ntg1\nor es_jent_ntg1:\nNTG.1 output",
+    es [label="Jitter RNG, NTG.1 mode\n≥ 240 bit entropy\nat start-up", fillcolor="#E9C08F"];
+    host [label="ESDM with es_jent_ntg1:\nNTG.1 output",
           fillcolor="#DBEAFE"];
     pr [label="/dev/esdm_pr\nof esdm_cdev"];
     vmm [label="QEMU or\nCloud Hypervisor"];

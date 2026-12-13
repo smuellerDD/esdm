@@ -65,6 +65,10 @@ if get_option('es_pcsc').enabled()
 	man_pages += [ 'esdm-es-pcsc.8' ]
 endif
 
+if get_option('es_kmip').enabled()
+	man_pages += [ 'esdm-es-kmip.8' ]
+endif
+
 if get_option('openssl-rand-provider').enabled()
 	man_pages += [ 'esdm-openssl-provider.7' ]
 endif

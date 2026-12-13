@@ -40,16 +40,13 @@
 (*   (linux_pidns_arm_parent_death()), for CUSE the start of the thread    *)
 (*   that watches the lifeline (esdm_cuse_supervisor_watch()), its         *)
 (*   sigaction()s after it (the server's                                   *)
-(*   esdm_shm_status_install_signal_suspend(); the CUSE daemons installed  *)
-(*   their handler there before the fix), for CUSE the session setup that  *)
-(*   sets esdm_cuse_session, the privilege drop (the server's              *)
-(*   drop_privileges_permanent(), the CUSE daemons'                        *)
+(*   esdm_shm_status_install_signal_suspend()), the privilege drop (the    *)
+(*   server's drop_privileges_permanent(), the CUSE daemons'               *)
 (*   drop_privileges_transient()), for the server the second               *)
 (*   linux_pidns_arm_parent_death(), then serving. A termination handler   *)
 (*   makes it exit with 0: the server's latches server_exit at any time,   *)
-(*   the CUSE one esdm_cuse_exit_requested (Latch); without the latch it   *)
-(*   acts only once the session exists. The daemon may also exit with 1,   *)
-(*   fault or be killed by SIGKILL at any time.                            *)
+(*   the CUSE one esdm_cuse_exit_requested. The daemon may also exit with  *)
+(*   1, fault or be killed by SIGKILL at any time.                         *)
 (* - The parent-death signal: when the supervisor ends while the daemon    *)
 (*   lives and has it set, the kernel sends the daemon SIGTERM, which the  *)
 (*   namespace init receives if it blocks it or has a handler for it. A    *)
@@ -63,11 +60,12 @@
 (*   its drop, which is its last change of the IDs. The CUSE daemons       *)
 (*   change the effective user ID again for every privileged ioctl: a      *)
 (*   thread of theirs blocks in poll() instead, from before the first      *)
-(*   change on. Before the fix (FixPdeath = FALSE) there is no lifeline.   *)
+(*   change on.                                                            *)
 (* - SIGKILL to the supervisor (KillAt) also stands for what else ends it  *)
-(*   and no handler can prevent: the two real-time signals the C library   *)
-(*   keeps for itself, for which sigaction() fails, and a fault of its     *)
-(*   own.                                                                  *)
+(*   and no handler can prevent: the real-time signals the C library keeps *)
+(*   for itself, for which sigaction() fails, and a fault of its own. The  *)
+(*   signals owed to the daemon are dropped with the supervisor (EKill):   *)
+(*   NoLostSignal and OwedReaches say nothing about them.                  *)
 (* - A handler's kill() and its return are one step.                       *)
 (* - The caller's signal mask is empty, so the child's                     *)
 (*   sigprocmask(SIG_SETMASK, &old_mask) and the supervisor's              *)
@@ -92,24 +90,17 @@ CONSTANTS
     PreIgnored,   \* signals the caller ignores before the prefork
     PostHandlers, \* handlers the daemon installs after it
     TermSigs,     \* handlers that make the daemon terminate
-    Latch,        \* a termination handler acts before the daemon serves
     Callback,     \* supervisor_exit_cb is set
     SendSigs,     \* signals others send to the supervisor
     MaxSends,     \* how many
     Fates,        \* how the daemon may end on its own: "exit1", "SEGV", "KILL"
     Checked,      \* signals that must reach the daemon's handler
     Handled,      \* the same, once the daemon installed their handler
-    FwdDrops,     \* mutation: signals the forwarder does not pass on
     KillAt,       \* steps of the daemon before which SIGKILL may end the
                   \* supervisor: values of cpc
     ChldIgn,      \* SIGCHLD is inherited as SIG_IGN
-    Unblocked,    \* the code before 9a53de9d: Fwd not blocked across fork()
-    FixChld,      \* fix: SIGCHLD to SIG_DFL across fork()
-    FixReap,      \* fix: waitid(WNOWAIT), block Fwd, clear the PID, reap
-    FixPdeath,    \* fix: the lifeline, polled after each prctl(); after the
-                  \* drop the signal armed again or the lifeline watched
-    Watch         \* with FixPdeath: a thread watches the lifeline (CUSE);
-                  \* else the signal is armed again after the drop (server)
+    Watch         \* a thread watches the lifeline (CUSE); else the signal
+                  \* is armed again after the drop (server)
 
 SDom == Sigs \cup {"SEGV"}
 Faults == {"SEGV", "KILL"}
@@ -246,13 +237,13 @@ SExit(st) ==
 \* sigprocmask(SIG_BLOCK, &fwd_set, &old_mask)
 SBlock ==
     /\ SMainOK /\ spc = "sigprocmask_block"
-    /\ smask' = IF Unblocked THEN smask ELSE smask \cup Fwd
-    /\ spc' = IF FixChld THEN "sigaction_chld" ELSE "fork"
+    /\ smask' = smask \cup Fwd
+    /\ spc' = "sigaction_chld"
     /\ UNCHANGED <<sstack, slife, spend, sdisp, schld, sflag, todo, child,
                    wst, raised, how, sfinal, cbRuns>>
     /\ UNCHANGED <<cv, sent, reused, owed, stopReq, viol>>
 
-\* fix: sigaction(SIGCHLD, SIG_DFL, &sa_chld), restored in the child
+\* sigaction(SIGCHLD, SIG_DFL, &sa_chld), restored in the child
 SChld ==
     /\ SMainOK /\ spc = "sigaction_chld"
     /\ schld' = "DFL"
@@ -302,12 +293,12 @@ SSigaction ==
 SUnblock ==
     /\ SMainOK /\ spc = "sigprocmask_unblock"
     /\ smask' = smask \ Fwd
-    /\ spc' = IF FixReap THEN "waitid" ELSE "waitpid"
+    /\ spc' = "waitid"
     /\ UNCHANGED <<sstack, slife, spend, sdisp, schld, sflag, todo, child,
                    wst, raised, how, sfinal, cbRuns>>
     /\ UNCHANGED <<cv, sent, reused, owed, stopReq, viol>>
 
-\* fix: waitid(P_PID, pid, &info, WEXITED | WNOWAIT) - the daemon stays a
+\* waitid(P_PID, pid, &info, WEXITED | WNOWAIT) - the daemon stays a
 \* zombie; ECHILD if the kernel reaped it
 SWaitid ==
     /\ SMainOK /\ spc = "waitid"
@@ -317,7 +308,7 @@ SWaitid ==
                    child, wst, raised, how, sfinal, cbRuns>>
     /\ UNCHANGED <<cv, sent, reused, owed, stopReq, viol>>
 
-\* fix: sigprocmask(SIG_BLOCK, &fwd_set, NULL)
+\* sigprocmask(SIG_BLOCK, &fwd_set, NULL)
 SBlock2 ==
     /\ SMainOK /\ spc = "sigprocmask_block2"
     /\ smask' = smask \cup Fwd
@@ -326,7 +317,7 @@ SBlock2 ==
                    wst, raised, how, sfinal, cbRuns>>
     /\ UNCHANGED <<cv, sent, reused, owed, stopReq, viol>>
 
-\* fix: linux_pidns_child = 0
+\* linux_pidns_child = 0
 SClear ==
     /\ SMainOK /\ spc = "clear_child"
     /\ child' = 0
@@ -408,7 +399,7 @@ SDeliver ==
              [] sdisp[s] = "caller" ->
                   \* the daemon's handler, run in the supervisor: before
                   \* fork() the server's flag passes to the daemon
-                  /\ IF Latch /\ s \in TermSigs /\ clife = "unborn"
+                  /\ IF s \in TermSigs /\ clife = "unborn"
                      THEN /\ sflag' = TRUE
                           /\ owed' = owed \ {s}
                           /\ UNCHANGED viol
@@ -456,8 +447,7 @@ SFwdKill ==
     /\ Top.pc = "fwd_kill"
     /\ sstack' = SubSeq(sstack, 1, Len(sstack) - 1)
     /\ smask' = Top.om
-    /\ IF Top.sig \in FwdDrops THEN UNCHANGED <<cpend, owed, viol>>
-       ELSE IF Top.ch # 0 THEN Kill(Top.sig)
+    /\ IF Top.ch # 0 THEN Kill(Top.sig)
        ELSE IF clife \in {"unborn", "alive"}
             THEN Lose(Top.sig) /\ UNCHANGED cpend
             ELSE UNCHANGED <<cpend, owed, viol>>
@@ -491,11 +481,11 @@ CDeliver ==
     /\ clife = "alive"
     /\ \E s \in cpend \ cmask :
         /\ cpend' = cpend \ {s}
-        /\ IF s \in chand /\ (Latch \/ cpc = "serve" \/ s \notin TermSigs)
+        /\ IF s \in chand
            THEN /\ cstop' = (cstop \/ s \in TermSigs)
                 /\ owed' = owed \ {s}
                 /\ UNCHANGED viol
-           ELSE \* SIG_DFL, or esdm_cuse_sig_handler() without a session
+           ELSE \* SIG_DFL
                 /\ Lose(s)
                 /\ UNCHANGED cstop
     /\ UNCHANGED <<clife, cpc, cmask, chand, cstatus, cpdeath, cwatch>>
@@ -512,17 +502,15 @@ CUnmask ==
 
 \* prctl(PR_SET_PDEATHSIG, SIGTERM) of linux_pidns_arm_parent_death(): in
 \* the prefork child and, for the server, again after the drop. The kernel
-\* sends nothing for a supervisor that ended before it; before the fix the
-\* daemon had no means to tell.
+\* sends nothing for a supervisor that ended before it.
 CPrctl ==
     /\ CReady /\ cpc \in {"prctl", "prctl2"}
     /\ cpdeath' = TRUE
-    /\ cpc' = IF ~FixPdeath THEN "sigaction"
-              ELSE IF cpc = "prctl" THEN "poll" ELSE "poll2"
+    /\ cpc' = IF cpc = "prctl" THEN "poll" ELSE "poll2"
     /\ UNCHANGED <<clife, cmask, cpend, chand, cstop, cstatus, cwatch>>
     /\ UNCHANGED <<sv, sent, reused, owed, stopReq, viol>>
 
-\* fix: its poll() of the lifeline - a supervisor that ended before the
+\* its poll() of the lifeline - a supervisor that ended before the
 \* prctl() is found, and the daemon sends itself what the kernel did not
 CPoll ==
     /\ CReady /\ cpc \in {"poll", "poll2"}
@@ -532,7 +520,7 @@ CPoll ==
     /\ UNCHANGED <<clife, cmask, chand, cstop, cstatus, cpdeath, cwatch>>
     /\ UNCHANGED <<sv, sent, reused, owed, stopReq, viol>>
 
-\* fix, CUSE: thread_start_detached(esdm_cuse_supervisor_watch), while the
+\* CUSE: thread_start_detached(esdm_cuse_supervisor_watch), while the
 \* signal of the prefork is still armed
 CWatchStart ==
     /\ CReady /\ cpc = "pthread_create"
@@ -541,7 +529,7 @@ CWatchStart ==
     /\ UNCHANGED <<clife, cmask, cpend, chand, cstop, cstatus, cpdeath>>
     /\ UNCHANGED <<sv, sent, reused, owed, stopReq, viol>>
 
-\* fix, CUSE: linux_pidns_watch_supervisor() in that thread - poll() returns
+\* CUSE: linux_pidns_watch_supervisor() in that thread - poll() returns
 \* once the supervisor ended, then kill(getpid(), SIGTERM). The thread runs
 \* whatever the main code does.
 CWatch ==
@@ -555,25 +543,18 @@ CWatch ==
 CSigaction ==
     /\ CReady /\ cpc = "sigaction"
     /\ chand' = chand \cup PostHandlers
-    /\ cpc' = IF Latch THEN "setuid" ELSE "cuse_lowlevel_setup"
-    /\ UNCHANGED <<clife, cmask, cpend, cstop, cstatus, cpdeath, cwatch>>
-    /\ UNCHANGED <<sv, sent, reused, owed, stopReq, viol>>
-
-\* esdm_cuse_session = cuse_lowlevel_setup()
-CSetup ==
-    /\ CReady /\ cpc = "cuse_lowlevel_setup"
     /\ cpc' = "setuid"
-    /\ UNCHANGED <<clife, cmask, cpend, chand, cstop, cstatus, cpdeath, cwatch>>
+    /\ UNCHANGED <<clife, cmask, cpend, cstop, cstatus, cpdeath, cwatch>>
     /\ UNCHANGED <<sv, sent, reused, owed, stopReq, viol>>
 
 \* drop_privileges_permanent() or drop_privileges_transient(): the kernel
 \* clears the parent-death signal with the change of the IDs. The server
-\* arms it again (fix); a CUSE daemon, which goes on changing them, has
+\* arms it again; a CUSE daemon, which goes on changing them, has
 \* the thread that watches the lifeline.
 CDrop ==
     /\ CReady /\ cpc = "setuid"
     /\ cpdeath' = FALSE
-    /\ cpc' = IF FixPdeath /\ ~Watch THEN "prctl2" ELSE "serve"
+    /\ cpc' = IF Watch THEN "serve" ELSE "prctl2"
     /\ UNCHANGED <<clife, cmask, cpend, chand, cstop, cstatus, cwatch>>
     /\ UNCHANGED <<sv, sent, reused, owed, stopReq, viol>>
 
@@ -585,7 +566,7 @@ CFate == clife = "alive" /\ \E f \in Fates : CExit(f)
 
 CNext ==
     \/ CDeliver \/ CUnmask \/ CPrctl \/ CPoll \/ CWatchStart \/ CWatch
-    \/ CSigaction \/ CSetup \/ CDrop \/ CStopExit
+    \/ CSigaction \/ CDrop \/ CStopExit
 
 -----------------------------------------------------------------------------
 (* Environment *)
@@ -608,7 +589,7 @@ ESend ==
     /\ UNCHANGED <<cv, reused, viol>>
 
 \* SIGKILL to the supervisor while the daemon lives: nothing forwards the
-\* signals it was sent any more
+\* signals it was sent any more, they are owed no longer
 EKill ==
     /\ slife = "alive" /\ clife = "alive" /\ cpc \in KillAt
     /\ slife' = "dead"
@@ -662,8 +643,7 @@ TypeOK ==
     /\ Len(sstack) <= Cardinality(SDom)
     /\ clife \in {"unborn", "alive", "zombie", "reaped"}
     /\ cpc \in {"none", "sigprocmask", "prctl", "poll", "pthread_create",
-                "sigaction", "cuse_lowlevel_setup", "setuid", "prctl2",
-                "poll2", "serve"}
+                "sigaction", "setuid", "prctl2", "poll2", "serve"}
     /\ cpdeath \in BOOLEAN
     /\ cwatch \in BOOLEAN
     /\ cmask \subseteq Sigs /\ cpend \subseteq Sigs /\ chand \subseteq Sigs
@@ -676,8 +656,9 @@ TypeOK ==
 NoLostSignal == "Lost" \notin viol
 
 \* A signal owed to the daemon is on its way: pending at the supervisor, in
-\* a forwarder or pending at the daemon. A forwarder that returns without
-\* its kill() violates it, as does every other silent drop.
+\* a forwarder or pending at the daemon. It checks the bookkeeping of owed
+\* only: every step that drops a signal takes it out of owed, so that a
+\* loss shows in NoLostSignal, not here.
 OwedInFlight ==
     \A s \in owed :
         \/ s \in spend
@@ -727,8 +708,7 @@ OwedReaches == \A s \in Checked \cup Handled : (s \in owed) ~> (s \notin owed)
 
 \* A daemon that outlives its supervisor ends: the parent-death signal
 \* stops it, or the signal it sends itself once it found the lifeline hung
-\* up. Before the fix this held only for a supervisor that ended after the
-\* daemon's prctl() and before its privilege drop.
+\* up.
 OrphanStops == (slife = "dead" /\ clife = "alive") ~> (clife # "alive")
 
 \* A termination signal sent to the supervisor ends both.

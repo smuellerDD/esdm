@@ -28,6 +28,11 @@
 #include "esdm_es_mgr_irq.h"
 #include "esdm_es_mgr_sched.h"
 #include "esdm_es_timer_common.h"
+
+/* 64 bit only, as the ESDM: the time stamps are handled as unsigned long */
+#if BITS_PER_LONG != 64
+#error "esdm_es requires a 64 bit kernel"
+#endif
 #include "esdm_health.h"
 #include "esdm_drbg_kcapi.h"
 #include "esdm_testing.h"
@@ -84,9 +89,8 @@ struct esdm_es_file {
 };
 
 /*
- * The system events reported to the ESDM, each counted since the module was
- * loaded, and those waiting for the next one. Not tied to an entropy source:
- * a module built without any still reports them.
+ * The system events reported to the ESDM, counted since the module was loaded,
+ * and those waiting for the next one. Not tied to an entropy source.
  */
 static atomic_t esdm_es_events[ESDM_ES_EVENT_LAST];
 static DECLARE_WAIT_QUEUE_HEAD(esdm_es_events_wait);
@@ -263,12 +267,6 @@ static const struct file_operations esdm_cdev_fops = {
 	.release = esdm_cdev_release,
 	.unlocked_ioctl = esdm_cdev_ioctl,
 	.poll = esdm_cdev_poll,
-	/*
-	 * All IOCTL arguments point to u32 values, char arrays or struct
-	 * entropy_buf (u8 array and u32), which have the same layout for
-	 * 32-bit tasks, so only the pointer needs converting.
-	 */
-	.compat_ioctl = compat_ptr_ioctl,
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
 	.llseek = no_llseek,
 #endif

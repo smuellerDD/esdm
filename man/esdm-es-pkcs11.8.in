@@ -26,8 +26,8 @@ It uses the first slot holding an initialized token with a random number
 generator, of the configured label if one is given. A token that is missing,
 pulled, or fails a read is looked for again on demand, at most every 5
 seconds, the module loaded anew when its slots hold none. A token is tested on
-binding and on every self test of the ESDM \- two reads that must differ \- and
-one repeating its output is credited with nothing until it passes again. No
+binding and on every self test of the ESDM \- two reads that differ, or a
+third one after two equal ones \- and one repeating its output is credited with nothing until it passes again. No
 module or token is no reason not to serve: the ESDM credits nothing meanwhile.
 .SH THE PIN
 The PIN is never given on the command line, which every user reads in

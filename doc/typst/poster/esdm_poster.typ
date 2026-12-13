@@ -194,8 +194,8 @@
   rows: (auto, 14mm, auto, 1fr, auto, 1fr, auto, 1fr, auto, auto),
   heading-text[From Noise to Random Numbers],
   [],
-  stage(1)[Collect][Twelve entropy sources, each switched on, credited and
-    reported on its own][
+  stage(1)[Collect][Twelve entropy sources, each enabled, credited and
+    reported individually][
     #chips(4,
       chip(fill: source, stroke: source-strong)[Interrupts],
       chip(fill: source, stroke: source-strong)[Scheduler],
@@ -212,7 +212,7 @@
   ],
   flow-arrow[Health tests on the raw \ data of the timing sources],
   stage(2)[Credit][Each source fills its slot of the seed buffer: data and
-    the entropy it is credited][
+    the entropy credited to it][
     #let slot(fill, name, n) = stack(spacing: 5mm,
       rect(width: 100%, height: 46mm, fill: fill,
         stroke: 2.5pt + ink-soft, align(center + horizon, name)),
@@ -223,10 +223,10 @@
       slot(accent-soft)[Kernel][128], slot(background)[TPM][0],
       slot(background)[hwrng][0], slot(accent-faint)[…][])
     #v(14mm, weak: true)
-    #text(size: t-small, fill: muted)[Bits of entropy the default build
-      credits to 256 bits of data of each source]
+    #text(size: t-small, fill: muted)[Default rates per 256 bits of data
+      before runtime limits on entropy credit]
   ],
-  flow-arrow[Conditioned with a hash; \ the credits are added up],
+  flow-arrow[Conditioned with a hash; \ the credits are summed],
   stage(3)[Seed][256 bits of entropy seed a DRNG instance fully, 384 bits
     with the SP 800-90C oversampling][
     // Every instance is seeded from a seed buffer of its own collection.
@@ -287,9 +287,9 @@
       AIS 20/31],
     claim("key")[Keys from an assessed RNG][Key generation leaves the
       kernel RNG],
-    claim("eye")[Every source accountable][Chosen, credited, tested and
-      reported alone],
-    claim("shield")[High assurance][Assessed, model checked, fuzzed],
+    claim("eye")[Every source accountable][Each selected, credited, tested and
+      reported],
+    claim("shield")[High assurance][Assessed, fuzzed, model checked (preview)],
     claim("lock")[Least privilege][Root for the set-up only, then dropped],
   )
 }
@@ -331,8 +331,8 @@
   heading-text[Extensible Entropy Sources]
   v(14mm, weak: true)
   points[
-    - Your own entropy source: a process on `libesdm_es_ext`.
-    - Providers for PKCS\#11 and PC/SC ship with the ESDM.
+    - A custom entropy source: a process on `libesdm_es_ext`.
+    - Providers for PKCS\#11, PC/SC and KMIP are shipped.
   ]
   v(10mm, weak: true)
   let device(name, title, sub) = chip(height: 33mm, stack(spacing: 5mm,
@@ -346,7 +346,7 @@
     device("cloud")[KMS][KMIP, REST],
     ..(align(center, small-arrow(height: 12mm)),) * 3,
     grid.cell(colspan: 3, tile("plug")[Provider process][`esdm-es-pkcs11`,
-      `esdm-es-pcsc` or your own]),
+      `-pcsc`, `-kmip` or a custom one]),
     grid.cell(colspan: 3, align(center, small-arrow(height: 12mm))),
     grid.cell(colspan: 3, tile("server", fill: accent-soft,
       stroke: accent)[`esdm-server`][external entropy source, credited as

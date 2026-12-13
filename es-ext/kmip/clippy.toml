@@ -1,0 +1,5 @@
+# The tests may panic: that is how they fail
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

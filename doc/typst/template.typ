@@ -12,7 +12,7 @@
 // accent; chapters open a page under a large chapter number; tables with
 // horizontal rules only and a light blue header row; code in soft grey cards.
 
-#import "inputs.typ": esdm-version, doc-date
+#import "inputs.typ": esdm-version
 // The paper size, a4 or us-letter, an input of doc/typst/Makefile.
 #let paper = sys.inputs.at("paper", default: "a4")
 #assert(paper in ("a4", "us-letter"),
@@ -43,6 +43,26 @@
   below: 1.15em, sticky: keep,
   par(first-line-indent: 0pt)[#text(font: sans-font, weight: "semibold",
     fill: ink, title)#h(0.8em)#body])
+
+// Boxes that set a passage apart from the running text: a tinted block with
+// a rule at its left and a small label. A requirement taken from a standard
+// is blue, the reason for a security measure gray, the findings of a model
+// warm.
+#let callout(title, fill, rule-color, label-color, body) = block(
+  width: 100%, above: 1.4em, below: 1.25em, fill: fill,
+  stroke: (left: 2.5pt + rule-color), inset: (x: 10pt, y: 8pt),
+  radius: (right: 3pt), {
+    set par(first-line-indent: 0pt)
+    block(below: 0.55em, sticky: true, text(font: sans-font, size: 9pt,
+      weight: "semibold", fill: label-color, upper(title)))
+    body
+  })
+#let requirement(title: [Requirement], body) = callout(title, accent-faint,
+  accent, accent-text, body)
+#let reason(title: [Reason], body) = callout(title, surface, muted, ink-soft,
+  body)
+#let finding(title: [Findings], body) = callout(title, source-soft,
+  source-strong, source-strong, body)
 
 // A subsection of the common structure of the entropy source sections
 // (section @sec:es-structure): numbered and referable, not in the outline.
@@ -165,13 +185,14 @@
 
 // A title of the front matter (contents, lists): set like a chapter title,
 // but no heading - it neither numbers nor appears in the outline.
-#let front-title(body) = block(below: 1.4em, {
+// sticky: a title is never the last line of a page
+#let front-title(body) = block(below: 1.4em, sticky: true, {
   text(font: sans-font, size: 22pt, weight: "semibold", fill: ink, body)
   v(6pt, weak: true)
   line(length: 36pt, stroke: 2.5pt + accent)
 })
 
-// The running header: the title of the document on the left, the chapter
+// The running header: the kind of the document on the left, the chapter
 // on the right, over a hairline; none on the title page and on the first
 // page of a chapter.
 #let running-header = context {
@@ -185,7 +206,8 @@
   set text(font: sans-font, size: 8.5pt, fill: muted)
   grid(columns: (1fr, auto), column-gutter: 1em,
     doc-title.get(),
-    if chapters.len() > 0 {
+    // no chapter over the lists at the end of the document
+    if chapters.len() > 0 and not in-lists.get() {
       let chapter = chapters.last()
       if chapter.numbering != none [#heading-number(chapter)#h(0.6em)]
       chapter.body
@@ -247,13 +269,14 @@
 }
 
 // The authors as (name, e-mail) pairs: the title page marks each name with
-// a dagger or a like symbol and gives the address in a footnote.
+// asterisks and gives the address in a footnote.
 #let author-names(authors) = authors.map(a => a.at(0))
 
-#let paged-doc(id, kind, title, authors, date, abstract, body) = {
+#let paged-doc(id, kind, title, authors, release, abstract, status,
+  body) = {
   assert(id in doc-set, message: "unknown document " + repr(id))
   set document(title: [#title: #kind], author: author-names(authors))
-  doc-title.update([ESDM #kind])
+  doc-title.update(kind)
   doc-id.update(id)
   init-acronyms()
   set page(
@@ -266,6 +289,8 @@
   )
   set text(font: body-font, size: 10pt, lang: "en", fill: ink,
     number-type: "lining")
+  // No single line of a paragraph alone at the end or the top of a page
+  set text(costs: (widow: 1000%, orphan: 1000%))
   set par(justify: true, leading: 0.74em, spacing: 1.15em,
     first-line-indent: 0pt)
   // Typst sets raw text at 0.8em: Source Code Pro at 0.92 of the text
@@ -412,9 +437,21 @@
     // In the grayscale variant a light band rather than a black one
     place(top + left, dx: -28mm, rect(width: 100% + 56mm, height: 9mm,
       fill: if grayscale { faint } else { accent }))
+    // The status of a document that is not final: a bar across the upper
+    // right corner, as high as the band and in the warm tone of the
+    // findings. Its text states the status; the color only draws the eye.
+    // The middle of the bar runs from the upper edge to the right edge,
+    // each 74mm from the corner.
+    if status != none {
+      place(top + right, dx: 61mm, dy: 32.5mm, rotate(45deg,
+        rect(width: 140mm, height: 9mm, fill: source, inset: 0pt,
+          align(center + horizon, text(font: sans-font, size: 10pt,
+            weight: "semibold", fill: ink, tracking: 0.14em,
+            upper(status))))))
+    }
     v(62mm)
     text(font: sans-font, size: 10pt, weight: "semibold", fill: accent-text,
-      tracking: 0.14em, upper[ESDM #kind])
+      tracking: 0.14em, upper(kind))
     v(6mm)
     block(text(font: sans-font, size: 32pt, weight: "bold", fill: ink,
       title))
@@ -424,12 +461,12 @@
     {
       // Symbols instead of numbers, only here: the footnotes of the text
       // start at 1 again after the title page.
-      set footnote(numbering: n => ("†", "‡", "§", "¶").at(n - 1))
+      set footnote(numbering: n => "*" * n)
       text(font: sans-font, size: 13pt, fill: ink,
         authors.map(a => [#a.at(0)#footnote(raw(a.at(1)))]).join(", "))
     }
     v(3mm)
-    text(font: sans-font, size: 11.5pt, fill: muted, date)
+    text(font: sans-font, size: 11.5pt, fill: muted, release)
     v(1fr)
     if abstract != none {
       block(width: 100%, fill: accent-light, radius: 4pt, inset: 14pt, {
@@ -445,12 +482,12 @@
 
   counter(footnote).update(0)
 
-  // Table of contents, lists of figures and tables.
+  // Table of contents.
   {
     set par(first-line-indent: 0pt, justify: false)
     front-title[Contents]
     show outline.entry.where(level: 1): it => {
-      v(1.1em, weak: true)
+      v(0.78em, weak: true)
       link(it.element.location(), text(font: sans-font, weight: "semibold",
         fill: ink, it.indented(text(fill: accent-text, it.prefix()),
         [#it.body()#h(1fr)#it.page()])))
@@ -470,49 +507,66 @@
     }
     set outline.entry(fill: box(width: 1fr, repeat(gap: 0.5em,
       text(fill: hairline)[.])))
+    // The entries stand slightly closer than lines of text
+    show outline.entry: set block(spacing: 0.6em)
     outline(title: none, indent: auto, depth: 3,
       target: selector(heading).or(figure.where(kind: "part")))
+    pagebreak(weak: true)
+  }
+
+  body
+
+  // The lists of figures, tables and listings close the document.
+  {
+    set par(first-line-indent: 0pt, justify: false)
+    // Set before the page break, for the running header of the first page
+    in-lists.update(true)
     pagebreak(weak: true)
     // Entries of the lists of figures and tables: number, caption, dots.
     show outline.entry: it => {
       if it.element.func() != figure { return it }
       let loc = it.element.location()
-      let num = if it.element.kind == image {
-        per-section(counter(figure.where(kind: image)), loc)
-      } else {
+      let num = if it.element.kind == table {
         str(counter(figure.where(kind: table)).at(loc).first())
+      } else {
+        per-section(counter(figure.where(kind: it.element.kind)), loc)
       }
-      block(above: 0.6em, below: 0.6em, link(loc, grid(
+      block(above: 0.42em, below: 0.42em, link(loc, grid(
         columns: (2.6em, 1fr),
         text(font: sans-font, fill: accent-text, num),
         // A caption that fills its last line keeps a space to the page
-        par(justify: false)[#it.element.caption.body#h(0.5em)#box(width: 1fr,
+        par(justify: false, leading: 0.45em)[#it.element.caption.body#h(0.5em)#box(width: 1fr,
           repeat(gap: 0.5em, text(fill: hairline)[.]))#it.page()])))
     }
-    in-lists.update(true)
     front-title[List of Figures]
     outline(title: none, target: figure.where(kind: image))
-    v(2em)
+    v(0.9em)
     front-title[List of Tables]
     outline(title: none, target: figure.where(kind: table))
+    // Only a document with listings has their list
+    context if query(figure.where(kind: raw)).len() > 0 {
+      v(0.9em)
+      front-title[List of Listings]
+      outline(title: none, target: figure.where(kind: raw))
+    }
     in-lists.update(false)
   }
-
-  body
   xref-export()
 }
 
 // A document of the set: id is its key in doc-set, kind its name on the
-// title page and in the running header.
+// title page and in the running header. status marks a document that is
+// not final, on a bar across a corner of the title page.
 #let esdm-doc(
   id: none,
   kind: none,
   title: none,
   authors: (),
-  date: none,
+  release: none,
   abstract: none,
+  status: none,
   body,
-) = paged-doc(id, kind, title, authors, date, abstract, body)
+) = paged-doc(id, kind, title, authors, release, abstract, status, body)
 
 // Switch to appendix numbering (A, B, ...).
 #let appendix(body) = {

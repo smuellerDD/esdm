@@ -82,6 +82,15 @@ static CK_RV shim_generate_random(CK_ULONG session, CK_BYTE *data, CK_ULONG len)
 		memset(data, 0x5a, len);
 		return 0;
 	}
+	/* The first two reads only: equal by chance, as far as it can tell */
+	if (!access("repeat-twice", F_OK)) {
+		static unsigned int reads;
+
+		if (reads++ < 2) {
+			memset(data, 0x5a, len);
+			return 0;
+		}
+	}
 	return real_generate_random(session, data, len);
 }
 

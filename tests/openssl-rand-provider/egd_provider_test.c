@@ -50,10 +50,15 @@
 
 #include "common_test.h"
 #include "egd_peer.h"
+#include "esdm_egd_protocol.h"
 
 /* The provider module, and the property that selects its algorithms */
 #define TEST_EGD_PROVIDER "libesdm-egd-provider"
 #define TEST_EGD_PROPERTY "provider=esdm-egd"
+
+/* Its variant that serves every request with prediction resistance */
+#define TEST_EGD_PROVIDER_PR "libesdm-egd-provider-pr"
+#define TEST_EGD_PROPERTY_PR "provider=esdm-egd-pr"
 
 #define TEST_EGD_SOCKET_ENV "ESDM_EGD_SOCKET"
 
@@ -108,19 +113,21 @@ static void test_provider_params(OSSL_PROVIDER *prov)
 	      "the provider self test failed: %s", last_error());
 }
 
-/* Fetch one of the provider's RAND algorithms and set it up for use */
-static EVP_RAND_CTX *rand_ctx_new(const char *algorithm)
+/* Fetch one of a provider's RAND algorithms and set it up for use */
+static EVP_RAND_CTX *rand_ctx_new_ex(OSSL_LIB_CTX *libctx,
+				     const char *algorithm,
+				     const char *property, EVP_RAND_CTX *parent)
 {
 	EVP_RAND_CTX *rctx;
-	EVP_RAND *rand = EVP_RAND_fetch(NULL, algorithm, TEST_EGD_PROPERTY);
+	EVP_RAND *rand = EVP_RAND_fetch(libctx, algorithm, property);
 
 	if (!rand) {
-		CHECK(0, "%s is not provided by " TEST_EGD_PROVIDER ": %s",
-		      algorithm, last_error());
+		CHECK(0, "%s is not provided with %s: %s", algorithm, property,
+		      last_error());
 		return NULL;
 	}
 
-	rctx = EVP_RAND_CTX_new(rand, NULL);
+	rctx = EVP_RAND_CTX_new(rand, parent);
 	EVP_RAND_free(rand);
 	if (!rctx) {
 		CHECK(0, "no %s context could be created: %s", algorithm,
@@ -129,6 +136,46 @@ static EVP_RAND_CTX *rand_ctx_new(const char *algorithm)
 	}
 
 	return rctx;
+}
+
+static EVP_RAND_CTX *rand_ctx_new(const char *algorithm)
+{
+	return rand_ctx_new_ex(NULL, algorithm, TEST_EGD_PROPERTY, NULL);
+}
+
+/* The blocking reads the peer received: the one of EGD, and the ESDM's */
+struct test_reads {
+	unsigned int plain;
+	unsigned int pr;
+};
+
+static struct test_reads test_reads(struct egd_peer *peer)
+{
+	struct test_reads reads = {
+		.plain = egd_peer_requests_of(peer, ESDM_EGD_CMD_READ_BLOCK),
+		.pr = egd_peer_requests_of(peer,
+					   ESDM_EGD_CMD_ESDM_PR_READ_BLOCK),
+	};
+
+	return reads;
+}
+
+/*
+ * What a provider sent since @before was taken: the read command of the ESDM
+ * for prediction resistance and no other read, or the read of EGD and no
+ * other. The first is what the ESDM serves with prediction resistance on
+ * either socket; the second it serves so on one of its sockets only.
+ */
+static void check_reads(struct egd_peer *peer, struct test_reads before,
+			bool expect_pr, const char *what)
+{
+	struct test_reads after = test_reads(peer);
+	unsigned int plain = after.plain - before.plain;
+	unsigned int pr = after.pr - before.pr;
+
+	CHECK(expect_pr ? (pr && !plain) : (plain && !pr),
+	      "%s arrived as %u reads of EGD and %u with prediction resistance",
+	      what, plain, pr);
 }
 
 /*
@@ -242,9 +289,10 @@ static void test_ctx_params(void)
  * is the one property this provider cannot deliver, and quietly pretending
  * otherwise is the failure worth guarding against.
  */
-static void test_prediction_resistance_refused(void)
+static void test_prediction_resistance_refused(struct egd_peer *peer)
 {
 	EVP_RAND_CTX *rctx = rand_ctx_new("CTR-DRBG");
+	struct test_reads before;
 	unsigned char buf[32];
 
 	if (!rctx)
@@ -259,6 +307,19 @@ static void test_prediction_resistance_refused(void)
 	CHECK(EVP_RAND_generate(rctx, buf, sizeof(buf), 256, 1, NULL, 0) == 0,
 	      "a prediction resistant request was answered");
 
+	/*
+	 * A reseed is no different: accepted, it would have the caller take
+	 * what follows for the output of a freshly seeded generator.
+	 */
+	CHECK(EVP_RAND_reseed(rctx, 1, NULL, 0, NULL, 0) == 0,
+	      "a prediction resistant reseed was accepted");
+
+	/* What it does serve is the read of EGD */
+	before = test_reads(peer);
+	CHECK(EVP_RAND_generate(rctx, buf, sizeof(buf), 256, 0, NULL, 0) == 1,
+	      "generating %zu bytes failed: %s", sizeof(buf), last_error());
+	check_reads(peer, before, false, "a request of the ordinary provider");
+
 	EVP_RAND_CTX_free(rctx);
 }
 
@@ -267,13 +328,15 @@ static void test_prediction_resistance_refused(void)
  * SEED-SRC algorithm is for: OpenSSL then pulls seed material through the
  * get_seed entry point rather than through generate().
  */
-static void test_as_seed_source(void)
+static void test_as_seed_source(struct egd_peer *peer, OSSL_LIB_CTX *libctx,
+				const char *property, bool expect_pr)
 {
-	EVP_RAND_CTX *parent = rand_ctx_new("SEED-SRC");
+	EVP_RAND_CTX *parent = rand_ctx_new_ex(libctx, "SEED-SRC", property,
+					       NULL);
 	EVP_RAND_CTX *rctx = NULL;
+	struct test_reads before;
 	unsigned char buf[64];
 	OSSL_PARAM params[2];
-	EVP_RAND *rand;
 
 	if (!parent)
 		return;
@@ -288,20 +351,9 @@ static void test_as_seed_source(void)
 	CHECK(EVP_RAND_instantiate(parent, 0, 0, NULL, 0, NULL) == 1,
 	      "the seed source could not be instantiated: %s", last_error());
 
-	rand = EVP_RAND_fetch(NULL, "CTR-DRBG", "provider=default");
-	if (!rand) {
-		CHECK(0, "the default CTR-DRBG is not available: %s",
-		      last_error());
+	rctx = rand_ctx_new_ex(libctx, "CTR-DRBG", "provider=default", parent);
+	if (!rctx)
 		goto out;
-	}
-
-	rctx = EVP_RAND_CTX_new(rand, parent);
-	EVP_RAND_free(rand);
-	if (!rctx) {
-		CHECK(0, "no DRBG could be created on the seed source: %s",
-		      last_error());
-		goto out;
-	}
 
 	/*
 	 * Strength 0: the DRBG takes its own, and asking for more than the
@@ -323,9 +375,109 @@ static void test_as_seed_source(void)
 	      "the DRBG seeded from the EGD provider produced nothing: %s",
 	      last_error());
 
+	/* A reseed pulls seed and nothing else, unlike the instantiation */
+	before = test_reads(peer);
+	CHECK(EVP_RAND_reseed(rctx, 0, NULL, 0, NULL, 0) == 1,
+	      "the DRBG could not be reseeded from the EGD provider: %s",
+	      last_error());
+	check_reads(peer, before, expect_pr, "a request for seed");
+
+	/*
+	 * Asked for prediction resistance, the DRBG asks its seed source for
+	 * it in turn: served by the variant for it, refused by the other one.
+	 */
+	before = test_reads(peer);
+	CHECK(EVP_RAND_generate(rctx, buf, sizeof(buf), 256, 1, NULL, 0) ==
+		      (expect_pr ? 1 : 0),
+	      "a prediction resistant request to the DRBG was %s",
+	      expect_pr ? "refused" : "answered");
+	if (expect_pr)
+		check_reads(peer, before, true,
+			    "a prediction resistant request for seed");
+
 out:
 	EVP_RAND_CTX_free(rctx);
 	EVP_RAND_CTX_free(parent);
+}
+
+/*
+ * The variant for the prediction resistance socket, pointed at another one as
+ * the egd_socket key of its openssl.cnf section allows. The peer stands for an
+ * ordinary socket, where the read of EGD is served without prediction
+ * resistance: the variant has to ask for it itself, whatever the request says.
+ */
+static void test_pr_provider(struct egd_peer *peer)
+{
+	OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+	char conf[sizeof(tmpdir) + 16];
+	EVP_RAND_CTX *rctx = NULL;
+	struct test_reads before;
+	unsigned char buf[32];
+	FILE *file;
+	int pr;
+
+	if (!libctx) {
+		CHECK(0, "no library context could be created");
+		return;
+	}
+
+	/* The default provider has the DRBG that takes this one as seed source */
+	snprintf(conf, sizeof(conf), "%s/openssl.cnf", tmpdir);
+	file = fopen(conf, "w");
+	if (!file) {
+		CHECK(0, "cannot create %s: %s", conf, strerror(errno));
+		goto out;
+	}
+	fprintf(file,
+		"openssl_conf = openssl_init\n"
+		"[openssl_init]\n"
+		"providers = provider_sect\n"
+		"[provider_sect]\n"
+		"default = default_sect\n"
+		"esdm_egd_pr = esdm_egd_pr_sect\n"
+		"[default_sect]\n"
+		"activate = 1\n"
+		"[esdm_egd_pr_sect]\n"
+		"activate = 1\n"
+		"module = %s/" TEST_EGD_PROVIDER_PR ".so\n"
+		"egd_socket = %s\n",
+		provider_path, sockpath);
+	fclose(file);
+
+	if (OSSL_LIB_CTX_load_config(libctx, conf) != 1) {
+		CHECK(0, "cannot load " TEST_EGD_PROVIDER_PR " with %s: %s",
+		      conf, last_error());
+		goto out;
+	}
+
+	rctx = rand_ctx_new_ex(libctx, "CTR-DRBG", TEST_EGD_PROPERTY_PR, NULL);
+	if (!rctx)
+		goto out;
+
+	CHECK(EVP_RAND_instantiate(rctx, 256, 1, NULL, 0, NULL) == 1,
+	      "a prediction resistant instantiation was refused: %s",
+	      last_error());
+
+	for (pr = 0; pr <= 1; pr++) {
+		before = test_reads(peer);
+		CHECK(EVP_RAND_generate(rctx, buf, sizeof(buf), 256, pr, NULL,
+					0) == 1,
+		      "generating %zu bytes failed: %s", sizeof(buf),
+		      last_error());
+		check_reads(peer, before, true,
+			    "a request of the prediction resistance provider");
+	}
+
+	/* Nothing to do: each request is served from a reseed for it */
+	CHECK(EVP_RAND_reseed(rctx, 1, NULL, 0, NULL, 0) == 1,
+	      "a prediction resistant reseed was refused: %s", last_error());
+
+	test_as_seed_source(peer, libctx, TEST_EGD_PROPERTY_PR, true);
+
+out:
+	EVP_RAND_CTX_free(rctx);
+	unlink(conf);
+	OSSL_LIB_CTX_free(libctx);
 }
 
 /*
@@ -446,8 +598,9 @@ int main(int argc, char *argv[])
 	test_algorithms_provided();
 	test_generate();
 	test_ctx_params();
-	test_prediction_resistance_refused();
-	test_as_seed_source();
+	test_prediction_resistance_refused(peer);
+	test_as_seed_source(peer, NULL, TEST_EGD_PROPERTY, false);
+	test_pr_provider(peer);
 
 	/* Takes the peer down, so everything that needs it has run by now */
 	test_peer_gone(peer);

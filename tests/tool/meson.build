@@ -32,6 +32,15 @@ if get_option('esdm-tool').enabled()
 		args: [ esdm_tool.full_path() ],
 		suite: 'tool')
 
+	if not server_rpc
+		python_cli = find_program('python3', required: false)
+		if python_cli.found()
+			test('esdm-tool EGD reads', python_cli,
+				args: [ files('egd_cli_test.py'), esdm_tool ],
+				suite: 'tool')
+		endif
+	endif
+
 	# The other half of the command line: what each command does once a
 	# server answers it. Skipped (77) unless run as root, which is what
 	# starting the server needs.

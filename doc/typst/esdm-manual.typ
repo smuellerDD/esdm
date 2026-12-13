@@ -6,13 +6,13 @@
   kind: [Manual],
   title: esdm-title,
   authors: esdm-authors,
-  date: esdm-date,
+  release: esdm-release,
   abstract: [
     This manual explains how to build, install, configure and operate the
-    #ac("ESDM"), the command line of its programs, its integration with
-    cryptographic libraries and applications, and how to develop with it
-    and extend it. The design, the entropy assessments, the compliant
-    configurations and the tests are the subject of the design document, the
+    #ac("ESDM") and how to develop with it and extend it. It documents the
+    command line of its programs and its integration with cryptographic
+    libraries and applications. The design, the entropy assessments, the
+    compliant configurations and the tests are the subject of the design document, the
     model checking that of the formal verification report.
   ],
 )

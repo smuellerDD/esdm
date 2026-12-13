@@ -140,10 +140,10 @@ esdm_drng_status_obj(const struct esdm_drng_stats *stats)
 		json_object_new_int64(stats->seconds_until_reseed));
 	json_object_object_add(
 		obj, "requests_since_fully_seeded",
-		json_object_new_int64(stats->requests_since_fully_seeded));
+		json_object_new_uint64(stats->requests_since_fully_seeded));
 	json_object_object_add(
 		obj, "generated_bits_since_fully_seeded",
-		json_object_new_int64(stats->bits_since_fully_seeded));
+		json_object_new_uint64(stats->bits_since_fully_seeded));
 	json_object_object_add(obj, "seed_generation",
 			       json_object_new_int64(stats->seed_generation));
 	if (stats->seeded_wtime_valid)
@@ -309,7 +309,7 @@ static struct json_object *esdm_status_obj(void)
 	if (esdm_ntg1_compliant())
 		json_object_array_add(compliance,
 				      json_object_new_string("NTG.1(2011)"));
-	if (esdm_ntg1_2024_compliant() || esdm_jent_ntg1())
+	if (esdm_ntg1_2024_compliant())
 		json_object_array_add(compliance,
 				      json_object_new_string("NTG.1(2024)"));
 	json_object_object_add(root, "standards_compliance", compliance);

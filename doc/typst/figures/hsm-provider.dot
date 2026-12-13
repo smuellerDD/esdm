@@ -20,8 +20,8 @@ digraph hsm {
     fillcolor="#FFFFFF";
     p11 [label="esdm-es-pkcs11\n(ships with the ESDM)"];
     pcsc [label="esdm-es-pcsc\n(ships with the ESDM)"];
-    pk [label="KMIP provider\nbackground fetch, buffer"];
-    pr [label="REST provider\nbackground fetch, buffer"];
+    pk [label="esdm-es-kmip\n(ships with the ESDM)"];
+    pr [label="REST provider (custom)\nbackground fetch, buffer"];
     server [label="esdm-server --es_ext\none of the providers\ncredit ≤ es_ext_entropy_rate",
             fillcolor="#DBEAFE"];
   }

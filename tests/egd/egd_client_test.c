@@ -1309,6 +1309,96 @@ static int test_insert(void)
 }
 
 /*
+ * Data with an entropy credit: the credit is bound to the data by the
+ * connection. A daemon restarted after it confirmed the data gets the data
+ * again on the new connection, never a credit for data it did not receive.
+ */
+static int test_insert_entropy(void)
+{
+	struct egd_peer *peer;
+	struct esdm_egd_client *client = NULL;
+	/* Two transfers */
+	static uint8_t data[ESDM_EGD_MAX_BULK + 1000];
+	uint32_t sum = 0, expected = 0, expected_all = 0;
+	size_t len = 0, i;
+	int ret = 0;
+
+	for (i = 0; i < sizeof(data); i++) {
+		data[i] = (uint8_t)(i * 7);
+		expected_all += data[i];
+		if (i < 1000)
+			expected += data[i];
+	}
+
+	if (test_setup("credit", EGD_PEER_NORMAL, &peer, &client))
+		return 1;
+
+	/* The credit of zero that goes first, and the credit */
+	ret |= test_priv_cmd(peer,
+			     esdm_egd_client_insert_entropy(client, data,
+							    sizeof(data), 256),
+			     0, ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT, 256, 2);
+	CHECK(egd_peer_inserted(peer, &len, &sum) == 2 &&
+		      len == sizeof(data) && sum == expected_all,
+	      "%zu bytes with sum %u arrived, expected %zu with sum %u", len,
+	      sum, sizeof(data), expected_all);
+	CHECK(egd_peer_credited(peer, &len, &sum) == 1 &&
+		      len == sizeof(data) && sum == expected_all,
+	      "the credit followed %zu bytes with sum %u", len, sum);
+
+	CHECK(esdm_egd_client_insert_entropy(client, data, 16, 129) == -EINVAL,
+	      "more entropy than the data has bits was accepted");
+	CHECK(esdm_egd_client_insert_entropy(client, NULL, 16, 8) == -EINVAL,
+	      "an entropy credit without data was accepted");
+	CHECK(egd_peer_last_priv(peer, NULL, NULL) == 2,
+	      "a rejected insertion was sent");
+	CHECK(egd_peer_connections(peer) == 1,
+	      "%u connections, expected a single one",
+	      egd_peer_connections(peer));
+
+	esdm_egd_client_free(client);
+	egd_peer_stop(peer);
+
+	/* A caller without the privilege is refused before its data is taken */
+	if (test_setup("creditunpriv", EGD_PEER_UNPRIVILEGED, &peer, &client))
+		return 1;
+
+	CHECK(esdm_egd_client_insert_entropy(client, data, 1000, 256) == -EPERM,
+	      "an unprivileged insertion with a credit was not refused");
+	CHECK(egd_peer_inserted(peer, NULL, NULL) == 0 &&
+		      egd_peer_credited(peer, NULL, NULL) == 0,
+	      "a refused caller got as far as its data or its credit");
+	CHECK(egd_peer_connections(peer) == 1,
+	      "a refusal cost the connection: %u connections",
+	      egd_peer_connections(peer));
+
+	esdm_egd_client_free(client);
+	egd_peer_stop(peer);
+
+	if (test_setup("creditrestart", EGD_PEER_RESTART, &peer, &client))
+		return 1;
+
+	CHECK(esdm_egd_client_insert_entropy(client, data, 1000, 256) == 0,
+	      "the insertion did not survive the restart of the peer");
+	CHECK(egd_peer_connections(peer) == 2,
+	      "%u connections, expected the first one and a retry",
+	      egd_peer_connections(peer));
+	CHECK(egd_peer_inserted(peer, &len, NULL) == 2 && len == 2000,
+	      "%zu bytes arrived in all, expected the data once per connection",
+	      len);
+	len = 0;
+	CHECK(egd_peer_credited(peer, &len, &sum) == 1 && len == 1000 &&
+		      sum == expected,
+	      "the credit followed %zu bytes with sum %u on its connection",
+	      len, sum);
+
+	esdm_egd_client_free(client);
+	egd_peer_stop(peer);
+
+	return ret;
+}
+
+/*
  * A peer that does not know the commands of the ESDM closes the connection.
  * That is an error after the one retry, and the commands of EGD work on.
  */
@@ -1372,6 +1462,7 @@ int main(int argc, char *argv[])
 		{ "ESDM status reports", test_status },
 		{ "ESDM privileged commands", test_privileged },
 		{ "ESDM bulk insert", test_insert },
+		{ "ESDM insert with an entropy credit", test_insert_entropy },
 		{ "peer without the ESDM commands", test_legacy_peer },
 	};
 	unsigned int failed = 0;

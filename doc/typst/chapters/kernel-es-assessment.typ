@@ -6,37 +6,18 @@
 // "Output_Entropy" as used throughout the SP800-90B calculations: a word in
 // the italic of the text, not a row of math italic letters.
 #let OE = text(font: body-font, style: "italic")[Output\_Entropy]
-// Table of the statistical properties of raw noise source data, one row per
-// data set, in the form of the tables of the tested systems.
-#let stat-table(first, caption, ..rows) = figure(
-  {
-    show: small-table.with(hyphenate: true, dense: true)
-    show table.cell: set align(center + top)
-    show table.cell.where(x: 0): set align(left + top)
-    table(
-      columns: (1.6fr,) + (1fr,) * 8,
-      table.header(
-        first, [25% Quar\u{AD}tile], [Median], [Mean],
-        [75% Quar\u{AD}tile], [Std. Dev.], [Var. Coeff.], [$chi^2$ P],
-        [$chi^2$ #acs("DF")],
-        table.hline(stroke: 0.8pt),
-      ),
-      ..rows,
-    )
-  },
-  caption: caption,
-)
 
 = Interrupt and Scheduler Entropy Source Assessment <sec:kernel-es-assessment>
 
-This chapter is for auditors. It assesses the interrupt and the scheduler
-entropy sources of the Linux kernel module `esdm_es` (`kernel/esdm_es`)
-against #ac("FIPS") 140-3 #ac("IG") D.J and #ac("SP") 800-90B. The two entropy
+This chapter is addressed to auditors. It assesses the interrupt and the
+scheduler entropy sources of the Linux kernel module `esdm_es`
+(`kernel/esdm_es`) against #ac("FIPS") 140-3 #ac("IG") D.J and #ac("SP")
+800-90B. The two entropy
 sources share their entire processing – timestamp, #ac("GCD"), health tests,
 per-#acs("CPU") rings and #ac("DRBG") – and differ only in the event that
 triggers a timestamp. The chapter therefore assesses them together and states
 where they differ. The #ac("ESDM") treats all other entropy sources as black
-boxes, so each of them needs an assessment of its own: chapter
+boxes, so each of them requires a separate assessment: chapter
 @sec:ebpf-assessment assesses the #ac("eBPF") entropy sources, which observe
 similar events on a stock kernel. The entropy sources of the auxiliary pool, the
 Jitter #acs("RNG") and the #ac("CPU") entropy source are unrelated to the two
@@ -46,12 +27,12 @@ entropy sources of this chapter; the #ac("SP") 800-90C assessment in section
 == Two Entropy Sources, One Processing <sec:kernel-es-overview>
 
 The hook patches for the supported kernel versions invoke the kernel module
-for every interrupt and for every task wakeup. The kernel module health tests
-the timestamps, collects them in per-#acs("CPU") rings and conditions them with
-a #ac("DRBG"). The #ac("ESDM") obtains the result with the
+for every interrupt and for every task wakeup. The kernel module applies the
+health tests to the timestamps, collects them in per-#acs("CPU") rings and
+conditions them with a #ac("DRBG"). The #ac("ESDM") obtains the result with the
 #ac("IOCTL", pl: true) of the device file `/dev/esdm_es` (sections
-@sec:irq-processing and @sec:sched-events). Table @tab:kernel-es lists what
-differs between the two entropy sources.
+@sec:irq-processing and @sec:sched-events). Table @tab:kernel-es lists the
+differences between the two entropy sources.
 
 #figure(
   {
@@ -82,27 +63,27 @@ differs between the two entropy sources.
         [module parameter `boot_raw_sched_hires_test=1`],
     )
   },
-  caption: [What differs between the entropy sources of `esdm_es`],
+  caption: [Differences between the entropy sources of `esdm_es`],
 ) <tab:kernel-es>
 
-Everything else is common code: both entropy sources read the timestamp
+All other processing is common code: both entropy sources read the timestamp
 with `random_get_entropy`, divide it by the same #ac("GCD"), apply the same
 health tests with the same cut-off values and credit
 1/`ESDM_ES_OSR` bits per timestamp. Each of them keeps its own health test
 state, rings and #ac("DRBG") instance.
 
-#paragraph[Only one is credited][An interrupt often wakes up a task: the
-handler of a network card wakes up the process waiting for the packet, a
-timer interrupt wakes up the task whose sleep expired. The wakeup then
-follows the interrupt by the latency of its handling, and both entropy
+#paragraph[Only one entropy source is credited][An interrupt often wakes up a
+task: the handler of a network card wakes up the process waiting for the
+packet, and a timer interrupt wakes up the task whose sleep expired. The wakeup
+then follows the interrupt by the latency of its handling, and both entropy
 sources observe the same event. The #ac("ESDM") therefore credits at most one of
-them – or of the #ac("eBPF") entropy sources of chapter @sec:ebpf-assessment.
+them or of the #ac("eBPF") entropy sources of chapter @sec:ebpf-assessment.
 Section @sec:es-overview states how the build and the runtime configuration
 enforce this for the entropy rates `es_irq_entropy_rate`,
 `es_sched_entropy_rate`, `es_irq_ebpf_entropy_rate` and
 `es_sched_ebpf_entropy_rate` (`esdm_config_timing_es_rate_set` in
-`esdm/esdm_config.c`). The analysis of this chapter thus never adds the entropy of the two
-entropy sources.]
+`esdm/esdm_config.c`). The analysis of this chapter thus never adds the entropy
+of the two entropy sources.]
 
 == Noise Source Behavior <sec:noise-source>
 
@@ -115,15 +96,16 @@ behavior of the noise sources. The timestamps are processed as follows:
 - When an event occurs, the kernel module obtains a high-resolution timestamp
   with `random_get_entropy`. A cycle counter of the
   #ac("CPU") may produce this timestamp: it is unrelated to time, but
-  increments at a high rate. At load time, the kernel module reads the timestamp 1,024 times back to
-  back. It registers its hooks only if the timestamp changed at least 16 times
-  – otherwise no high-resolution timer is present. The reason for the check is
-  given in `kernel/esdm_es/esdm_es_timer_common.c`: a timestamp other than
+  increments at a high rate. At load time, the kernel module reads the
+  timestamp 1,024 times in immediate succession. It registers its hooks only
+  if the timestamp changed at least 16 times; otherwise, no high-resolution
+  timer is present. `kernel/esdm_es/esdm_es_timer_common.c` gives the reason
+  for the check: a timestamp other than
   zero does not imply a high-resolution timer, as `random_get_entropy` of
   Linux 5.18 and later falls back to the counter of the clock source, which
   may be the jiffies counter, on a system without a cycle counter. The source
   states no reason for the two numbers; a timer that advances in fewer than
-  one of 64 back-to-back reads is taken to be coarse.
+  one of 64 successive reads is considered coarse.
 
 - The kernel module divides the timestamp by the #ac("GCD"). It calculates the
   #ac("GCD") from the first 100 timestamps after it is loaded or an entropy
@@ -131,13 +113,13 @@ behavior of the noise sources. The timestamps are processed as follows:
   1,000 or more marks the timer as too coarse: the entropy sources then credit
   no entropy. The division removes low bits that never vary, so that the bits
   the assessment and the #ac("APT") evaluate are those in which the timestamps
-  differ (section @sec:gcd). The division belongs to the digitization of the
+  differ. The division belongs to the digitization of the
   noise source, for which #ac("IG") D.K resolution 1 requires a justification
   that it conceals no failure from the health tests: for timestamps that are
   multiples of the #ac("GCD"), it removes a constant factor and no
   information, and the health tests and the raw entropy interface see the
-  divided values, i.e. the data that is assessed. A later timestamp that is no
-  multiple of the #ac("GCD") loses its remainder. The source states no reason
+  divided values, i.e. the data that is assessed. A later timestamp that is not
+  a multiple of the #ac("GCD") loses its remainder. The source states no reason
   for the window of 100 timestamps and the limit of 1,000.
 
 - After the division by the #ac("GCD"), the health tests check the timestamp
@@ -156,53 +138,18 @@ bits of this value, referred to below as “raw noise source data”: #ac("SP")
 800-90B section 3.1.3 requires an alphabet of more than 256 symbols to be
 reduced to at most 256. Section
 @sec:kvm-measurements measures both entropy sources with the current kernel
-module. The measurements of the interrupt entropy source in sections
-@sec:raw-distribution to @sec:worst-regular and in appendix
+module. The measurements of the interrupt entropy source in section
+@sec:raw-distribution and in appendix
 @sec:measurements evaluated the 8 least significant bits of the timestamp
 itself (section @sec:measurement-limits).]
 
 === Distribution of Raw Data <sec:raw-distribution>
 
 A perfectly operating noise source would deliver equi-distributed raw noise
-source data. Appendix @sec:measurements outlines tests on the systems of table
-@tab:raw-stats. The runtime data show a common pattern of the raw noise
-source data, which figure @fig:riscv illustrates. This figure uses the 1,000,000
-traces of the raw noise source data from the interrupt entropy source on the
-RISC-V system, which has a less-than-average entropy rate.
-
-#figure(
-  histogram("riscv"),
-  caption: [Interrupt Entropy Source, RISC-V: Raw Noise Source Data
-    Distribution],
-) <fig:riscv>
-
-Figure @fig:riscv is read as follows:
-
-- The histogram depicts the number of timestamps received for each of the
-  256 possible timestamp values; the black line marks their distribution.
-
-- The two dashed lines mark the 25% and 75% quartiles of the distribution at
-  the timestamp values 63 and 192, the solid vertical line its mean at
-  127.45 and the dotted line its median at 127.
-
-- The figure does not depict the standard deviation of 73.89 and the
-  variation coefficient of 0.579801.
-
-#par(first-line-indent: 0pt)[The figure and these statistical values show
-that, even on less-than-ideal hardware, the raw noise source data of an
-entropy source instance are distributed close to the equi-distribution
-expected of a perfectly operating noise source. As table @tab:raw-stats
-shows, the quartiles, the mean and the standard deviation of all tested
-systems are close to those of an equi-distribution, while the $chi^2$ test
-rejects the equi-distribution for about half of them.]
-
-A Chi-Squared Goodness-of-Fit test checks the distribution against an
-equi-distribution. For the RISC-V system, it yields an asymptotic
-significance P of 0.2343 with 255 degrees of freedom: the data cover all 256
-possible timing values, and with an alpha of 5%, the test does not reject the
-hypothesis that the observed data set is equi-distributed.
-
-Table @tab:raw-stats lists the statistical properties of the tested systems.
+source data. Table @tab:raw-stats lists the statistical properties of the raw
+noise source data that earlier measurements of the interrupt entropy source
+collected on twelve systems. Appendix @sec:measurements lists the min-entropy
+estimates of such measurements. The two tables do not list the same systems.
 
 #figure({
   show: small-table.with(hyphenate: true, dense: true)
@@ -220,27 +167,16 @@ Table @tab:raw-stats lists the statistical properties of the tested systems.
       [64], [128], [127.6], [192], [73.88], [0.58], [0.0523], [255],
     [AMD EPYC Milan 7713 2 sockets 128 cores 8-way #acs("NUMA")],
       [63], [127], [127.48], [192], [73.91], [0.58], [0.4458], [255],
-    [ARMv7 rev 5],
-      [68], [128], [121.05], [191], [72.95], [0.60], [0], [255],
-    [ARMv7 rev 5 (Freescale i.MX53)#footnote[USBArmory MK I]],
-      [63], [128], [127.52], [192], [74], [0.58], [0.4693], [255],
-    [ARMv7 rev 5 (Freescale i.MX6 Ultralite)#footnote[USBArmory MK II]],
-      [63], [127], [127.15], [191], [73.96], [0.58], [0], [255],
     [ARM 64 bit AppliedMicro X-Gene Mustang Board],
       [63], [128], [127.54], [192], [73.94], [0.58], [0.7229], [255],
-    [Intel Atom Z530 – using #acs("GUI")],
-      [64], [128], [127.58], [192], [73.93], [0.58], [0.3181], [255],
     [Intel Sandy Bridge Clang Compile],
       [62], [125], [125.86], [187], [73.24], [0.58], [0.9347], [252],
-    [Intel i7 8565U Whiskey Lake – 32-bit #ac("KVM") environment],
-      [64], [128], [127.53], [192], [73.91], [0.58], [0.2893], [255],
     [Intel i7 8565U Whiskey Lake],
       [63], [127], [127.37], [191], [73.86], [0.58], [0], [255],
     [Intel Xeon E7 4870 8 sockets 160 #ac("CPU", pl: true) 8-way #ac("NUMA")],
       [64], [127], [127.44], [191], [73.89], [0.58], [0], [255],
-    [Intel Xeon Gold 6234],
-      [64], [126], [126.75], [190], [73.88], [0.58], [0],
-      [127#footnote[Tested without #ac("GCD").]],
+    [Intel Xeon Gold 6234 – tested without #ac("GCD")],
+      [64], [126], [126.75], [190], [73.88], [0.58], [0], [127],
     [IBM POWER 8 LE 8286-42A],
       [63], [127], [127.66], [191], [73.86], [0.58], [0], [255],
     [IBM POWER 7 BE 8202-E4C],
@@ -249,12 +185,6 @@ Table @tab:raw-stats lists the statistical properties of the tested systems.
       [56], [120], [118.27], [184], [73.58], [0.62], [0], [235],
     [IBM System Z z15 (machine 8561)],
       [58], [122], [124.3], [192], [73.54], [0.59], [0], [239],
-    [MIPS Atheros AR7241 rev 1#footnote[Ubiquiti Nanostation M5 (xm)]],
-      [64], [128], [127.55], [191], [73.88], [0.58], [0.5646], [255],
-    [MIPS Lantiq 34Kc V5.6#footnote[AVM Fritz Box 7490]],
-      [64], [127], [127.49], [191], [73.85], [0.58], [0], [255],
-    [Qualcomm IPQ4019 ARMv7#footnote[AVM Fritz Box 7520]],
-      [63], [127], [127.4], [191], [73.9], [0.58], [0], [255],
     [SiFive HiFive Unmatched RISC-V U74],
       [63], [127], [127.45], [192], [73.89], [0.58], [0.2343], [255],
   )
@@ -262,107 +192,34 @@ Table @tab:raw-stats lists the statistical properties of the tested systems.
 , caption: [Statistical properties of the raw noise source data of the
   tested systems]) <tab:raw-stats>
 
-For some systems, the $chi^2$ P value is less than 0.05: the test rejects the
-equi-distribution. In all these measurements, the other statistical values
-show that the distribution is neither skewed nor otherwise distorted; some
-timestamps are more likely than others, which hints at special properties of
-the system. The assessment therefore takes the min-entropy estimates of
+An equi-distribution of the values 0 to 255 has its quartiles at 63.75 and
+191.25, its median and its mean at 127.5 and a standard deviation of 73.90.
+The standard deviation of all twelve systems differs from this value by less
+than 0.7. For eight systems, the quartiles, the median and the mean differ
+from those of the equi-distribution by less than 2. On the other four, they
+are shifted: the mean of the IBM POWER 7 system by 2.57, the values of the
+Intel Sandy Bridge system by up to 4.25 and those of the two IBM System Z
+systems by up to 9.23.
+
+A Chi-Squared Goodness-of-Fit test checks each distribution against an
+equi-distribution. For the RISC-V system, which has the lowest entropy rate of
+appendix @sec:measurements, it yields an asymptotic
+significance P of 0.2343 with 255 degrees of freedom: the data cover all 256
+possible timing values, and with an alpha of 5%, the test does not reject the
+hypothesis that the observed data set is equi-distributed. The degrees of
+freedom are the number of values that occur in a data set, less one. Fewer
+than 255 degrees of freedom thus show that not all 256 values occur: 253
+values occur on the Intel Sandy Bridge system, 236 and 240 on the two IBM
+System Z systems and 128 on the Intel Xeon Gold 6234 system, whose timestamps
+were not divided by the #ac("GCD").
+
+For seven of the twelve systems, the $chi^2$ P value is less than 0.05: the
+test rejects the equi-distribution. Some timestamps are more likely than
+others, which indicates special properties of the system. On four of these
+systems, the other statistical values remain within the bounds stated above.
+On the IBM POWER 7 system and the two IBM System Z systems, the distribution
+is shifted as well. The assessment therefore uses the min-entropy estimates of
 appendix @sec:measurements to illustrate the real entropy rate.
-
-For example, the distribution of the USB Armory Mark II system in figure
-@fig:usbarmory indicates that every fourth timestamp value – those with a
-remainder of 3 modulo 4 – occurs only about two-thirds as often as the rest.
-
-#figure(
-  histogram("usbarmory-mk2"),
-  caption: [Interrupt Entropy Source, USB Armory Mark II: Raw Noise Source
-    Data Distribution],
-) <fig:usbarmory>
-
-Another example is a specific ARMv7 system with a highly periodic timer
-interrupt. Figure @fig:armv7 shows that the timestamp has a pattern. Still,
-its distribution does not contradict the expectation that the noise source
-delivers entropy at the rate calculated in appendix @sec:measurements. In the worst case, only the
-timer interrupt causes the raw noise source data, which would then exhibit a
-clear pattern. The stuck health test would identify this pattern with the
-second discrete derivative and disregard the timestamp for entropy
-collection.
-
-#figure(
-  histogram("armv7-timer"),
-  caption: [Interrupt Entropy Source, ARMv7 with a Periodic Timer Interrupt:
-    Raw Noise Source Data Distribution],
-) <fig:armv7>
-
-Figure @fig:systemz shows a similar effect on an IBM System Z z13 system.
-Again, the pattern does not contradict the entropy rate calculated for this
-system in appendix @sec:measurements.
-
-#figure(
-  histogram("systemz-z13"),
-  caption: [Interrupt Entropy Source, IBM System Z: Raw Noise Source Data
-    Distribution],
-) <fig:systemz>
-
-=== Greatest Common Divisor Assessment <sec:gcd>
-
-The figures and numbers of this section show the effect of the #ac("GCD")
-application on an Intel Atom Z530 system whose #ac("GCD") is 4.
-
-Figure @fig:without-gcd shows the distribution of the timestamp without the
-#ac("GCD") application, figure @fig:with-gcd that of a new measurement with the
-#ac("GCD") applied. The figures are read like figure @fig:riscv (section
-@sec:raw-distribution). Table @tab:gcd-stats lists the statistical properties
-of both distributions.
-
-#figure(
-  histogram("atom-without-gcd"),
-  caption: [Interrupt Entropy Source, Intel Atom without #ac("GCD"): Raw
-    Noise Source Data Distribution],
-) <fig:without-gcd>
-
-#figure(
-  histogram("atom-with-gcd"),
-  caption: [Interrupt Entropy Source, Intel Atom with #ac("GCD"): Raw Noise
-    Source Data Distribution],
-) <fig:with-gcd>
-
-#stat-table([Measurement],
-  [Statistical properties of the raw noise source data of the Intel Atom
-    Z530 without and with the #ac("GCD") application],
-  [Without #ac("GCD")],
-    [64], [124], [125.99], [188], [73.84], [0.586089], [0.4263], [63],
-  [With #ac("GCD")],
-    [64], [128], [127.58], [192], [73.93], [0.579468], [0.3181], [255],
-) <tab:gcd-stats>
-
-Without the #ac("GCD") application, only 64 of the 256 values occur, hence the
-63 degrees of freedom; with it, all 256 values occur. Thus, the #ac("GCD")
-application removes the “unused” timestamp values without changing the overall
-distribution.
-
-=== Worst and Regular Case Distribution <sec:worst-regular>
-
-The measurements in appendix @sec:measurements apply a worst case that
-triggers a large number of interrupts in a short time: a ping flood or a scan
-of the file system.
-
-Two tests on the USB Armory Mark I system compare the timestamp distributions
-of the worst case and of a regular case of normal system use. Table
-@tab:worst-regular-stats lists their statistical properties.
-
-#stat-table([Case],
-  [Statistical properties of the raw noise source data of the USB Armory
-    Mark I in the worst and in a regular case],
-  [Worst case],
-    [64], [128], [127.6], [192], [73.91], [0.579221], [0.9445], [255],
-  [Regular case],
-    [63], [128], [127.52], [192], [74], [0.580276], [0.4693], [255],
-) <tab:worst-regular-stats>
-
-The quartiles, the means and the standard deviations of the two cases differ
-by at most 1, and the $chi^2$ test rejects the equi-distribution in neither
-case.
 
 === Measurements of the Current Kernel Module <sec:kvm-measurements>
 
@@ -386,10 +243,8 @@ virtualized system; they provide no entropy rate for another system
   `hpet` and `acpi_pm`, the guest uses `tsc` (kernel command line
   `clocksource=tsc`).
 
-- Kernel module: `BUILD_TESTING=1`, built with only the interrupt entropy
-  source for the measurement of that entropy source, and with only the
-  scheduler entropy source for the measurement of the latter (section
-  @sec:igdj-testing).
+- Kernel module: `BUILD_TESTING=1`, built with the measured entropy source
+  only (section @sec:igdj-testing).
 
 - Load profiles: _idle_, the guest without additional load; _load_,
   `stress-ng --cpu 2 --switch 1 --io 1 --hdd 1` with its files on the
@@ -398,7 +253,7 @@ virtualized system; they provide no entropy rate for another system
   virtual machine on the same virtual switch, the worst case of the interrupt
   entropy source; _switch_, `stress-ng --switch 2`, the worst case of the
   scheduler entropy source (section @sec:igdj-c2). The neighboring virtual
-  machine and the virtual switch ran on host cores of their own.
+  machine and the virtual switch ran on separate host cores.
 
 - Collection: `esdm-getrawentropy` wrote 1,000,000 deltas to `/dev/shm`,
   with the console log level at 1 and the system journal in memory without
@@ -469,14 +324,15 @@ cycles – vary by far more than 256 cycles, and the 8 #ac("LSB") come close to 
 equi-distribution: the $chi^2$ test does not reject it.]
 
 #paragraph[Scheduler entropy source][
-The idle guest woke tasks up 26 times per second. In 4 hours, the collection
+The idle guest woke up tasks 26 times per second. In 4 hours, the collection
 gathered 370,000 deltas, fewer than the 1,000,000 that #ac("SP") 800-90B section
 3.1.1 requires. Their median is 62,663,644 cycles, and the $chi^2$ test does
 not reject the equi-distribution of the 8 #ac("LSB") (figure
 @fig:kvm-kmod-sched-idle).
 Under load, the median
 delta between two wakeups of a #ac("CPU") is 6,062 cycles. In the switch
-profile, the context switch stressor wakes tasks up so often that the deltas cluster: half of them lie
+profile, the context switch stressor wakes up tasks so frequently that the
+deltas cluster: half of them lie
 between 2,928 and 4,106 cycles. The 8 #ac("LSB") are then not
 equi-distributed (figure @fig:kvm-kmod-sched-switch): the values around 128
 occur up to 1.2 times as often as an equi-distribution implies. The min-entropy
@@ -486,14 +342,14 @@ estimates of section @sec:90b-313 account for this.]
 
 The measurements of this chapter show how the noise sources behave and that
 the assessment procedure works. They are not a validation of the entropy
-credited on another system, and they have these limits:
+credited on another system, and they have the following limits:
 
-- Earlier versions: the measurements of sections @sec:raw-distribution to
-  @sec:worst-regular and of appendix @sec:measurements come from earlier
+- Earlier versions: the measurements of section @sec:raw-distribution and of
+  appendix @sec:measurements come from earlier
   versions of the kernel module. Those versions evaluated the 8 least
   significant bits of the timestamp, the current one the difference of two
   successive timestamps divided by the #ac("GCD"). They characterize the
-  noise source – the timing of interrupts – on many architectures; they do
+  noise source – the timing of interrupts – on five architectures; they do
   not assess the data the current kernel module processes, and they cover the
   interrupt entropy source only.
 
@@ -515,10 +371,15 @@ credited on another system, and they have these limits:
   fewer than the 1,000 consecutive samples that #ac("SP") 800-90B section
   3.1.1 item 1 requires of each concatenated set (section @sec:90b-311).
 
+- Polling reader: the scheduler data sets of section @sec:kvm-measurements
+  were collected with a reader that polls for the deltas instead of sleeping
+  (section @sec:igdj-testing). While it waits, it occupies a #ac("CPU"), which
+  then never idles. Its effect on the timing of the wakeups was not measured.
+
 #par(first-line-indent: 0pt)[An assessment for a validation therefore needs
 data sets of the current kernel module from the target system, collected with
 the tools of section @sec:igdj-testing, including the load profile with the
-fewest events (section @sec:90b-reuse). Until then, the entropy the kernel
+fewest events (section @sec:90b-reuse). Until then, the entropy that the kernel
 module credits rests on the distance between its heuristic of 1/`ESDM_ES_OSR`
 bits per timestamp and the estimates measured so far, not on a measurement of
 the system in use.]
@@ -531,8 +392,8 @@ complements it with its interpretation of the #ac("SP") 800-90B requirements.
 This section analyzes each requirement for compliance. Section @sec:sp80090b
 analyzes the general requirement to comply with #ac("SP") 800-90B @sp80090b.
 Each of the following sections first states its requirement in abbreviated
-form – the text of the implementation guidance and of #ac("SP") 800-90B holds –
-and then how the entropy sources meet it.
+form – the text of the implementation guidance and of #ac("SP") 800-90B remains
+authoritative – and then how the entropy sources meet it.
 
 #ac("IG", cap: true) D.J continues #ac("IG") 7.18 of #ac("FIPS") 140-2
 @fips1402ig under the same title, and #ac("IG") D.K continues #ac("IG") 7.19.
@@ -550,7 +411,7 @@ section @sec:90b-313 names the version of the test tool used.
 
 === FIPS 140-3 IG D.J Requirement for Statistical Testing <sec:igdj-testing>
 
-#paragraph[Requirement][The entropy source is tested for compliance with #ac("SP") 800-90B and #ac("IG") D.K; this includes statistical tests on the raw entropy data with the #ac("SP") 800-90B entropy assessment tool (#ac("IG") D.J, resolution).]
+#requirement[The entropy source is tested for compliance with #ac("SP") 800-90B and #ac("IG") D.K; this includes statistical tests on the raw entropy data with the #ac("SP") 800-90B entropy assessment tool (#ac("IG") D.J, resolution).]
 
 The kernel module provides the raw, unconditioned noise source data, for one
 execution run and for the restart tests of #ac("SP") 800-90B section 3.1.4,
@@ -563,15 +424,18 @@ min-entropy values. This collection and analysis covers the test requirement
 of #ac("FIPS") 140-3 #ac("IG") D.J.
 
 With the scheduler entropy source built, every reader of these files polls
-instead of sleeping: the scheduler hook runs with the run queue lock held,
-where waking up a reader would deadlock. A waiting reader thus keeps one
+instead of sleeping: the scheduler hook runs inside the task wakeup of the
+kernel (`try_to_wake_up`), and waking up a reader from there would enter the
+wakeup and the hook again. A waiting reader thus keeps one
 #ac("CPU") busy, which changes the interrupts that #ac("CPU") receives. The
 interrupt entropy source is therefore to be measured with a kernel module built
 without the scheduler entropy source (`BUILD_ES_SCHED=0`), whose reader sleeps.
+The scheduler entropy source can only be measured with the polling reader
+(section @sec:measurement-limits).
 
 === FIPS 140-3 IG D.J Heuristic Analysis <sec:igdj-heuristic>
 
-#paragraph[Requirement][Besides the statistical testing, a heuristic analysis of the entropy source is performed, as #ac("SP") 800-90B section 3.2.2 requirement 3 demands it (#ac("IG") D.J, resolution).]
+#requirement[Besides the statistical testing, a heuristic analysis of the entropy source is performed, as #ac("SP") 800-90B section 3.2.2 requirement 3 demands (#ac("IG") D.J, resolution).]
 
 Section @sec:90b-322-3 gives the heuristic analysis; sections @sec:90b-322-1
 to @sec:90b-322-7 discuss the other requirements of #ac("SP") 800-90B section
@@ -579,14 +443,19 @@ to @sec:90b-322-7 discuss the other requirements of #ac("SP") 800-90B section
 
 === FIPS 140-3 IG D.J Additional Comment 1 <sec:igdj-c1>
 
-#paragraph[Requirement][The vendor provides access to the raw outputs of the noise source, with a rationale why the method of data collection does not alter the statistical properties of the noise source.]
+#requirement[The vendor provides access to the raw outputs of the noise source, with a rationale why the method of data collection does not alter the statistical properties of the noise source.]
 
 The collection of section @sec:igdj-testing covers this requirement. It
-collects the timestamps of the events as the kernel module receives them: the
-code path that otherwise adds a timestamp to the per-#acs("CPU") ring hands
-it to a user space application instead, which stores it. Thus, the test
-collects exactly the timestamps that the #ac("ESDM") would otherwise use as
-noise data, and the testing does not alter the #ac("ESDM") processing.
+records the time deltas of the events as the kernel module receives them: the
+code path that otherwise passes a timestamp to the health tests and adds it to
+the per-#acs("CPU") ring passes its delta to a user space application instead,
+which stores it (`esdm_time_process_common` in
+`kernel/esdm_es/esdm_es_timer_common.c`). The recording precedes the health
+tests. The raw data thus are the unfiltered output of the noise source: they
+include the deltas of the events that the stuck test rejects in operation.
+For the scheduler entropy source, no rationale is given that the polling
+reader of section @sec:igdj-testing leaves the timing of the wakeups unaltered
+(section @sec:measurement-limits).
 
 The tester must store the raw entropy data on a backing store that generates
 no interrupts, as these would alter the measurement. A file
@@ -595,22 +464,22 @@ there, or a tmpfs that the tester mounts for the test.
 
 The raw entropy interfaces log two kernel messages for each run of up to
 1,024 deltas. A console that prints them, such as a serial console, raises
-interrupts of its own: the tester must lower the console log level during
-the test (`dmesg -n 1`). The tool's progress messages to a terminal or a
+additional interrupts: the tester must lower the console log level during
+the test (`dmesg -n 1`). The progress messages of the tool to a terminal or a
 network session cause interrupts as well; the tester must redirect them to
 the file system in memory or discard them.
 
 === FIPS 140-3 IG D.J Additional Comment 2 <sec:igdj-c2>
 
-#paragraph[Requirement][The stationarity of requirement 2 of #ac("SP") 800-90B section 3.2.2 need not be met as long as the source generates a sufficient amount of entropy even when it operates at its lowest entropy yield. If the source may deteriorate below that amount, the security policy of the module explains the action to be taken.]
+#requirement[The stationarity of requirement 2 of #ac("SP") 800-90B section 3.2.2 need not be met as long as the source generates a sufficient amount of entropy even when it operates at its lowest entropy yield. If the source may deteriorate below that amount, the security policy of the module explains the action to be taken.]
 
 The analysis of the lowest entropy yield gathers raw entropy data from
 events that arrive at a high frequency. In this case, the timestamps are
 close together, which limits their variations and thus the entropy they
 provide.
 
-In the extreme case, a neighboring system at a network latency as low as possible
-sends a flood of #ac("ICMP") echo request messages with a size
+In the extreme case, a neighboring system with the lowest possible network
+latency sends a flood of #ac("ICMP") echo request messages with a size
 of only one byte to the system under test. Each #ac("ICMP") request triggers an
 interrupt when the network card processes it. The most extreme case executes
 the #ac("ESDM") in a virtual machine and lets the #ac("VMM") host, or a
@@ -624,9 +493,9 @@ context switch stressor of `stress-ng --switch`. Section
 together with an idle and a loaded system.
 
 The estimates of these worst cases lie above the entropy the kernel module
-credits (section @sec:90b-313), which is the guarantee the comment asks for,
-for the system measured. The assessment assumes that the entropy does not
-degrade when the hardware operates within the environmental constraints
+credits (section @sec:90b-313), which is the guarantee that the comment
+requires, for the measured system. The assessment assumes that the entropy does
+not degrade when the hardware operates within the environmental constraints
 documented for the #ac("CPU").
 
 The action on a deterioration below a sufficient entropy yield, which the
@@ -640,25 +509,25 @@ or into a value more frequent than the credited entropy allows; section
 
 === FIPS 140-3 IG D.J Additional Comment 3 <sec:igdj-c3>
 
-#paragraph[Requirement][The approved algorithms of vetted conditioning components are tested by the #ac("CAVP") where testing is available, which reiterates #ac("SP") 800-90B section 3.1.5.1.2; the self-tests of ISO/IEC 19790:2012 section 7.10 are recommended and not mandatory for an algorithm used solely in a conditioning component.]
+#requirement[The approved algorithms of vetted conditioning components are tested by the #ac("CAVP") where testing is available, which reiterates #ac("SP") 800-90B section 3.1.5.1.2; the self-tests of ISO/IEC 19790:2012 section 7.10 are recommended and not mandatory for an algorithm used solely in a conditioning component.]
 
-Each entropy source of the kernel module has one conditioning component: a
-#ac("DRBG") instance of its own. The timestamps of the per-#acs("CPU") rings
+Each entropy source of the kernel module has one conditioning component: its
+own #ac("DRBG") instance. The timestamps of the per-#acs("CPU") rings
 are the seed of a reseed of the #ac("DRBG"), which then generates the output
 block. The concatenation of the timestamps in the rings is the buffering in
 front of the #ac("DRBG") and belongs to this component (#ac("IG") D.K
 additional comment 3); it changes no data. Depending on the kernel, the
 #ac("DRBG") is the XDRBG-256 over the SHAKE256 of the kernel or the #ac("SP")
 800-90A #ac("HMAC") #ac("DRBG") with SHA-512 (section @sec:90b-315). Section
-@sec:90b-3151 states on which ground each of the two is assessed as a vetted
-conditioning component. Both have a security strength of 256 bits, so that the
-conditioning does not lower the security strength of 256 bits of a
+@sec:90b-3151 states the grounds on which each of the two is assessed as a
+vetted conditioning component. Both have a security strength of 256 bits, so
+that the conditioning does not lower the security strength of 256 bits of a
 #ac("DRNG") of the #ac("ESDM") that is seeded from the entropy source.
 
 #paragraph[Testing][The requirement is met as follows:]
 
 - #ac("HMAC", cap: true) #ac("DRBG"): #ac("CAVP") testing is available for it
-  through #ac("ACVTS"). The validation is that of the kernel crypto #ac("API")
+  through #ac("ACVTS"). The validation belongs to the kernel crypto #ac("API")
   of the kernel in use; the #ac("ESDM") does not provide it, and the kernel
   module adds no self-test of this #ac("DRBG").
 
@@ -675,12 +544,12 @@ and the kernel module meets them (`esdm_es_drbg_pool_extract_block` in
 - Reseed before every output: before each generate operation, the kernel
   module reseeds the #ac("DRBG") with timestamps credited with at least its
   security strength of 256 bits plus the oversampling of section @sec:90b-315.
-  Without that many timestamps, it generates nothing.
+  Without that many timestamps, it generates no output.
 
 - Output length: it generates no more than the security strength of 256 bits
   per reseed.
 
-- No other use: it uses the #ac("DRBG") for nothing but this conditioning, so
+- No other use: it uses the #ac("DRBG") exclusively for this conditioning, so
   that the reseeds before and after a use in another context do not apply.
 
 - Initialization and security strength: the first reseed instantiates the
@@ -689,7 +558,7 @@ and the kernel module meets them (`esdm_es_drbg_pool_extract_block` in
 
 === FIPS 140-3 IG D.J Additional Comment 4 <sec:igdj-c4>
 
-#paragraph[Requirement][The restart test requirement of #ac("SP") 800-90B section 3.1.4.3 is addressed; a failure of a restart test is analyzed.]
+#requirement[The restart test requirement of #ac("SP") 800-90B section 3.1.4.3 is addressed; a failure of a restart test is analyzed.]
 
 Section @sec:90b-314 describes the restart test and its results: every
 restart test of the measured system passed the sanity check of #ac("SP")
@@ -699,36 +568,37 @@ test (section @sec:measurement-limits).
 
 === FIPS 140-3 IG D.J Additional Comment 6 <sec:igdj-c6>
 
-#paragraph[Requirement][The security policy of the module documents the overall amount of generated entropy and the estimated amount of entropy per output bit of the source.]
+#requirement[The security policy of the module documents the overall amount of generated entropy and the estimated amount of entropy per output bit of the source.]
 
-In all measurements with the raw entropy tests of section @sec:igdj-testing –
-of the interrupt entropy source on the systems of appendix
-@sec:measurements, of both entropy sources in the #ac("KVM") guest of section
-@sec:kvm-measurements (sections @sec:90b-313 and @sec:90b-314) – the
-min-entropy values are above one bit of entropy per eight data bits, the
-least significant bits of the timestamp, or of the time delta for the current
-kernel module. Under the worst-case assumption that all other bits of the
-time delta have no entropy, this value of more than one bit applies to one
-timestamp.
+In all measurements with the raw entropy tests of section @sec:igdj-testing,
+the min-entropy values are above one bit of entropy per eight data bits. The
+measurements cover the interrupt entropy source on the systems of appendix
+@sec:measurements and both entropy sources in the #ac("KVM") guest of section
+@sec:kvm-measurements (sections @sec:90b-313 and @sec:90b-314). The eight data
+bits are the least significant bits of the timestamp, or of the time delta for
+the current kernel module. Under the worst-case assumption that all other bits
+of the time delta have no entropy, this value of more than one bit applies to
+one timestamp.
 
 The kernel module continuously gathers timestamps and combines them with an
 entropy-preserving #ac("DRBG"). It credits each timestamp with
 1/`ESDM_ES_OSR` bits of entropy. Its Makefile sets the
-oversampling rate `ESDM_ES_OSR` to a value between 1 and 25, 3 by default.
-The lower bound of 1 keeps the credit at no more than one bit per timestamp;
-the per-#acs("CPU") rings grow with the rate, which the upper bound limits
-(`kernel/esdm_es/esdm_es_timer_common.h`). Neither the source nor its history
-states why the default is 3: it credits a third of a bit per timestamp, an
-eighteenth of the lowest estimate of section @sec:90b-313, and makes a seed
-take three times the events of a rate of 1.
+oversampling rate `ESDM_ES_OSR` to a value between 1 and 25, with a default
+of 3. The lower bound of 1 keeps the credit at no more than one bit per
+timestamp; the per-#acs("CPU") rings grow with the rate, which the upper bound
+limits (`kernel/esdm_es/esdm_es_timer_common.h`). Neither the source nor its
+history states why the default is 3: it credits a third of a bit per timestamp,
+an eighteenth of the lowest estimate of section @sec:90b-313, and a seed
+requires three times as many events as with a rate of 1.
 The kernel module delivers data to the #ac("DRNG") only in blocks of 256 bits
 for which it gathered the necessary timestamps: with the default
-oversampling rate, it needs 768 timestamps for one block and delivers no
+oversampling rate, it needs 768 timestamps for one block, 963 in #ac("FIPS")
+mode (section @sec:90b-315), and delivers no
 data to the #ac("DRNG") as long as it has received fewer.
 
 As the kernel module maintains a #ac("DRBG"), the entropy content of its output
 cannot exceed the #ac("DRBG") security strength of 256 bits. The per-#acs("CPU")
-rings hold the received timestamps until the #ac("ESDM") requests data – once a
+rings hold the received timestamps until the #ac("ESDM") requests data. Once a
 ring is full, the kernel module drops newly received timestamps until the next
 request takes timestamps from it.
 
@@ -738,9 +608,10 @@ per data bit, less the loss of a vetted conditioning component that section
 
 === FIPS 140-3 IG D.J Additional Comment 9 <sec:igdj-c9>
 
-#paragraph[Requirement][A claim that the samples of the noise source are #ac("IID") needs a rigorous proof.]
+#requirement[A claim that the samples of the noise source are #ac("IID") needs a rigorous proof.]
 
-Not applicable: the raw entropy is a non-#ac("IID") source, which the non-#ac("IID")
+The requirement is not applicable: the raw entropy is a non-#ac("IID") source,
+which the non-#ac("IID")
 #ac("SP") 800-90B statistical tests process as documented in section
 @sec:igdj-testing.
 
@@ -753,7 +624,7 @@ section @sec:fips1403. It considers #ac("FIPS") 140-3 #ac("IG") D.J and
 
 === SP 800-90B Section 3.1.1 <sec:90b-311>
 
-#paragraph[Requirement][Item 1: a sequential data set of at least 1,000,000 raw sample values of the noise source is collected, or a concatenation of sets of at least 1,000 consecutive samples each. Item 2: for a conditioning component that #ac("SP") 800-90B section 3.1.5.1.1 does not list, a data set of at least 1,000,000 consecutive outputs of the conditioning component is collected. Item 3: for the restart tests, the entropy source is restarted 1,000 times, and 1,000 consecutive samples are collected after each restart.]
+#requirement[Item 1: a sequential data set of at least 1,000,000 raw sample values of the noise source is collected, or a concatenation of sets of at least 1,000 consecutive samples each. Item 2: for a conditioning component that #ac("SP") 800-90B section 3.1.5.1.1 does not list, a data set of at least 1,000,000 consecutive outputs of the conditioning component is collected. Item 3: for the restart tests, the entropy source is restarted 1,000 times, and 1,000 consecutive samples are collected after each restart.]
 
 The collection of raw data for the #ac("SP") 800-90B entropy testing documented
 in section @sec:igdj-testing uses 1,000,000 time deltas of one entropy source
@@ -761,7 +632,7 @@ obtained in one execution round. Each of them is the difference of two
 successive timestamps of a #ac("CPU"). The interface records the deltas in runs
 of up to 1,024 consecutive events, as outlined in section @sec:90b-321-5. The
 entropy source processes the events between two runs as usual and does not
-record them. `esdm-getrawentropy` reads 1,000 deltas at once, which are one
+record them. `esdm-getrawentropy` reads 1,000 deltas at once, which form one
 run: the data set is a concatenation of sets of 1,000 consecutive samples,
 as item 1 requires of each set. The restart data are 1,024 consecutive
 deltas per restart.
@@ -780,23 +651,23 @@ restarts and collect the first 1,000 time deltas after each restart.
 
 === SP 800-90B Section 3.1.2 <sec:90b-312>
 
-#paragraph[Requirement][The entropy estimation follows the #ac("IID") track only if the submitter claims #ac("IID") data and the statistical tests verify the claim; otherwise it follows the non-#ac("IID") track.]
+#requirement[The entropy estimation follows the #ac("IID") track only if the submitter claims #ac("IID") data and the statistical tests verify the claim; otherwise it follows the non-#ac("IID") track.]
 
 The entropy assessment of the raw entropy data including the restart tests
 follows the non-#ac("IID") track.
 
 === SP 800-90B Section 3.1.3 <sec:90b-313>
 
-#paragraph[Requirement][The initial entropy estimate of a non-binary noise source is $H_I = min(H_"original", n times H_"bitstring", H_"submitter")$, with the estimate $H_"submitter"$ of the submitter and the estimates per sample and per bit of the sequential data set.]
+#requirement[The initial entropy estimate of a non-binary noise source is $H_I = min(H_"original", n times H_"bitstring", H_"submitter")$, with the estimate $H_"submitter"$ of the submitter and the estimates per sample and per bit of the sequential data set.]
 
-The assessment takes the raw noise source data to have more than one bit of
-entropy per timestamp, and concludes from it on the entropy of an output
-block (section @sec:igdj-c6). The kernel module credits only one bit of
+The assessment assumes that the raw noise source data have more than one bit of
+entropy per timestamp, and derives the entropy of an output block from this
+assumption (section @sec:igdj-c6). The kernel module credits only one bit of
 entropy per `ESDM_ES_OSR` timestamps, i.e. a third of a bit per event with
 the default of the oversampling rate, which is configured at compile time.
 
 The collection of section @sec:igdj-testing provides the #ac("SP") 800-90B
-min-entropy estimate in these steps:
+min-entropy estimate in the following steps:
 
 + Gather the raw entropy data of the timestamps.
 
@@ -843,19 +714,19 @@ entropy source under load.
   delta]) <tab:kvm-min-entropy>
 
 All estimates lie far above the 1/3 bit per delta that the kernel module
-credits with the default oversampling rate: the lowest one, 6.02 bits per
+credits with the default oversampling rate: the lowest estimate, 6.02 bits per
 delta of the scheduler entropy source under the context switch stressor, is 18
-times as high. The estimates support every oversampling rate the Makefile
-allows, `ESDM_ES_OSR=1` included, which credits 1 bit per delta. The idle
-interrupt collection is missing from the table: its 1,000 deltas are too few
+times as high. The estimates support every oversampling rate that the Makefile
+allows, including `ESDM_ES_OSR=1`, which credits 1 bit per delta. The idle
+interrupt collection is absent from the table: its 1,000 deltas are too few
 for `ea_non_iid`. The idle collection of the scheduler entropy source holds
 370,000 deltas, so its estimate carries a larger statistical uncertainty.
 Appendix @sec:measurements lists the earlier measurements of the interrupt
-entropy source on other systems, down to 1.93 bits per timestamp.
+entropy source on other systems, down to 2.39 bits per timestamp.
 
 === SP 800-90B Section 3.1.4 <sec:90b-314>
 
-#paragraph[Requirement][The restart tests re-evaluate the initial entropy estimate with the outputs of 1,000 restarts of the entropy source: a sanity check and a validation test on the matrix of the restart data.]
+#requirement[The restart tests re-evaluate the initial entropy estimate with the outputs of 1,000 restarts of the entropy source: a sanity check and a validation test on the matrix of the restart data.]
 
 A restart of an entropy source is a load of the kernel module: the module
 starts without a #ac("GCD"), without a preceding timestamp, with empty rings
@@ -866,18 +737,19 @@ registered the hook of the entropy source. The first event of each #ac("CPU")
 only provides the timestamp from which the following delta is calculated. The
 kernel module registers the interrupt hook only once the Linux kernel #ac("RNG")
 is initialized: from the registration on, the interrupt events no longer
-reach the kernel #ac("RNG"), which must have received its seed before
-(`esdm_es_irq_set_callbackfn` in `kernel/esdm_es/esdm_es_irq.c`). When the kernel module is loaded at boot, a restart is a reboot,
+reach the kernel #ac("RNG"), which must have received its seed beforehand
+(`esdm_es_irq_set_callbackfn` in `kernel/esdm_es/esdm_es_irq.c`). When the
+kernel module is loaded at boot, a restart is a reboot,
 and the recorded deltas follow the initialization of the kernel #ac("RNG").
 Unloading and loading the kernel module restarts the entropy sources without
 a reboot, which the measurements of section @sec:kvm-measurements used.
 
 #ac("SP", cap: true) 800-90B section 3.1.4.1 requires the restart data to be
 collected as soon as the entropy source is ready to produce outputs for
-real-world use. The recorded deltas are the first ones the entropy source
+real-world use. The recorded deltas are the first that the entropy source
 observes. In operation with `fips=1`, the start-up health test runs over
 these events, and the kernel module uses them for output once the test has
-passed (section @sec:90b-43-4); without `fips=1`, it uses them at once. The
+passed (section @sec:90b-43-4); without `fips=1`, it uses them immediately. The
 restart data are therefore the data of the first output of the entropy source,
 with one exception: the first 100 timestamps are processed before the
 #ac("GCD") is known, and the raw entropy interface records their deltas
@@ -901,8 +773,11 @@ matrix:
   $min(H_r, H_c, H_I)$ bits per delta.
 
 Table @tab:kvm-restart lists the restart tests of the guest of section
-@sec:kvm-measurements. Each validates the estimate $H_I$ of table
-@tab:kvm-min-entropy of the same load profile.
+@sec:kvm-measurements. Its column $H_I$ holds the estimate $H$ of table
+@tab:kvm-min-entropy of the same load profile, i.e. $H_I$ without
+$H_"submitter"$. The estimate of the submitter, 1/`ESDM_ES_OSR` bits (section
+@sec:90b-322-3), is lower. The restart tests are thus validated against the
+stricter value: a test that passes with $H$ passes with every lower $H_I$.
 
 #figure(
 {
@@ -939,38 +814,45 @@ recur to the last digit in unrelated data sets: 6.638383, 6.638399,
 the tool derive their result from a few integers – the length of the longest
 run of correct predictions, a tuple length and its count – and the number of
 samples, so that different data sets of the same size yield the same value.
-6.638383 is what the MultiMCW predictor returns for 1,000,000 symbols of 8
-bits whose longest run of correct predictions is 4, and 6.638399 the same for
-the LZ78Y predictor. As a control, uniformly distributed random bytes of the
-kernel #ac("RNG") were assessed with the same tool: of three data sets, one
+The MultiMCW predictor returns 6.638383 for 1,000,000 symbols of 8 bits whose
+longest run of correct predictions is 3, and the LZ78Y predictor returns
+6.638399 for the same case. A shorter run does not lower the estimate of a
+predictor. The t-tuple estimate returns 7.353758, 7.258976 and 7.241443 when
+the most frequent pair of successive symbols occurs 35, 40 and 41 times. It
+evaluates pairs only from 35 occurrences on. As a control, uniformly
+distributed random bytes of
+the kernel #ac("RNG") were assessed with the same tool: of three data sets, one
 yielded 6.638399 and two 6.638383 as $H_"original"$, and their restart
 matrices yielded 6.638383 and 6.638399 as $H_r$ and 7.353758, a tuple
 estimate, as $H_c$. These three values are thus ceilings of the estimators
 for this sample size, not properties of the noise source: they bound the
-entropy from below, and the estimators cannot tell a data set at such a
+entropy from below, and the estimators cannot distinguish a data set at such a
 ceiling from an ideal one. 7.241443 and 7.258976 did not occur in the
-control runs; they are taken to be values of the same kind, which the raw
-data of the measurements would have to confirm.]
+control runs and lie below the ceiling of the t-tuple estimate. Among
+1,000,000 uniformly distributed symbols, a pair is expected 15 times, and the
+probability that any pair occurs 40 times or more is below 1%. These two values
+thus indicate pairs of successive deltas that are more frequent than in an
+ideal data set.]
 
 All restart tests passed the sanity check and the validation test. They
 support $min(H_r, H_c, H_I)$ bits per delta, at least 6.02 bits for every load
-profile – again far above the 1/3 bit that the kernel module credits. Loading
-the kernel module wakes tasks up itself: the median delta of the restart data
-of the idle scheduler entropy source is 40,791 cycles, against 62,663,644
-cycles in the steady state, and the restart test validates the estimate all
-the same. The idle interrupt entropy source has no restart test: at 1.6
-interrupts per second, each restart would wait more than 10 minutes for its
-1,024 deltas.
+profile, which is again far above the 1/3 bit that the kernel module credits.
+Loading the kernel module itself wakes up tasks: the median delta of the
+restart data of the idle scheduler entropy source is 40,791 cycles, compared
+with 62,663,644 cycles in the steady state, and the restart test nevertheless
+validates the estimate. The idle interrupt entropy source has no restart test:
+at 1.6 interrupts per second, each restart would wait more than 10 minutes for
+its 1,024 deltas.
 
 === SP 800-90B Section 3.1.5 <sec:90b-315>
 
-#paragraph[Requirement][The input size $n_"in"$ and the output size $n_"out"$ of the conditioning component are fixed and specified, and the input size is a multiple of the size of the noise source output. The entropy of its output is assessed from these sizes, the narrowest internal width $italic("nw")$ and the entropy $h_"in"$ of the input.]
+#requirement[The input size $n_"in"$ and the output size $n_"out"$ of the conditioning component are fixed and specified, and the input size is a multiple of the size of the noise source output. The entropy of its output is assessed from these sizes, the narrowest internal width $italic("nw")$ and the entropy $h_"in"$ of the input.]
 
 The conditioning component of each entropy source is its #ac("DRBG") instance in
 the kernel module, as outlined in section @sec:components. The kernel module
 seeds the #ac("DRBG") with the timestamps collected from the per-#acs("CPU")
 rings of the entropy source, and the #ac("DRBG") then generates the output block
-handed to the #ac("ESDM"). The following discussion applies to both operations
+passed to the #ac("ESDM"). The following discussion applies to both operations
 and to both entropy sources. The #ac("DRBG") is the only conditioning
 component, so that the conditioning chain of #ac("IG") D.K resolution 3 has
 one element, and the entropy rate of the entropy source is that of the output
@@ -1063,16 +945,16 @@ Depending on the kernel, the kernel module uses the following
   state of 512 bits
 
 - Older Linux kernels: #ac("SP") 800-90A #ac("HMAC") #ac("DRBG") with SHA-512
-  of the kernel crypto #ac("API") (`drbg_nopr_hmac_sha512`), which requires the kernel patch exporting the
-  #ac("DRBG") functions
+  of the kernel crypto #ac("API") (`drbg_nopr_hmac_sha512`), which requires the
+  kernel patch exporting the #ac("DRBG") functions
 
-#par(first-line-indent: 0pt)[The kernel decides, not a build option of the
-kernel module. The reason is given in `kernel/esdm_es/esdm_drbg_kcapi.c`:
-Linux 7.2 reduced the #ac("DRBG") of the kernel to a private #ac("HMAC")
+#par(first-line-indent: 0pt)[The kernel determines the #ac("DRBG"), not a build
+option of the kernel module. `kernel/esdm_es/esdm_drbg_kcapi.c` gives the
+reason: Linux 7.2 reduced the #ac("DRBG") of the kernel to a private #ac("HMAC")
 #ac("DRBG") that cannot be seeded with the lists of timestamps of the kernel
 module, so that from this version on only the XDRBG-256, which the kernel
 module compiles from the sources of the #ac("ESDM"), remains. Both variants
-use the hash implementation of the kernel. The choice has a cost for
+use the hash implementation of the kernel. The choice has a consequence for
 a validation: the XDRBG-256 is not in the list of vetted conditioning
 components (section @sec:90b-3151).]
 
@@ -1088,7 +970,8 @@ components (section @sec:90b-3151).]
 #par(first-line-indent: 0pt)[According to @sp80090b section 2.2.1, the noise
 source is the component that contains the non-deterministic,
 entropy-providing process; the conditioning component and the health tests
-complete it to an entropy source (section 2.2 of it). The noise source, the
+complete it to form an entropy source (section 2.2 of the same document). The
+noise source, the
 health tests, the per-#acs("CPU") rings and the #ac("DRBG") of the kernel
 module thus form one entropy source in the model of #ac("SP") 800-90B, with
 one noise source; section @sec:90b-316 covers the requirement on additional
@@ -1096,29 +979,30 @@ noise sources.]
 
 The #ac("DRBG") of the kernel module retains its state between the output
 blocks, which #ac("IG") D.K resolution 5 permits for a conditioning component:
-what the #ac("DRBG") absorbed stays in its state and goes into all of its
-later output. #ac("SP", cap: true) 800-90A @sp80090a section 8.8 states that
+the data that the #ac("DRBG") absorbed remain in its state and influence all of
+its later output. #ac("SP", cap: true) 800-90A @sp80090a section 8.8 states that
 the #ac("DRBG") mechanisms it specifies, the #ac("HMAC") #ac("DRBG") among
 them, are designed to provide backtracking resistance. The XDRBG-256 derives
 its next state together with the output by one SHAKE256 computation (equation
 @eq:a). A state read after an output block thus does not reveal the seed data
-handed to the #ac("ESDM") before, as far as the underlying function is
-one-way.
+previously passed to the #ac("ESDM"), to the extent that the underlying
+function is one-way.
 
 #paragraph[Approach for Calculating Entropy][To
 reseed a #ac("DRNG"), the noise source has to deliver
 256 bits of entropy. Although the per-#acs("CPU") rings receive timestamps
 continuously, a reseed requires only the entropy from
 $256 dot #raw("ESDM_ES_OSR")$ timestamps – 768 timestamps by default – plus
-the timestamps of the oversampling in #ac("FIPS") mode.
+the timestamps of the oversampling in #ac("FIPS") mode, i.e. 963 timestamps
+per block by default.
 When the per-#acs("CPU") rings hold too few timestamps for the request –
-during boot, or at runtime when requests take the timestamps faster than
+during boot or at runtime when requests take the timestamps faster than
 events deliver them – the kernel module generates no output data.
 Therefore, neither entropy source delivers seed data credited with more
 entropy than its accounting attributes to the collected timestamps.]
 
 For each data processing step of section @sec:data-processing, the entropy
-calculation uses these parameters:
+calculation uses the following parameters:
 
 - Function @eq:ep-cpu:
 
@@ -1142,7 +1026,7 @@ calculation uses these parameters:
     request, so that the entropy source of a system with one #ac("CPU") can
     serve it (`ESDM_ES_MAX_REQUEST_EVENTS`). When a different
     oversampling rate is chosen, the value needs to be adjusted accordingly.
-    Yet, such a modified value has no impact on the entropy analysis.].
+    Such a modified value, however, has no impact on the entropy analysis.].
 
   - $n_"out"^"DRBG"$ is the security strength of the #ac("DRBG") of 256 bits.
 
@@ -1159,7 +1043,7 @@ calculation uses these parameters:
 
 === SP 800-90B Section 3.1.5.1 <sec:90b-3151>
 
-#paragraph[Requirement][The vetted conditioning components are those of the list of #ac("SP") 800-90B section 3.1.5.1.1. For a vetted conditioning component, the correct implementation of which is assured by #ac("CAVP") testing, the entropy of the output is $h_"out" = OE (n_"in", n_"out", italic("nw"), h_"in")$ (#ac("SP") 800-90B section 3.1.5.1.2).]
+#requirement[The vetted conditioning components are those of the list of #ac("SP") 800-90B section 3.1.5.1.1. For a vetted conditioning component, the correct implementation of which is assured by #ac("CAVP") testing, the entropy of the output is $h_"out" = OE (n_"in", n_"out", italic("nw"), h_"in")$ (#ac("SP") 800-90B section 3.1.5.1.2).]
 
 #paragraph[Vetted status][The list of #ac("SP") 800-90B section 3.1.5.1.1
 names #ac("HMAC"), CMAC and CBC-MAC as keyed and the approved hash functions,
@@ -1168,8 +1052,8 @@ names no #ac("DRBG"). #ac("IG", cap: true) D.K resolution 7 note 1 extends it:
 a #acs("CAVP")-validated #ac("SP") 800-90A #ac("DRBG") may be considered a
 vetted conditioning component if it is seeded with an entropy $h_"in"$ of at
 least its security strength and meets the conditions of resolution 5 (section
-@sec:igdj-c3). The two #ac("DRBG", pl: true) of the kernel module stand
-differently:]
+@sec:igdj-c3). The status of the two #ac("DRBG", pl: true) of the kernel module
+differs:]
 
 - #ac("HMAC", cap: true) #ac("DRBG") with SHA-512: an #ac("SP") 800-90A
   #ac("DRBG"). It is a vetted conditioning component under resolution 7 note 1
@@ -1177,14 +1061,14 @@ differently:]
   the kernel in use is #acs("CAVP")-validated. The #ac("ESDM") does not provide
   this validation.
 
-- XDRBG-256: the #ac("XDRBG") @xdrbg is no #ac("SP") 800-90A #ac("DRBG") and
+- XDRBG-256: the #ac("XDRBG") @xdrbg is not an #ac("SP") 800-90A #ac("DRBG") and
   is not in the list of vetted conditioning components of #ac("SP") 800-90B
   section 3.1.5.1.1. #ac("IG", cap: true) D.K resolution 7 note 2 states that
   the #ac("CMVP") will work with the authors of the standard to add the
   #ac("XDRBG") to the list of valid vetted conditioning components. #ac("NIST")
   and the #ac("BSI") accepted the XDRBG-256 as conditioning component of the
   Jitter #acs("RNG") (jitterentropy library) from its version 3.7.0 on. On
-  this ground the #ac("ESDM") handles the XDRBG-256 like a vetted conditioning
+  this ground, the #ac("ESDM") treats the XDRBG-256 like a vetted conditioning
   component. Revision 2 of #ac("SP") 800-90A is announced to specify a
   #ac("DRBG") based on an #ac("XOF").
 
@@ -1200,7 +1084,7 @@ states what applies without the acceptance. The same holds for the XDRBG-256
 pools of the #ac("eBPF") entropy sources (chapter @sec:ebpf-assessment).]
 
 On this basis, the entropy of the #ac("DRBG") output is calculated with the
-variables of section @sec:90b-315 and these considerations:
+variables of section @sec:90b-315 and the following considerations:
 
 - The entropy content of the input $h_"in"^"DRBG"$: the input entropy of the
   #ac("DRBG") is the entropy credited for the timestamps collected from the
@@ -1235,7 +1119,7 @@ entropy of multiple timestamps can be added.]
 
 The following two calculations illustrate the formula with numbers that are
 easy to follow: a SHA-512 hash over timestamps of 8 bits, each credited with
-one bit of entropy. The kernel module does not hash per #ac("CPU"); its own
+one bit of entropy. The kernel module does not hash per #ac("CPU"). Its own
 parameters follow below. For this hash, the entropy after receiving 1,024
 timestamps is
 $h_"out"^"SHA-512" = OE_("SHA-512")(8192, 512, 512, 1024)$ following
@@ -1331,13 +1215,13 @@ timestamps credited with exactly 256 bits and credits the output block with 256
 bits (equation @eq:h-hash-pools). By equation @eq:vetted, this block holds 255
 bits: the accounting of the default configuration overstates the entropy of
 each output block by one bit. The accounting does not compensate for this bit.
-What stands against it is not credited: the entropy that earlier seeds left in
-the #ac("DRBG") state, and the distance between the heuristic entropy of
+The factors that offset it are not credited: the entropy that earlier seeds left
+in the #ac("DRBG") state and the distance between the heuristic entropy of
 1/`ESDM_ES_OSR` bits per timestamp and the measured entropy (sections
-@sec:90b-313 and @sec:90b-314). A configuration that has to claim full entropy
+@sec:90b-313 and @sec:90b-314). A configuration that must claim full entropy
 for the output block – #ac("SP") 800-90C, #ac("FIPS") 140-3, DRG.4 – runs the
-kernel module in #ac("FIPS") mode, where the oversampling of 65 bits brings the
-loss down to $2^(-65) \/ ln 2$ bits.]
+kernel module in #ac("FIPS") mode, where the oversampling of 65 bits reduces the
+loss to $2^(-65) \/ ln 2$ bits.]
 
 For the function @eq:ep-cpu as applied by the kernel module in #ac("FIPS") mode,
 the same calculation with the parameters given in section @sec:90b-315 for one
@@ -1431,17 +1315,29 @@ $ "requested size"_s <= "security strength" = 256 $ <eq:requested>
 $ h_s = min(h_B, "requested size"_s) $ <eq:h-s>
 
 The temporary seed buffer concatenates the data of the entropy sources, so
-its entropy is the sum of the entropy values credited for each entropy source
-– provided the entropy sources are independent (section @sec:es-overview). $h_A$
-denotes the auxiliary entropy rate, $h_E$ the #ac("IRQ") #ac("ES") entropy rate,
-$h_S$ the
-scheduler #ac("ES") entropy rate, $h_E^"eBPF"$ and $h_S^"eBPF"$ the entropy rates of
-the #acs("eBPF")-based #ac("IRQ") and scheduler #ac("ES"), $h_J$ the Jitter
-#acs("RNG") #ac("ES") entropy rate, $h_C$ the #ac("CPU") #ac("ES") entropy rate,
-$h_K$ the kernel #ac("ES") entropy rate, $h_H$ that of the
-#ac("HWRAND") entropy source, $h_M$ that of the #ac("TPM") 2.0 entropy source,
-$h_J^"K"$ that of the kernel Jitter #acs("RNG") entropy source, and $h_X$ that
-of the external entropy source:
+its entropy is the sum of the entropy values credited for each entropy source,
+provided that the entropy sources are independent (section @sec:es-overview).
+The entropy rates are denoted as follows:
+
+- $h_A$: the auxiliary entropy rate.
+
+- $h_E$ and $h_S$: the #ac("IRQ") #ac("ES") and the scheduler #ac("ES")
+  entropy rates.
+
+- $h_E^"eBPF"$ and $h_S^"eBPF"$: the entropy rates of the #acs("eBPF")-based
+  #ac("IRQ") and scheduler #ac("ES").
+
+- $h_J$, $h_C$ and $h_K$: the Jitter #acs("RNG") #ac("ES"), the #ac("CPU")
+  #ac("ES") and the kernel #ac("ES") entropy rates.
+
+- $h_H$ and $h_M$: the entropy rates of the #ac("HWRAND") and of the
+  #ac("TPM") 2.0 entropy source.
+
+- $h_J^"K"$ and $h_X$: the entropy rates of the kernel Jitter #acs("RNG")
+  and of the external entropy source.
+
+#par(first-line-indent: 0pt)[The entropy of the temporary seed buffer is
+thus:]
 
 $ h_T = h_A + h_E + h_S + h_E^"eBPF" + h_S^"eBPF" + h_J + h_C + h_K + h_H
   + h_M + h_J^"K" + h_X $ <eq:h-t-buffer>
@@ -1470,22 +1366,22 @@ operation performs:
 
 === SP 800-90B Section 3.1.5.2 <sec:90b-3152>
 
-#paragraph[Requirement][For a non-vetted conditioning component, the entropy of the output is $h_"out" = min(OE (n_"in", n_"out", italic("nw"), h_"in"), 0.999 dot n_"out", h' dot n_"out")$, with the entropy estimate $h'$ per bit of the conditioned sequential data set of #ac("SP") 800-90B section 3.1.1 item 2. Its output is not truncated before it is provided as output of the entropy source.]
+#requirement[For a non-vetted conditioning component, the entropy of the output is $h_"out" = min(OE (n_"in", n_"out", italic("nw"), h_"in"), 0.999 dot n_"out", h' dot n_"out")$, with the entropy estimate $h'$ per bit of the conditioned sequential data set of #ac("SP") 800-90B section 3.1.1 item 2. Its output is not truncated before it is provided as output of the entropy source.]
 
 The section does not apply as long as the #ac("DRBG") of the kernel module is
 assessed as a vetted conditioning component (section @sec:90b-3151). For the
-XDRBG-256, this assessment is conditional. Where the acceptance it rests on is
-not granted, the XDRBG-256 is a non-vetted conditioning component, and the
-following holds for the kernel module with it:
+XDRBG-256, this assessment is conditional. Where the acceptance on which it
+rests is not granted, the XDRBG-256 is a non-vetted conditioning component, and
+the following applies to a kernel module that uses it:
 
 - Data: the conditioned sequential data set of 1,000,000 output blocks is to be
   collected and assessed. The kernel module has no interface that records it;
-  the output blocks are those the #ac("IOCTL", pl: true) of table
+  the output blocks are those that the #ac("IOCTL", pl: true) of table
   @tab:kernel-es return.
 
 - Entropy: the output is credited with at most $0.999 dot n_"out"$ bits. It
-  has no full entropy (#ac("IG") D.K resolution 3 note 2 and resolution 19),
-  while the kernel module credits 256 bits per block: the accounting then
+  does not have full entropy (#ac("IG") D.K resolution 3 note 2 and resolution
+  19), while the kernel module credits 256 bits per block: the accounting then
   overstates the entropy.
 
 - Truncation: the output of the XDRBG-256 of 256 bits is taken from a
@@ -1502,7 +1398,7 @@ SHA-3 library, up to Linux 7.1 (section @sec:90b-315).]
 
 === SP 800-90B Section 3.1.6 <sec:90b-316>
 
-#paragraph[Requirement][An entropy source has one primary noise source. Outputs of additional noise sources may be concatenated to its output as input of a vetted conditioning component; they are credited with no entropy.]
+#requirement[An entropy source has one primary noise source. Outputs of additional noise sources may be concatenated to its output as input of a vetted conditioning component; they are credited with no entropy.]
 
 Each entropy source of the kernel module uses one noise source:
 
@@ -1511,22 +1407,22 @@ Each entropy source of the kernel module uses one noise source:
 - The scheduler entropy source: the timing of task wakeups.
 
 #par(first-line-indent: 0pt)[The #ac("SP") 800-90B analysis covers each noise
-source on its own, and the #ac("ESDM") credits at most one of the two entropy
+source separately, and the #ac("ESDM") credits at most one of the two entropy
 sources (section @sec:kernel-es-overview). The timestamps of all
 #ac("CPU", pl: true) come from one kind of event and one timer and are one
-noise source, not copies to be combined: each timestamp is a sample of its
-own. No output of another noise source enters the #ac("DRBG") of an entropy
-source: the input of the #ac("DRBG") of the interrupt entropy source is
-timestamps of interrupts only, that of the scheduler entropy source timestamps
+noise source, not copies to be combined: each timestamp is a separate
+sample. No output of another noise source enters the #ac("DRBG") of an entropy
+source: the #ac("DRBG") of the interrupt entropy source receives timestamps of
+interrupts only, and the #ac("DRBG") of the scheduler entropy source timestamps
 of task wakeups only. The provision of the last paragraph of section 3.1.6 –
-additional noise sources need a vetted conditioning component and are credited
-with no entropy – is therefore not used. The #ac("ESDM") combines the output
-of its entropy sources outside of them, under #ac("SP") 800-90C (section
+additional noise sources require a vetted conditioning component and are
+credited with no entropy – is therefore not used. The #ac("ESDM") combines the
+output of its entropy sources outside of them, under #ac("SP") 800-90C (section
 @sec:sp80090c).]
 
 === SP 800-90B Section 3.2.1 Requirement 1 <sec:90b-321-1>
 
-#paragraph[Requirement][The entire design of the entropy source is documented, with a justification why it can be relied upon to produce bits with entropy.]
+#requirement[The entire design of the entropy source is documented, with a justification why it can be relied upon to produce bits with entropy.]
 
 The design of the two entropy sources is documented in sections
 @sec:irq-processing and @sec:sched-events, the interaction of their
@@ -1539,7 +1435,7 @@ what the measurements do not show.
 
 === SP 800-90B Section 3.2.1 Requirement 2 <sec:90b-321-2>
 
-#paragraph[Requirement][The documentation describes the operation of the entropy source and how to obtain data from within it for validation testing.]
+#requirement[The documentation describes the operation of the entropy source and how to obtain data from within it for validation testing.]
 
 Sections @sec:irq-processing and @sec:sched-events describe the operation,
 sections @sec:igdj-testing and @sec:90b-321-5 the interface and the tools that
@@ -1547,7 +1443,7 @@ obtain the raw noise source data, and section @sec:90b-reuse the commands.
 
 === SP 800-90B Section 3.2.1 Requirement 3 <sec:90b-321-3>
 
-#paragraph[Requirement][The documentation describes the range of operating conditions – temperature, voltages, system activity – under which the entropy source is claimed to operate correctly. The entropy source outputs are expected to have similar entropy rates in this range.]
+#requirement[The documentation describes the range of operating conditions – temperature, voltages, system activity – under which the entropy source is claimed to operate correctly. The entropy source outputs are expected to have similar entropy rates in this range.]
 
 The noise sources are non-physical: they sample events of the operating system
 with a timer of the #ac("CPU"). The operating conditions are therefore the
@@ -1564,7 +1460,7 @@ following, and the entropy sources claim to operate correctly only under them:
 - System activity: events must occur. For every load profile that delivered
   enough events for an estimate, from the idle system to the worst cases of
   section @sec:igdj-c2, the measured entropy per event stays above the
-  credited one (section @sec:90b-313), while the number of events per second
+  credited entropy (section @sec:90b-313), while the number of events per second
   varies by four orders of magnitude. An idle system without #ac("I/O")
   delivers almost no interrupts (section @sec:kvm-measurements).
 
@@ -1575,7 +1471,7 @@ sources; it does not apply to the non-physical noise sources of this chapter.]
 
 === SP 800-90B Section 3.2.1 Requirement 4 <sec:90b-321-4>
 
-#paragraph[Requirement][The entropy source has a well-defined conceptual security boundary, which is documented with a description of its content.]
+#requirement[The entropy source has a well-defined conceptual security boundary, which is documented with a description of its content.]
 
 The security boundary of each entropy source is the kernel module `esdm_es`
 in the address space of the kernel. It contains the hook that the kernel
@@ -1588,24 +1484,25 @@ domains of the #ac("ESDM").
 
 === SP 800-90B Section 3.2.1 Requirement 5 <sec:90b-321-5>
 
-#paragraph[Requirement][With a conditioning component, the output of the entropy source is that of the conditioning component, and an additional interface gives access to the noise source output during validation testing. The interface may be disabled otherwise; its data is not processed into output of the entropy source.]
+#requirement[With a conditioning component, the output of the entropy source is that of the conditioning component, and an additional interface gives access to the noise source output during validation testing. The interface may be disabled otherwise; its data is not processed into output of the entropy source.]
 
 The output of the #ac("DRBG") of an entropy source, seeded with the timestamps
 of its per-#acs("CPU") rings, is the output of the entropy source. The
-#ac("DRBG") generates the data handed to the #ac("DRNG") on a seeding request
+#ac("DRBG") generates the data passed to the #ac("DRNG") on a seeding request
 with the #ac("IOCTL") `ESDM_IRQ_ENT_BUF_IOCTL` or
 `ESDM_SCHED_ENT_BUF_IOCTL` of
 `/dev/esdm_es`.
 
 Specific tools access the noise source output without the #ac("DRBG") operation.
-These tools add interfaces that are not present, and thus not usable, when
+They read interfaces that the build option `BUILD_TESTING=1` adds and that
+are not present, and thus not usable, when
 the #ac("ESDM") is employed in production mode. These additional interfaces
 gather the data for the analysis documented in section @sec:90b-313. The
 collection proceeds as follows:
 
 + A tool switches the kernel module into raw entropy generation mode by
-  reading the raw entropy interface. In this mode, the kernel module feeds each raw
-  entropy event to the raw entropy collection interface and does not add it
+  reading the raw entropy interface. In this mode, the kernel module feeds each
+  raw entropy event to the raw entropy collection interface and does not add it
   to the per-#acs("CPU") ring or otherwise use it.
 
 + When an event is received, the kernel module forwards the difference between
@@ -1614,31 +1511,41 @@ collection proceeds as follows:
   module does not forward the first delta of a #ac("CPU") after the #ac("GCD")
   is calculated, as the preceding timestamp is still undivided.
 
-+ The kernel module hands out the data in runs of up to 8,192 bytes, i.e.
++ The kernel module delivers the data in runs of up to 8,192 bytes, i.e.
   the 1,024 deltas of the ring buffer (`ESDM_TESTING_RUN_BYTES` in
   `kernel/esdm_es/esdm_testing.c`). For each run, it clears the ring buffer,
   enables the collection, waits until the requested part of the run is
-  filled and disables the collection again. The ring buffer is filled once
-  per run: a delta that finds it full is not recorded, so that none is
-  overwritten before the application has it. The entropy source processes
-  the deltas that are not recorded and the events between two runs – while
-  the data is copied to the application and until it reads again – as usual.
-  The deltas therefore come in runs of up to 1,024 consecutive events, while
-  each delta still is the difference of two successive timestamps of a
-  #ac("CPU"). A run meets the 1,000 consecutive samples of #ac("SP") 800-90B
-  section 3.1.1 item 1 (section @sec:90b-311) when the application reads at
-  least 8,000 bytes at once, as `esdm-getrawentropy` does. The buffer of a
-  read holds one run, 8,200 bytes for the duration of the read; the ring
-  buffer of 8,192 bytes per debugfs file is static, and neither exists
-  without `BUILD_TESTING=1`. The tests "esdm_es raw entropy interface …" of
-  the suite `kernel_health` (section @sec:test-suite) run
-  `kernel/esdm_es/esdm_testing.c` in user space and assert the runs: of a
-  read of 1,000 and of 1,024 deltas, of a longer read, with more events than
-  the ring buffer holds, and of the restart data.
+  filled and disables the collection again. A run has the following
+  properties:
+
+  - The ring buffer is filled once per run. A delta that finds it full is not
+    recorded, so that none is overwritten before the application has read it.
+
+  - The entropy source processes the deltas that are not recorded and the
+    events between two runs as usual. The time between two runs is the time
+    in which the data is copied to the application and until it reads again.
+
+  - The deltas therefore arrive in runs of up to 1,024 consecutive events.
+    Each delta remains the difference of two successive timestamps of a
+    #ac("CPU").
+
+  - A run meets the 1,000 consecutive samples of #ac("SP") 800-90B section
+    3.1.1 item 1 (section @sec:90b-311) when the application reads at least
+    8,000 bytes at once, as `esdm-getrawentropy` does.
+
+  - The buffer of a read holds one run, 8,200 bytes for the duration of the
+    read. The ring buffer of 8,192 bytes per debugfs file is static. Neither
+    exists without `BUILD_TESTING=1`.
+
+  - The tests "esdm_es raw entropy interface …" of the suite `kernel_health`
+    (section @sec:test-suite) run `kernel/esdm_es/esdm_testing.c` in user
+    space and assert the runs: of a read of 1,000 and of 1,024 deltas, of a
+    longer read, with more events than the ring buffer holds, and of the
+    restart data.
 
 + For the restart tests, the kernel module enables the collection when it is
   loaded and keeps it enabled until the ring buffer is full. The first read
-  hands out the 1,024 recorded deltas.
+  delivers the 1,024 recorded deltas.
 
 #par(first-line-indent: 0pt)[With this approach, the tools obtain the actual
 events that the #ac("ESDM") would process.]
@@ -1647,43 +1554,43 @@ The kernel interface is only present if the kernel module is compiled with
 the option `BUILD_TESTING=1` of its Makefile, which defines
 `CONFIG_ESDM_RAW_HIRES_ENTROPY` and `CONFIG_ESDM_RAW_SCHED_HIRES_ENTROPY`
 for the entropy sources built. This option must not be set in
-production kernel modules: the interface hands the raw noise source data to
+production kernel modules: the interface passes the raw noise source data to
 user space. While a reader collects, the kernel module does not add the
-recorded events to the per-#acs("CPU") rings, so that no raw data handed out
+recorded events to the per-#acs("CPU") rings, so that no delivered raw data
 is processed into output of the entropy source, as the requirement demands.
 In addition, the kernel module neither creates the
-interface nor hands out data while the kernel is in lockdown mode, as a
-defense in depth: lockdown denies the access to debugfs
+interface nor delivers data while the kernel is in lockdown mode, as a
+defense in depth: lockdown denies access to debugfs
 (`kernel/esdm_es/esdm_testing.c`).
 
 === SP 800-90B Section 3.2.1 Requirement 6 <sec:90b-321-6>
 
-#paragraph[Requirement][Where the access to raw noise source samples is restricted to special circumstances, the documentation explains why the restriction does not substantially alter the behavior of the entropy source.]
+#requirement[Where the access to raw noise source samples is restricted to special circumstances, the documentation explains why the restriction does not substantially alter the behavior of the entropy source.]
 
 Section @sec:igdj-c1 states why the raw entropy extraction does not
 substantially alter the noise source behavior.
 
 === SP 800-90B Section 3.2.1 Requirement 7 <sec:90b-321-7>
 
-#paragraph[Requirement][The documentation describes the restart process applied during the restart tests.]
+#requirement[The documentation describes the restart process applied during the restart tests.]
 
-See section @sec:90b-314 for a description of the restart test.
+Section @sec:90b-314 describes the restart test.
 
 === SP 800-90B Section 3.2.2 Requirement 1 <sec:90b-322-1>
 
-#paragraph[Requirement][The operation of the noise source is documented: how it works, where the unpredictability comes from and why it provides acceptable entropy output.]
+#requirement[The operation of the noise source is documented: how it works, where the unpredictability comes from and why it provides acceptable entropy output.]
 
-Section @sec:noise-source describes how the noise sources work and what their
-raw data look like. The unpredictability comes from the time at which an
-interrupt or a task wakeup occurs, read with a timer whose resolution is far
-finer than the precision with which the events can be predicted or
+Section @sec:noise-source describes how the noise sources work and
+characterizes their raw data. The unpredictability originates from the time at
+which an interrupt or a task wakeup occurs, read with a timer whose resolution
+is far finer than the precision with which the events can be predicted or
 controlled; section @sec:nist-dependency gives the argument and states the
 dependencies that exist. Sections @sec:90b-313 and @sec:90b-314 give the
 measured entropy, section @sec:90b-322-3 the entropy claimed.
 
 === SP 800-90B Section 3.2.2 Requirement 2 <sec:90b-322-2>
 
-#paragraph[Requirement][The behavior of the noise source is stationary; the documentation states why the entropy rate does not change significantly during normal operation. #ac("IG", cap: true) D.J additional comment 2 relaxes this requirement (section @sec:igdj-c2).]
+#requirement[The behavior of the noise source is stationary; the documentation states why the entropy rate does not change significantly during normal operation. #ac("IG", cap: true) D.J additional comment 2 relaxes this requirement (section @sec:igdj-c2).]
 
 The interrupt noise source is based on the receipt of interrupts, which
 follows the usage of the system. The more #ac("I/O") the system performs, the
@@ -1697,21 +1604,22 @@ high-resolution timer, a cycle counter that increments at a given rate.
 
 === SP 800-90B Section 3.2.2 Requirement 3 <sec:90b-322-3>
 
-#paragraph[Requirement][The documentation states the expected entropy of the noise source outputs and gives a technical argument for it; it may include a stochastic model.]
+#requirement[The documentation states the expected entropy of the noise source outputs and gives a technical argument for it; it may include a stochastic model.]
 
 The expected entropy of the noise source outputs, the estimate
 $H_"submitter"$ of #ac("SP") 800-90B section 3.1.3, is $h_t$ =
 1/`ESDM_ES_OSR` bits per timestamp (equation @eq:h-t), a third of a bit with
 the default oversampling rate.
 
-The technical argument is the following. The timestamp is read with a
+The technical argument is as follows. The timestamp is read with a
 high-resolution timer, whose presence the kernel module checks (section
 @sec:noise-source). The time of an event depends on the latency of its
 delivery and handling, which varies by more than one step of such a timer even
 for a strictly periodic event (section @sec:nist-dependency); in the
 measurements of section @sec:kvm-measurements, the deltas vary by far more
-than the 256 steps the assessment evaluates. The claim is that this variation
-leaves at least $h_t$ bits of min-entropy in one timestamp. The measurements support it: the lowest
+than the 256 steps that the assessment evaluates. The claim is that this
+variation leaves at least $h_t$ bits of min-entropy in one timestamp. The
+measurements support this claim: the lowest
 estimate of the current kernel module is 6.02 bits per delta, 18 times the
 default claim (sections @sec:90b-313 and @sec:90b-314).
 
@@ -1726,16 +1634,16 @@ satisfies the resolution is for the evaluation to decide.
 
 === SP 800-90B Section 3.2.2 Requirement 4 <sec:90b-322-4>
 
-#paragraph[Requirement][The state of the noise source is protected from adversarial knowledge or influence to the greatest extent possible, and the methods are documented.]
+#requirement[The state of the noise source is protected from adversarial knowledge or influence to the greatest extent possible, and the methods are documented.]
 
 The noise source executes in the kernel address space. Thus,
-the memory separation of the operating system keeps unprivileged processes
+the memory separation of the operating system prevents unprivileged processes
 from reading the state of the kernel module; an adversary with kernel
 privileges is outside the scope of this assessment.
 
 === SP 800-90B Section 3.2.2 Requirement 5 <sec:90b-322-5>
 
-#paragraph[Requirement][The noise source exhibits random behavior; the documentation indicates whether it produces #ac("IID") or non-#ac("IID") data.]
+#requirement[The noise source exhibits random behavior; the documentation indicates whether it produces #ac("IID") or non-#ac("IID") data.]
 
 The output of the noise sources is non-#ac("IID"), as it rests on the time
 deltas of events, which may depend on preceding events; no #ac("IID") claim
@@ -1745,7 +1653,7 @@ the assessment accounts for them.
 
 === SP 800-90B Section 3.2.2 Requirement 6 <sec:90b-322-6>
 
-#paragraph[Requirement][The noise source generates fixed-length bitstrings; the documentation specifies the symbol size and the possible outputs.]
+#requirement[The noise source generates fixed-length bitstrings; the documentation specifies the symbol size and the possible outputs.]
 
 The output of each noise source is one bit string of fixed length per event:
 a symbol of 64 bits, the timestamp of `random_get_entropy` divided by the
@@ -1769,9 +1677,10 @@ significant bits, a symbol of 8 bits with the 256 possible values 0 to 255
 
 === SP 800-90B Section 3.2.2 Requirement 7 <sec:90b-322-7>
 
-#paragraph[Requirement][Additional noise sources used to increase security are described.]
+#requirement[Additional noise sources used to increase security are described.]
 
-Not applicable, as each entropy source implements one noise source. The two noise
+The requirement is not applicable, as each entropy source implements one noise
+source. The two noise
 sources observe related events, so the #ac("ESDM") credits at most one of the
 two entropy sources (section @sec:kernel-es-overview).
 
@@ -1782,14 +1691,14 @@ compliant with #ac("SP") 800-90C, as outlined in section @sec:sp80090c.
 
 === SP 800-90B Section 3.2.3 Requirement 1 <sec:90b-323-1>
 
-#paragraph[Requirement][The conditioning component, its implementation and its input and output sizes are documented.]
+#requirement[The conditioning component, its implementation and its input and output sizes are documented.]
 
-The conditioning component is the #ac("DRBG") of the kernel module. See section
-@sec:90b-315 for a discussion of the input and output sizes.
+The conditioning component is the #ac("DRBG") of the kernel module. Section
+@sec:90b-315 discusses the input and output sizes.
 
 === SP 800-90B Section 3.2.3 Requirement 2 <sec:90b-323-2>
 
-#paragraph[Requirement][The implementation of a vetted conditioning component is tested for correctness.]
+#requirement[The implementation of a vetted conditioning component is tested for correctness.]
 
 The #ac("HMAC") #ac("DRBG") of the kernel crypto #ac("API") used for the
 conditioning component is #acs("ACVP")-testable. The kernel module verifies the
@@ -1799,7 +1708,7 @@ verifies against the known answer of its reference implementation.
 
 === SP 800-90B Section 3.2.3 Requirement 3 <sec:90b-323-3>
 
-#paragraph[Requirement][A key of the conditioning component is determined before the conditioning component generates any output.]
+#requirement[A key of the conditioning component is determined before the conditioning component generates any output.]
 
 Neither #ac("DRBG") takes a key from outside. The XDRBG-256 has no key. The
 value Key of the #ac("HMAC") #ac("DRBG") is part of its internal state: the
@@ -1810,9 +1719,10 @@ generates any output, so that the Key is determined before the first output.
 
 === SP 800-90B Section 3.2.3 Requirement 4 <sec:90b-323-4>
 
-#paragraph[Requirement][A value that determines the key is not used as any other input of the conditioning component, and the input entropy $h_"in"$ does not include entropy provided to the key of a keyed function.]
+#requirement[A value that determines the key is not used as any other input of the conditioning component, and the input entropy $h_"in"$ does not include entropy provided to the key of a keyed function.]
 
-As for requirement 3 (section @sec:90b-323-3), no key is supplied to either
+As stated for requirement 3 (section @sec:90b-323-3), no key is supplied to
+either
 #ac("DRBG"), so that no value determines a key apart from the input. The seed
 data of the #ac("HMAC") #ac("DRBG") updates its Key and its value V by the
 update function of #ac("SP") 800-90A section 10.1.2.2; the specification of
@@ -1821,13 +1731,13 @@ the #ac("DRBG") as a whole as conditioning component.
 
 === SP 800-90B Section 3.2.3 Requirement 5 <sec:90b-323-5>
 
-#paragraph[Requirement][For a conditioning component that #ac("SP") 800-90B section 3.1.5.1.1 does not list, the documentation describes it, states its narrowest internal width and its output block size and gives evidence that it is suitable.]
+#requirement[For a conditioning component that #ac("SP") 800-90B section 3.1.5.1.1 does not list, the documentation describes it, states its narrowest internal width and its output block size and gives evidence that it is suitable.]
 
 The requirement does not apply to a vetted conditioning component (#ac("IG")
-D.K resolution 5 note 1), as which the #ac("DRBG") of the kernel module is
-assessed (section @sec:90b-3151). For the XDRBG-256, whose assessment as
-vetted is conditional, the items of the requirement are answered as far as
-this document can:
+D.K resolution 5 note 1), and the #ac("DRBG") of the kernel module is
+assessed as such (section @sec:90b-3151). For the XDRBG-256, whose assessment as
+vetted is conditional, the items of the requirement are answered to the extent
+that this document permits:
 
 - Description: section @sec:90b-315; the specification is @xdrbg.
 
@@ -1835,62 +1745,63 @@ this document can:
   (section @sec:90b-3151).
 
 - Mathematical evidence of the suitability, and the justification for input
-  data that are not independent: this document gives none of its own. It
+  data that are not independent: this document itself provides none. It
   refers to the publication of the #ac("XDRBG") @xdrbg and to the acceptance
   stated in section @sec:90b-3151.
 
 === SP 800-90B Section 3.2.4 Requirement 1 <sec:90b-324-1>
 
-#paragraph[Requirement][The data is collected by the submitter with a witness of the testing laboratory, by the testing laboratory, or by the submitter in advance with a specification of the process and an attestation that it was followed.]
+#requirement[The data is collected by the submitter with a witness of the testing laboratory, by the testing laboratory, or by the submitter in advance with a specification of the process and an attestation that it was followed.]
 
 The requirement addresses the parties of a validation, not the entropy source.
-What this document and the source code provide for each of the three ways is
-the following:
+For each of the three ways, this document and the source code provide the
+following:
 
-- Collection by the testing laboratory, or by the submitter with a witness of
+- Collection by the testing laboratory or by the submitter with a witness of
   the laboratory: the tools of `tests/validation-helpers` and the procedure of
   section @sec:90b-reuse let either party collect the data on the target
   system.
 
 - Collection by the submitter in advance: section @sec:90b-reuse is a
   specification of the data generation process. The signed attestation that it
-  was followed is the submitter's to provide; the #ac("ESDM") cannot.
+  was followed is to be provided by the submitter; the #ac("ESDM") cannot
+  provide it.
 
 #par(first-line-indent: 0pt)[For the data of sections @sec:kvm-measurements,
 @sec:90b-313 and @sec:90b-314 and of appendix @sec:measurements, this document
 contains neither the statement of a witness of a testing laboratory nor a
-signed attestation. In the sense of this requirement, they are no data of a
+signed attestation. In the sense of this requirement, they are not data of a
 validation (section @sec:measurement-limits).]
 
 === SP 800-90B Section 3.2.4 Requirement 2 <sec:90b-324-2>
 
-#paragraph[Requirement][The data collected from the noise source is raw output.]
+#requirement[The data collected from the noise source is raw output.]
 
 The test tools obtain the raw, unconditioned data, as their operation in
 section @sec:90b-313 shows.
 
 === SP 800-90B Section 3.2.4 Requirement 3 <sec:90b-324-3>
 
-#paragraph[Requirement][The data collection requires neither detailed knowledge of the noise source nor intrusive actions that may alter its behavior.]
+#requirement[The data collection requires neither detailed knowledge of the noise source nor intrusive actions that may alter its behavior.]
 
 The provided tools for gathering raw entropy include the exact steps for
 performing the tests. These steps require no knowledge of the noise source.
 
 === SP 800-90B Section 3.2.4 Requirement 4 <sec:90b-324-4>
 
-#paragraph[Requirement][The data is collected under normal operating conditions.]
+#requirement[The data is collected under normal operating conditions.]
 
 The raw entropy tools can be executed in the same environment that hosts the
 #ac("ESDM"). Thus, the data is generated under normal operating conditions.
 
 === SP 800-90B Section 3.2.4 Requirement 5 <sec:90b-324-5>
 
-#paragraph[Requirement][The data is collected from the entropy source under validation, and the relevant versions of the hardware and the software are associated with it.]
+#requirement[The data is collected from the entropy source under validation, and the relevant versions of the hardware and the software are associated with it.]
 
 The raw entropy tools run in the environment that hosts the #ac("ESDM"), on
 the kernel module under validation built with `BUILD_TESTING=1`: the data is
 generated on the hardware and the operating system that execute the
-#ac("ESDM"). The versions are for the collecting party to record with the
+#ac("ESDM"). The collecting party is to record the versions with the
 data; section @sec:kvm-measurements records them for the measurements of this
 chapter – the processor, the kernel versions of host and guest, the version of
 QEMU and the version of the assessment tool (section @sec:90b-313). The
@@ -1899,28 +1810,28 @@ of the kernel module (section @sec:measurement-limits).
 
 === SP 800-90B Section 3.2.4 Requirement 6 <sec:90b-324-6>
 
-#paragraph[Requirement][The data collection method is documented so that the collection can be replicated.]
+#requirement[The data collection method is documented so that the collection can be replicated.]
 
-The test tools are publicly available with the #ac("ESDM") source code (appendix
+The test tools are publicly available with the #ac("ESDM") source code (section
 @sec:source-code), which allows the replication of any raw entropy
 measurements.
 
 === SP 800-90B Section 3.2.4 Requirement 7 <sec:90b-324-7>
 
-#paragraph[Requirement][The documentation explains why the data collection method does not interfere with the noise source.]
+#requirement[The documentation explains why the data collection method does not interfere with the noise source.]
 
 Section @sec:igdj-c1 states why the raw entropy extraction does not
 substantially alter the noise source behavior.
 
 === SP 800-90B Section 4.2 <sec:90b-42>
 
-#paragraph[Requirement][The samples drawn from the noise source during the start-up tests and during on-demand tests are not available for normal operation until the tests are completed; they may be discarded, or used after the tests have passed.]
+#requirement[The samples drawn from the noise source during the start-up tests and during on-demand tests are not available for normal operation until the tests are completed; they may be discarded, or used after the tests have passed.]
 
 In a kernel booted with `fips=1`, the kernel module collects the timestamps
 that pass the stuck test in the per-#acs("CPU") rings while the start-up test
-runs, and it hands out no output of the entropy source until the test has
+runs, and it delivers no output of the entropy source until the test has
 passed: the functions that report the available entropy and that generate the
-output block return nothing before (`esdm_sp80090b_startup_complete_es` in
+output block return nothing before that (`esdm_sp80090b_startup_complete_es` in
 `kernel/esdm_es/esdm_health.c`, called by `esdm_es_drbg_avail_entropy` and
 `esdm_es_drbg_pool_extract`). After the test has passed, the kernel module
 uses the collected timestamps; a failure of the test discards them (section
@@ -1929,7 +1840,7 @@ uses the collected timestamps; a failure of the test discards them (section
 
 === SP 800-90B Section 4.3 Requirement 1 <sec:90b-43-1>
 
-#paragraph[Requirement][The health tests include continuous and start-up tests. The continuous tests are the approved tests of #ac("SP") 800-90B section 4.4 or developer-defined tests that meet section 4.5 of it; the developer may add further tests.]
+#requirement[The health tests include continuous and start-up tests. The continuous tests are the approved tests of #ac("SP") 800-90B section 4.4 or developer-defined tests that meet section 4.5 of it; the developer may add further tests.]
 
 In a kernel booted with `fips=1`, the kernel module runs the two approved
 continuous health tests of #ac("SP") 800-90B section 4.4, the #ac("RCT") and
@@ -1941,26 +1852,26 @@ do not meet this requirement (section @sec:90b-config).
 
 === SP 800-90B Section 4.3 Requirement 2 <sec:90b-43-2>
 
-#paragraph[Requirement][A failure of the health tests is notified to the consuming application. Where cut-off values tell intermittent from persistent failures, they are specified with their false alarm probabilities, with evidence that failures handled as intermittent are extremely likely to be intermittent and that a permanent failure is detected and signaled. After a persistent failure, the entropy source produces no output; the consuming application or the system may reset it.]
+#requirement[A failure of the health tests is notified to the consuming application. Where cut-off values distinguish intermittent from persistent failures, they are specified with their false alarm probabilities, with evidence that failures handled as intermittent are extremely likely to be intermittent and that a permanent failure is detected and signaled. After a persistent failure, the entropy source produces no output; the consuming application or the system may reset it.]
 
 The consuming application is the #ac("ESDM") server, which reads the entropy
 source through the #ac("IOCTL", pl: true) of `/dev/esdm_es`.
 
 #paragraph[Cut-off values][Both health tests apply two cut-off values
-(sections @sec:90b-43-3 and @sec:90b-44): the one for the false positive
-probability $alpha = 2^(-30)$ marks an intermittent failure, the one for
+(sections @sec:90b-43-3 and @sec:90b-44): the value for the false positive
+probability $alpha = 2^(-30)$ marks an intermittent failure, and the value for
 $alpha = 2^(-60)$ a permanent failure.]
 
 #paragraph[Intermittent failure][When the #ac("RCT") or the #ac("APT")
-reaches its first cut-off value, the kernel module takes these actions
+reaches its first cut-off value, the kernel module takes the following actions
 (`esdm_sp80090b_failure` in `kernel/esdm_es/esdm_health.c`):]
 
 - It discards the timestamps collected in the per-#acs("CPU") rings of the
-  entropy source and has the #ac("GCD") calculated anew.
+  entropy source and triggers a new calculation of the #ac("GCD").
 
 - It restarts the #ac("SP") 800-90B start-up health test. Until the test has
   passed again, the entropy source delivers no output (section @sec:90b-42).
-  The window of the #ac("APT") in which the failure fell does not count for
+  The window of the #ac("APT") in which the failure occurred does not count for
   the test: it passes with the rest of that window and the 1,024 samples that
   follow it, and the end of that window discards the collected timestamps
   once more (`esdm_sp80090b_startup_restart`).
@@ -1970,34 +1881,38 @@ reaches its first cut-off value, the kernel module takes these actions
 
 #paragraph[Permanent failure][The counters of both tests keep counting after
 an intermittent failure: the #ac("RCT") counter is reset only by a timestamp
-that is not stuck, and the window of the #ac("APT") in which the failure fell
-runs to its end. A source that stays in the failure thus reaches the second
-cut-off value. The kernel module then takes these actions
+that is not stuck, and the window of the #ac("APT") in which the failure
+occurred runs to its end. A source that continues to fail thus reaches the
+second cut-off value. The kernel module then takes the following actions
 (`esdm_sp80090b_permanent_failure` in `kernel/esdm_es/esdm_health.c`):]
 
-- It sets a flag of the entropy source, which nothing clears while the
+- It sets a flag of the entropy source, which is not cleared while the
   kernel module is loaded.
 
-- It acts as for an intermittent failure, and logs the failure as a
-  permanent one.
+- It takes the actions of an intermittent failure and logs the failure as
+  permanent.
 
 - From then on, it drops every timestamp of the entropy source before the
   health tests (`esdm_health_test`), so that neither test counts or reports
   again, and the start-up test does not pass again
   (`esdm_sp80090b_startup_complete_es`): the entropy source reports zero bits
   of available entropy and returns entropy buffers credited with zero bits,
-  whatever its noise source delivers afterwards. The other entropy source of
-  the kernel module is not affected.
+  regardless of what its noise source delivers afterwards. The other entropy
+  source of the kernel module keeps its health state and its rings. It
+  shares the #ac("GCD"), which the reset of the failing entropy source clears
+  (`esdm_irq_reset` and `esdm_sched_reset`): both entropy sources process
+  their timestamps undivided until the kernel module has calculated the
+  #ac("GCD") anew.
 
 #par(first-line-indent: 0pt)[The reset of an entropy source that failed
 permanently is its restart, i.e. unloading and loading the kernel module or
 rebooting, which runs the start-up test anew (section @sec:90b-43-5). The
 kernel module has no other interface that clears the failure; the reset of
-an entropy source through its #ac("IOCTL") does not. With the module
+an entropy source through its #ac("IOCTL") does not clear it. With the module
 parameter `esdm_panic_on_permanent_health_failure=1`, the kernel module
-panics the kernel in addition: the system ceases operation, and the reset is
+additionally panics the kernel: the system ceases operation, and the reset is
 the reboot. The description of the parameter in
-`kernel/esdm_es/esdm_es_mgr.c` gives the reason for its default of off: the
+`kernel/esdm_es/esdm_es_mgr.c` states why it is off by default: the
 panic is required only where the #ac("ESDM") is part of a #ac("FIPS") 140-3
 module; elsewhere, a failed entropy source does not stop the system, which
 seeds from its other entropy sources.]
@@ -2007,10 +1922,13 @@ through the #ac("IOCTL", pl: true) `ESDM_IRQ_HEALTH` and `ESDM_SCHED_HEALTH`
 of `/dev/esdm_es` (IF-KMOD-ES.26 and IF-KMOD-ES.27 of table @tab:if-kmod-es).
 Each returns the number of health test failures of its entropy source since
 the kernel module was loaded and the state of its health tests
-(`esdm_health_state` in `kernel/esdm_es/esdm_health.c`), one of:]
+(`esdm_health_state` in `kernel/esdm_es/esdm_health.c`), one of the following:]
 
-- Health tests disabled: the kernel is not booted with `fips=1`, or the
-  kernel module found no high-resolution timer (section @sec:90b-43-1).
+- Health tests disabled: the kernel is not booted with `fips=1` (section
+  @sec:90b-43-1). A kernel module that finds no high-resolution timer does not
+  load and thus reports no state. A #ac("GCD") of 1,000 or more does not
+  disable the health tests: the entropy source keeps the state that they
+  determine and credits no entropy (section @sec:noise-source).
 
 - Start-up test: the start-up test has not passed yet, and no health test has
   failed.
@@ -2020,27 +1938,27 @@ the kernel module was loaded and the state of its health tests
 - Intermittent failure: a health test failed, at start-up or at runtime, and
   the start-up test that the failure restarted has not passed yet.
 
-- Permanent failure: the state that only loading the kernel module again
-  ends.
+- Permanent failure: the state that ends only when the kernel module is
+  loaded again.
 
 #par(first-line-indent: 0pt)[The #ac("ESDM") server reads the state
-whenever it asks the entropy source for its available entropy, for entropy
-or for its status (`esdm_kernel_health_poll` in
+whenever it requests the available entropy, entropy or the status from the
+entropy source (`esdm_kernel_health_poll` in
 `esdm/esdm_es_kernel_health.c`), and acts on it as follows:]
 
 - It logs an error once when an intermittent failure begins, once when the
-  permanent failure is reported, and once for failures of which only the
-  count tells because the entropy source returned to operation between two
+  permanent failure is reported and once for failures that only the
+  count reveals because the entropy source returned to operation between two
   reads. A state that does not change is not logged again.
 
 - It shows the state in the status of the entropy source, in the members
   `health_state`, `health_test_failures` and `permanent_failure` of its
   #ac("JSON") object, from which the status text is rendered. The latter two
-  have the names and the meaning of those of the #ac("eBPF") entropy sources
+  have the same names and meaning as with the #ac("eBPF") entropy sources
   (section @sec:ebpf-90b-4).
 
-- It credits what the kernel module returns, which is nothing in the start-up
-  and in both failure states: the entropy source reports zero bits of
+- It credits the entropy that the kernel module returns, which is zero in the
+  start-up and in both failure states: the entropy source reports zero bits of
   available entropy and returns entropy buffers credited with zero bits, and
   the #ac("ESDM") seeds from its other entropy sources. The state does not
   enter the seeding of the #ac("ESDM") in another way.
@@ -2048,20 +1966,20 @@ or for its status (`esdm_kernel_health_poll` in
 #par(first-line-indent: 0pt)[The notification is read, not sent: the
 #ac("ESDM") server learns of a failure with its next request to the entropy
 source, at the latest with the request that the failure leaves without
-entropy. The kernel log has the failure when it occurs. With this, the
-first sentence of the requirement is met: the consuming application is
-notified of the error condition and can tell an intermittent from a permanent
-failure. A kernel module that does not have the #ac("IOCTL", pl: true) fails
+entropy. The kernel log records the failure when it occurs. The
+first sentence of the requirement is thus met: the consuming application is
+notified of the error condition and can distinguish an intermittent from a
+permanent failure. A kernel module without the #ac("IOCTL", pl: true) rejects
 them with `ENOTTY`; the #ac("ESDM") server then does not show the three
-members and does not ask again, and it observes a failure only by the entropy
-that the entropy source no longer delivers. The requirement is met with a
-kernel module and an #ac("ESDM") server of this version or later.]
+members and does not repeat the request, and it observes a failure only by the
+entropy that the entropy source no longer delivers. The requirement is met with
+a kernel module and an #ac("ESDM") server of this version or later.]
 
 #paragraph[Verification][The suite `kernel_health` (section @sec:90b-43-7)
 asserts the state and the count that `esdm_health_state` returns after every
 timestamp of every sequence. The test "ES kernel health state" of the suite
-`es` asserts what the #ac("ESDM") server does with a reported state: the
-members of the status, one log entry per change, and the unknown state for a
+`es` asserts how the #ac("ESDM") server handles a reported state: the
+members of the status, one log entry per change and the unknown state for a
 device that does not have the #ac("IOCTL"). No test covers the path between
 the two, the #ac("IOCTL") of a loaded kernel module in a failure state: the
 health tests of a loaded kernel module cannot be made to fail from user
@@ -2069,7 +1987,7 @@ space. A kernel module built with the cut-off values of `ESDM_RCT_BROKEN` or
 `ESDM_APT_BROKEN`, which `kernel/esdm_es/esdm_health.h` describes and the
 Makefile does not offer, would verify it in a virtual machine.]
 
-#paragraph[Evidence][The requirement asks for evidence on two points:]
+#paragraph[Evidence][The requirement demands evidence on two points:]
 
 - Failures handled as intermittent are extremely likely to be intermittent: a
   correctly operating source with the assumed entropy reaches the first
@@ -2083,8 +2001,8 @@ Makefile does not offer, would verify it in a virtual machine.]
 #par(first-line-indent: 0pt)[The requirement that the entropy source produces
 no output after a persistent failure is met, with and without
 `esdm_panic_on_permanent_health_failure=1`: the entropy source delivers
-nothing until the system resets it by loading the kernel module again, the
-reset that the requirement admits. The suite `kernel_health` (section
+no output until the system resets it by loading the kernel module again, the
+reset that the requirement permits. The suite `kernel_health` (section
 @sec:90b-43-7) asserts for a permanent failure of the #ac("RCT") and of the
 #ac("APT") that every further timestamp is dropped and that the start-up
 test does not pass again, over more samples than a start-up test after a
@@ -2096,7 +2014,7 @@ run concurrently with the failure.]
 
 === SP 800-90B Section 4.3 Requirement 3 <sec:90b-43-3>
 
-#paragraph[Requirement][The false positive probability of the health tests is specified; for the approved tests, a value between $2^(-20)$ and $2^(-40)$ is recommended.]
+#requirement[The false positive probability of the health tests is specified; for the approved tests, a value between $2^(-20)$ and $2^(-40)$ is recommended.]
 
 The false positive probability specified is the $alpha$ with which the cut-off
 values are calculated, the first of the two meanings that #ac("IG") D.K
@@ -2106,14 +2024,14 @@ failure (section @sec:90b-43-2):
 
 - $alpha = 2^(-30)$ lies within the recommended range of $2^(-20)$ to
   $2^(-40)$. It is the value that #ac("FIPS") 140-2 #ac("IG") 9.8 @fips1402ig
-  recommends for the #ac("RCT"), which the kernel module took over
+  recommends for the #ac("RCT"), which the kernel module adopted
   (`kernel/esdm_es/esdm_health.c`) and applies to the #ac("APT") as well.
 
 - $alpha = 2^(-60)$ is lower than the recommended range, which the requirement
   accepts. Neither the code nor its history states why the square of the first
   value was chosen. It makes a permanent failure of a correctly operating
   source less likely than an intermittent one by a factor of $2^30$, at the
-  cost of the additional samples a failed source delivers before the second
+  cost of the additional samples that a failed source delivers before the second
   cut-off value is reached: 30 further stuck timestamps per unit of the
   oversampling rate for the #ac("RCT").
 
@@ -2135,20 +2053,20 @@ the entropy $H$ = 1/`ESDM_ES_OSR` bits assumed for one timestamp:]
   $alpha = 2^(-30)$, both formulas yield 325. The values for
   $alpha = 2^(-60)$ were calculated with SageMath, as the floating point
   arithmetic of R does not resolve this probability. The table of the cut-off
-  values was taken over from the #ac("APT") of the Jitter #acs("RNG") (commit
+  values was adopted from the #ac("APT") of the Jitter #acs("RNG") (commit
   `a5c78678`).
 
 === SP 800-90B Section 4.3 Requirement 4 <sec:90b-43-4>
 
-#paragraph[Requirement][The start-up tests run the continuous health tests over at least 1,024 consecutive samples, which may be used once the tests have passed.]
+#requirement[The start-up tests run the continuous health tests over at least 1,024 consecutive samples, which may be used once the tests have passed.]
 
 In a kernel booted with `fips=1`, the start-up test runs the #ac("RCT") and
-the #ac("APT") over 1,024 noise source samples, the minimum the requirement
+the #ac("APT") over 1,024 noise source samples, the minimum that the requirement
 sets: it has passed when two windows of the #ac("APT") of 512 samples each
 have completed without a failure of either test
 (`ESDM_SP80090B_STARTUP_SAMPLES`). The samples of all #ac("CPU", pl: true)
-count, in the order in which the kernel module processes them. As tests of
-its own, the kernel module checks for a high-resolution timer when it is
+count, in the order in which the kernel module processes them. As additional
+tests, the kernel module checks for a high-resolution timer when it is
 loaded and credits no entropy if the #ac("GCD") of the first 100 timestamps
 shows the timer to be too coarse (section @sec:noise-source). Once the
 start-up test has passed, the kernel module uses the collected samples for
@@ -2156,7 +2074,7 @@ output (section @sec:90b-42).
 
 #par(first-line-indent: 0pt)[A start-up test restarted by a failure runs
 over the 1,024 samples that follow the window of the #ac("APT") in which the
-failure fell. It thus passes with the rest of that window and 1,024 further
+failure occurred. It thus passes with the rest of that window and 1,024 further
 samples after an intermittent failure: at least the 1,024 consecutive
 samples of the requirement. After a permanent failure, the start-up test
 runs again only when the kernel module is loaded again (section
@@ -2164,7 +2082,7 @@ runs again only when the kernel module is loaded again (section
 
 === SP 800-90B Section 4.3 Requirement 5 <sec:90b-43-5>
 
-#paragraph[Requirement][The entropy source supports on-demand testing, which includes at least the start-up tests, with or without a restart of the entropy source. The documentation specifies the approach.]
+#requirement[The entropy source supports on-demand testing, which includes at least the start-up tests, with or without a restart of the entropy source. The documentation specifies the approach.]
 
 The approach is the restart of the entropy source: unloading and loading the
 kernel module, or rebooting the kernel, runs the start-up test again, which
@@ -2175,7 +2093,7 @@ does not rerun the test.
 
 === SP 800-90B Section 4.3 Requirement 6 <sec:90b-43-6>
 
-#paragraph[Requirement][The health tests are performed on the noise source samples before any conditioning.]
+#requirement[The health tests are performed on the noise source samples before any conditioning.]
 
 The health tests check the raw, unconditioned timestamp data directly
 obtained from the noise source, before the timestamps are injected into the
@@ -2184,11 +2102,11 @@ component.
 
 === SP 800-90B Section 4.3 Requirement 7 <sec:90b-43-7>
 
-#paragraph[Requirement][All health tests are documented with their rationale, their rate and the conditions under which they are performed.]
+#requirement[All health tests are documented with their rationale, their rate and the conditions under which they are performed.]
 
 Section @sec:health-tests documents the health tests, section @sec:90b-44
 the rationale of the #ac("RCT") and the #ac("APT"), section @sec:90b-43-8 the
-failure modes each test detects. The source code is
+failure modes that each test detects. The source code is
 `kernel/esdm_es/esdm_health.c` with the cut-off values of
 `kernel/shared/esdm_health_cutoffs.h`. The stuck test runs on every
 timestamp in every mode.
@@ -2201,7 +2119,7 @@ with known results. It asserts the stuck test, the cut-off values of the
 #ac("RCT") and the #ac("APT"), the table of the latter recalculated from its
 formula, the start-up test, the handling of an intermittent failure with the
 restart of the start-up test, the handling of a permanent failure, after
-which the entropy source delivers nothing, and the independence of the two
+which the entropy source delivers no output, and the independence of the two
 entropy sources. Table @tab:validation-reqs states
 what the suite does not cover (R-90B).]
 
@@ -2213,13 +2131,14 @@ option `fips=1`, the tests execute as follows:
   kernel or by loading the kernel module again.
 
 - At runtime, the kernel module applies the #ac("RCT") to each received
-  timestamp and the #ac("APT") to windows of 512 timestamps. If a test fails, the kernel module resets the entropy source to drop
-  all existing entropy – the timestamps collected in the per-#acs("CPU") rings
-  – and performs the start-up testing again.
+  timestamp and the #ac("APT") to windows of 512 timestamps. If a test fails,
+  the kernel module resets the entropy source to drop all existing entropy –
+  the timestamps collected in the per-#acs("CPU") rings – and performs the
+  start-up testing again.
 
 === SP 800-90B Section 4.3 Requirement 8 <sec:90b-43-8>
 
-#paragraph[Requirement][Known or suspected failure modes of the noise source are documented, with developer-defined continuous tests that detect them.]
+#requirement[Known or suspected failure modes of the noise source are documented, with developer-defined continuous tests that detect them.]
 
 Three failure modes are known. #ac("IG", cap: true) D.K resolution 14
 requires the continuous tests to detect each of them:
@@ -2232,7 +2151,7 @@ requires the continuous tests to detect each of them:
 
 - Periodic events: an event source such as a periodic timer interrupt delivers
   timestamps at constant or linearly changing distances (section
-  @sec:raw-distribution). The stuck test rejects timestamps whose second or
+  @sec:nist-dependency). The stuck test rejects timestamps whose second or
   third discrete derivative is zero, and the #ac("RCT") counts them (section
   @sec:90b-44). A periodic pattern whose derivatives are not zero at the
   resolution of the timer is not detected as such; it lowers the measured
@@ -2249,18 +2168,18 @@ known or suspected.]
 
 === SP 800-90B Section 4.3 Requirement 9 <sec:90b-43-9>
 
-#paragraph[Requirement][Health tests tailored to the noise source place emphasis on the detection of misbehavior near the boundary between the nominal operating environment and abnormal conditions.]
+#requirement[Health tests tailored to the noise source place emphasis on the detection of misbehavior near the boundary between the nominal operating environment and abnormal conditions.]
 
 The requirement is a recommendation of #ac("SP") 800-90B. The noise sources
-are non-physical and have no environmental operating range of their own
+are non-physical and have no environmental operating range
 (section @sec:90b-321-3). The boundary of their nominal operation is the
 resolution of the timer and the regularity of the events, and the tests that
-watch it are the timer check, the #ac("GCD") and the stuck test (section
+monitor it are the timer check, the #ac("GCD") and the stuck test (section
 @sec:90b-43-8).
 
 === SP 800-90B Section 4.4 <sec:90b-44>
 
-#paragraph[Requirement][The approved continuous health tests are the repetition count test of #ac("SP") 800-90B section 4.4.1 and the adaptive proportion test of section 4.4.2 of it.]
+#requirement[The approved continuous health tests are the repetition count test of #ac("SP") 800-90B section 4.4.1 and the adaptive proportion test of section 4.4.2 of it.]
 
 The health tests of section @sec:health-tests cover the requirements of the
 #ac("SP") 800-90B health tests, with the following rationale:
@@ -2287,10 +2206,10 @@ The health tests of section @sec:health-tests cover the requirements of the
   the mandatory pattern recognition, the assessment considers this #ac("RCT")
   approach an enhanced version of the “approved” #ac("RCT"): it fails
   whenever the approved #ac("RCT") on the timestamps fails, unless a
-  permanent failure of the #ac("APT") restarted its count before (section
+  permanent failure of the #ac("APT") restarted its count beforehand (section
   @sec:90b-45). The additional
   patterns raise the false positive probability above the $alpha$ of the
-  cut-off values, by an amount this document does not quantify. Section
+  cut-off values, by an amount that this document does not quantify. Section
   @sec:90b-45 relates the test to #ac("SP") 800-90B section 4.5.
 
 / APT: The #ac("ESDM") implements the Adaptive Proportion Test as defined in
@@ -2316,7 +2235,7 @@ The health tests of section @sec:health-tests cover the requirements of the
   the full timestamp of a #ac("CPU") increases and does not repeat, so that an
   #ac("APT") on it could not fail; the entropy lies in the least significant
   bits (section @sec:health-tests). The truncation hides no failure of the
-  kind the #ac("APT") detects: timestamps that agree in more bits agree in
+  kind that the #ac("APT") detects: timestamps that agree in more bits agree in
   these four, so that a value that becomes too frequent is counted. With 16
   possible values, a source whose four bits are uniformly distributed matches
   the base in one of 16 samples on average, far below the cut-off values.
@@ -2326,24 +2245,28 @@ The health tests of section @sec:health-tests cover the requirements of the
 
 === SP 800-90B Section 4.5 <sec:90b-45>
 
-#paragraph[Requirement][Developer-defined tests may replace the approved continuous health tests if they detect (a) a value repeated more than $100 \/ H$ times in a row with a probability of at least 99 % and (b) a change of the probability of a value from $P = 2^(-H)$ to at least $2^(-H \/ 2)$ with a probability of at least 50 % within 50,000 consecutive samples.]
+#requirement[Developer-defined tests may replace the approved continuous health tests if they detect (a) a value repeated more than $100 \/ H$ times in a row with a probability of at least 99 % and (b) a change of the probability of a value from $P = 2^(-H)$ to at least $2^(-H \/ 2)$ with a probability of at least 50 % within 50,000 consecutive samples.]
 
 The kernel module replaces neither approved test: it includes the #ac("RCT")
 and the #ac("APT") of #ac("SP") 800-90B section 4.4 (section @sec:90b-44).
-The criteria of this section therefore need not be shown, and by #ac("IG")
-D.K resolution 21 the additional developer-defined test, the stuck test, is
-not subject to them. Criterion (a) holds nevertheless: a timestamp repeated
+The criteria of this section therefore need not be shown. By #ac("IG")
+D.K resolution 21, the additional developer-defined test, the stuck test, is
+not subject to them.
+
+Criterion (a) holds nevertheless. A timestamp repeated
 $30 dot #raw("ESDM_ES_OSR")$ times after its first occurrence, i.e.
 $30 \/ H$ times with $H$ = 1/`ESDM_ES_OSR`, raises a failure with
 certainty, before $100 \/ H$ repetitions are reached. The #ac("RCT") raises
-it, unless the #ac("APT") fails permanently before: that failure ends the
-testing of the entropy source (section @sec:90b-43-2). For a source that
+it, unless the #ac("APT") fails permanently beforehand: that failure ends the
+testing of the entropy source (section @sec:90b-43-2).
+
+For a source that
 repeats one value from the first timestamp of a window of the #ac("APT") on,
 this is the case from an oversampling rate of 18 on. Both cut-off values of
-the #ac("APT") are then the window size (section @sec:90b-44), so that the
-#ac("APT") fails permanently with value 512 of the first window, i.e. after 511
-repetitions and before the $30 dot #raw("ESDM_ES_OSR") >= 540$ of the
-#ac("RCT"), and the #ac("RCT") itself does not fail. The suite
+the #ac("APT") are then the window size (section @sec:90b-44). The
+#ac("APT") thus fails permanently with value 512 of the first window, i.e.
+after 511 repetitions and before the $30 dot #raw("ESDM_ES_OSR") >= 540$ of
+the #ac("RCT"). The #ac("RCT") itself does not fail. The suite
 `kernel_health` (section @sec:90b-43-7) asserts the failure of the
 #ac("RCT") for the oversampling rates 1 to 16 and that of the #ac("APT") for
 20 and 25.
@@ -2371,15 +2294,15 @@ that the timestamp mechanism is sufficiently sensitive.
 #ac("NIST", cap: true) also asks for a rationale why there are no dependencies
 between individual timing measurements.
 
-Explicit or implicit human actions create the interrupts this argument rests
-on, such as those of input, network and storage devices. The #ac("ESDM")
+Explicit or implicit human actions create the interrupts on which this argument
+rests, such as those of input, network and storage devices. The #ac("ESDM")
 measures the timestamp of the occurrence of these interrupts. Thus, the
 #ac("ESDM") measures the effects of operations triggered by human interventions.
 Timer interrupts occur as well, without human action. The timestamp has a high
 resolution in the nanosecond range.
 
 The #ac("ESDM") does not claim that the timing measurements are free of
-dependencies, and its entropy claim does not need them to be. Dependencies
+dependencies, and its entropy claim does not require this. Dependencies
 exist: a periodic timer produces interrupts at nearly constant distances, a
 device delivers its interrupts in bursts, and the code path from the event to
 the reading of the timestamp is the same for every event. The assessment
@@ -2390,11 +2313,12 @@ accounts for them in three ways:
   Markov, the compression, the t-tuple and the longest repeated substring
   estimates and the predictors – measure the entropy of a sample given the
   samples before it, and the lowest of them is the result. A dependency
-  between successive timestamps lowers this result; it is not assumed away.
+  between successive timestamps lowers this result; it is not excluded by
+  assumption.
 
 - The entropy credited is a fraction of that result: 1/`ESDM_ES_OSR` bits –
-  a third of a bit by default – per timestamp, against the measured rates of
-  sections @sec:90b-313 and @sec:90b-314. The dependencies that matter are
+  a third of a bit by default – per timestamp, compared with the measured rates
+  of sections @sec:90b-313 and @sec:90b-314. The relevant dependencies are
   thus those of the few least significant bits of a timestamp of nanosecond
   resolution, which vary with the latency of the interrupt delivery even for
   a strictly periodic event.
@@ -2405,15 +2329,15 @@ accounts for them in three ways:
   #ac("RCT") and the #ac("APT") detect a source that degrades into
   repetitions.
 
-#par(first-line-indent: 0pt)[What remains unaddressed is a dependency that
-the estimators do not see within the 1,000,000 samples of a data set, e.g. a
-pattern with a longer period. The restart tests (section @sec:90b-314) bound
-it across boots.]
+#par(first-line-indent: 0pt)[A dependency that the estimators do not detect
+within the 1,000,000 samples of a data set, e.g. a pattern with a longer
+period, remains unaddressed. The restart tests (section @sec:90b-314) bound
+it across restarts of the entropy source.]
 
 The same argument applies to the task wakeups of the scheduler entropy
-source: the completion of #ac("I/O"), expiring timers and other tasks wake tasks
-up, driven by the same activity. A timer-driven wakeup recurs periodically, but
-its timestamp varies in the least significant bits with the latency of the
+source: the completion of #ac("I/O"), expiring timers and other tasks wake up
+tasks, driven by the same activity. A timer-driven wakeup recurs periodically,
+but its timestamp varies in the least significant bits with the latency of the
 timer interrupt and of the scheduler. Between the two entropy sources, a
 dependency exists, as an interrupt may wake up a task: the #ac("ESDM") therefore
 credits at most one of them (section @sec:kernel-es-overview).
@@ -2421,8 +2345,8 @@ credits at most one of them (section @sec:kernel-es-overview).
 == SP 800-90B Compliant Configuration <sec:90b-config>
 
 To use the #ac("ESDM") in an #ac("SP") 800-90B compliant way, the integrator
-must observe the following compile-time settings, of the meson options of the
-#ac("ESDM") and of the Makefile of the kernel module:
+must observe the following compile-time settings in the meson options of the
+#ac("ESDM") and in the Makefile of the kernel module:
 
 - `fips140` must be enabled.
 
@@ -2447,8 +2371,8 @@ must observe the following compile-time settings, of the meson options of the
   enabled: `BUILD_ES_IRQ=1` (the default) or `BUILD_ES_SCHED=1` (not the
   default).
 
-At runtime, the kernel must be
-booted with the kernel command line option `fips=1`. Only then does the
+At runtime, the kernel must be booted with the kernel command line option
+`fips=1`. Only then does the
 kernel module run the #ac("RCT"), the #ac("APT") and the start-up test
 (section @sec:90b-43-1). The module parameter
 `esdm_panic_on_permanent_health_failure=1` is not required: the entropy
@@ -2458,11 +2382,11 @@ source produces no output after a permanent failure without it (section
 #par(first-line-indent: 0pt)[#ac("SP") 800-90B compliance of the entropy
 source is claimed for this configuration only. A system that is not operated
 in #ac("FIPS") mode is outside the scope of the claim: its kernel module runs
-no health tests, and this chapter makes no statement on it.]
+no health test but the stuck test, and this chapter makes no statement on it.]
 
 #par(first-line-indent: 0pt)[In this configuration, the entropy source meets
 the requirements of #ac("SP") 800-90B as this chapter assesses them. Two
-reservations hold in every configuration. With the XDRBG-256, the assessment
+reservations apply in every configuration. With the XDRBG-256, the assessment
 of the conditioning component is conditional (section @sec:90b-3151). The
 data sets measured so far were collected in runs of 128 samples and are
 incomplete for the idle system (sections @sec:90b-311 and
@@ -2497,7 +2421,8 @@ perform the following steps on the target platform:
   tool to obtain an entropy rate. This rate must be above the entropy rate per
   time delta configured with the oversampling rate `ESDM_ES_OSR` of the
   kernel module, i.e. above 1/`ESDM_ES_OSR`. For example, the tools of
-  `tests/validation-helpers` (section @sec:igdj-testing) obtain and assess 1,000,000 time deltas of the
+  `tests/validation-helpers` (section @sec:igdj-testing) obtain and assess
+  1,000,000 time deltas of the
   interrupt entropy source as follows; for the scheduler entropy source, the
   file `esdm_raw_sched_hires` takes the place of `esdm_raw_hires`:
 
@@ -2544,4 +2469,4 @@ requirements of #ac("SP") 800-90B sections 3 and 4, the integrator can refer
 to sections @sec:90b-315 to @sec:90b-45 of this document, with the
 configuration of section @sec:90b-config and the reservations named there. The
 collection must be performed in one of the ways of section @sec:90b-324-1,
-and the verdict on compliance is that of the validation.]
+and the verdict on compliance rests with the validation.]

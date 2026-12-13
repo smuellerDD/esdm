@@ -532,10 +532,9 @@ static int esdm_rpc_client_pack(const ProtobufCMessage *message,
 	cs_header->method_index = le_bswap32(method_index);
 	cs_header->message_length = le_bswap32(message_length);
 	/*
-	 * Number the request and remember its method: the server echoes both,
-	 * and the read handler takes only the response that carries them. The
-	 * numbers of a connection never repeat within 2^32 requests, also not
-	 * across its sockets.
+	 * Number the request and remember its method: the server echoes both
+	 * and the read handler takes only the matching response. The numbers
+	 * never repeat within 2^32 requests, also not across its sockets.
 	 */
 	rpc_conn->request_id++;
 	rpc_conn->method_index = method_index;
@@ -647,22 +646,21 @@ esdm_rpc_client_read_handler(esdm_rpc_client_connection_t *rpc_conn,
 				continue;
 			}
 
-			ret = -errno;
 			esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC,
-				    "Read failed: %s\n", strerror(-ret));
+				    "Read failed: %s\n", strerror(errno));
 			/*
 			 * The request is in flight: drop the socket so that a
-			 * late answer cannot pass for the next one.
+			 * late answer cannot pass for the next one. The outcome
+			 * is unknown, which callers tell by -EPROTO.
 			 */
 			reset_conn_socket(rpc_conn);
+			ret = -EPROTO;
 			break;
 		}
 
 		/*
-		 * EOF: the server closed without answering (restart,
-		 * connection limit, the idle timeout of a server that does not
-		 * serve a pending request first); like a lost answer, ask
-		 * again.
+		 * EOF: the server closed without answering (restart, connection
+		 * limit, idle timeout); like a lost answer, ask again.
 		 */
 		if (received == 0) {
 			ret = -ECONNRESET;
@@ -691,11 +689,9 @@ esdm_rpc_client_read_handler(esdm_rpc_client_connection_t *rpc_conn,
 		/*
 		 * The server echoes the identifier and the method of the
 		 * request it answers. A response with others answers another
-		 * request - one written twice, or one a server lost count of:
-		 * responses are otherwise matched by order alone, and this one
-		 * would be handed out as the answer to the request in flight.
-		 * It is not decoded and the socket, out of step now, is
-		 * dropped by esdm_client_invoke().
+		 * request (one written twice, or one a server lost count of)
+		 * and must not be handed out for the one in flight. It is not
+		 * decoded; esdm_client_invoke() drops the out of step socket.
 		 */
 		if (header->request_id != rpc_conn->request_id ||
 		    header->method_index != rpc_conn->method_index) {
@@ -1012,11 +1008,9 @@ static void esdm_client_invoke(ProtobufCService *service,
 
 		/*
 		 * Re-submitting gives up on the answer to the request just
-		 * sent. Drop the socket so it cannot arrive afterwards: a late
-		 * one would be out of step with the next call, which refuses
-		 * it by its identifier and has to ask again. A socket that
-		 * delivered the answer to another request is out of step
-		 * already.
+		 * sent. Drop the socket so it cannot arrive afterwards, out of
+		 * step with the next call. A socket that delivered the answer
+		 * to another request is out of step already.
 		 */
 		reset_conn_socket(rpc_conn);
 
@@ -1182,6 +1176,9 @@ static uint32_t esdm_rpcc_curr_node(void)
 {
 	return (esdm_curr_node() % esdm_rpcc_max_nodes);
 }
+
+/* A thread that took no connection of a service yet */
+#define ESDM_RPCC_NO_CONN UINT32_MAX
 
 /*
  * Release a connection array that is not reachable through the global service
@@ -1461,11 +1458,16 @@ static int esdm_rpcc_claim_service(esdm_rpc_client_connection_t *rpc_conn_p,
 	return 0;
 }
 
-/* @abstime: CLOCK_MONOTONIC bound of the wait for a busy connection, or NULL */
+/*
+ * @last: the connection of the service the calling thread took last, or
+ *	  ESDM_RPCC_NO_CONN
+ * @abstime: CLOCK_MONOTONIC bound of the wait for a busy connection, or NULL
+ */
 static int esdm_rpcc_get_service(
 	_Atomic(esdm_rpc_client_connection_t *) *rpc_conn_array_ptr,
-	uint32_t *num_conn_ptr, esdm_rpc_client_connection_t **ret_rpc_conn,
-	void *int_data, const struct timespec *abstime)
+	uint32_t *num_conn_ptr, uint32_t *last,
+	esdm_rpc_client_connection_t **ret_rpc_conn, void *int_data,
+	const struct timespec *abstime)
 {
 	esdm_rpc_client_connection_t *rpc_conn_array, *rpc_conn_p;
 	uint32_t node, num_conn;
@@ -1497,25 +1499,45 @@ static int esdm_rpcc_get_service(
 	}
 
 	/*
+	 * A thread starts with the connection it took last, and with that of
+	 * its current node before it took one. The connection of the node of
+	 * every call is another one whenever the scheduler moved the thread:
+	 * the thread then opens a connection per node it runs on, and another
+	 * worker of the server serves it after every move. A thread that keeps
+	 * its connection keeps its worker, and a process with one thread has
+	 * one connection.
+	 *
 	 * Protection against client programming errors: esdm_rpcc_curr_node()
 	 * is bounded by the node limit, which may exceed the number of
-	 * connections this service actually holds.
+	 * connections this service actually holds. So may the connection taken
+	 * last, if the service was set up anew with fewer since.
 	 */
-	node = min_uint32(esdm_rpcc_curr_node(), num_conn - 1);
+	node = *last != ESDM_RPCC_NO_CONN ? *last : esdm_rpcc_curr_node();
+	node = min_uint32(node, num_conn - 1);
 
 	/*
-	 * Always using a fixed connection based on the current
-	 * core slows the client down, as under load a thread waiting
-	 * on a reply from ESDM is paused and probably another thread
-	 * also communicating with ESDM scheduled on the same node
-	 * waiting for the RPC connection to become available again
-	 * with no gain.
+	 * Always using a fixed connection slows the client down: under load
+	 * the thread that took it is paused while it waits for the reply of
+	 * the ESDM, and another thread that starts with the same connection
+	 * would wait for it with no gain.
 	 *
-	 * Try to optimistically find a free connection slot first.
+	 * Try to optimistically find a free connection slot first. The thread
+	 * keeps the one it finds, so that the two do not meet again.
+	 *
+	 * A connection that another thread waits for is left to it. The thread
+	 * that returned it and calls again would otherwise take it before the
+	 * waiting one is awake, every time. It joins the waiting threads below
+	 * if no other connection is free; among them the mutex decides, which
+	 * guarantees no order.
 	 */
 	for (i = 0; i < num_conn; ++i) {
-		rpc_conn_p = rpc_conn_array + (i + node) % num_conn;
+		uint32_t idx = (i + node) % num_conn;
+
+		rpc_conn_p = rpc_conn_array + idx;
+		if (atomic_load(&rpc_conn_p->waiters))
+			continue;
 		if (mutex_w_trylock(&rpc_conn_p->ref_cnt) == 0) {
+			*last = idx;
 			ret = esdm_rpcc_claim_service(rpc_conn_p, ret_rpc_conn,
 						      int_data);
 			goto out;
@@ -1528,7 +1550,8 @@ static int esdm_rpcc_get_service(
 	 * connection lock: holding the reader side that long would block
 	 * fork() and, as writers are preferred, every new getter.
 	 */
-	rpc_conn_p = rpc_conn_array + node % num_conn;
+	rpc_conn_p = rpc_conn_array + node;
+	*last = node;
 	atomic_fetch_add(&rpc_conn_p->waiters, 1);
 	mutex_reader_unlock(&esdm_rpcc_conn_lock);
 
@@ -1567,6 +1590,8 @@ static void esdm_rpcc_put_service(esdm_rpc_client_connection_t *rpc_conn)
  ******************************************************************************/
 static _Atomic(esdm_rpc_client_connection_t *) unpriv_rpc_conn = NULL;
 static uint32_t unpriv_rpc_conn_num = 0;
+/* The connection the calling thread took last, see esdm_rpcc_get_service() */
+static __thread uint32_t unpriv_rpc_conn_last = ESDM_RPCC_NO_CONN;
 /* Number of outstanding init calls, guarded by esdm_rpcc_conn_lock */
 static uint32_t unpriv_rpc_conn_init_ref = 0;
 
@@ -1575,7 +1600,8 @@ int esdm_rpcc_get_unpriv_service(esdm_rpc_client_connection_t **rpc_conn,
 				 void *int_data)
 {
 	return esdm_rpcc_get_service(&unpriv_rpc_conn, &unpriv_rpc_conn_num,
-				     rpc_conn, int_data, NULL);
+				     &unpriv_rpc_conn_last, rpc_conn, int_data,
+				     NULL);
 }
 
 /* Documented with its declaration in esdm_rpc_client_internal.h */
@@ -1584,7 +1610,8 @@ int esdm_rpcc_get_unpriv_service_timed(esdm_rpc_client_connection_t **rpc_conn,
 				       const struct timespec *abstime)
 {
 	return esdm_rpcc_get_service(&unpriv_rpc_conn, &unpriv_rpc_conn_num,
-				     rpc_conn, int_data, abstime);
+				     &unpriv_rpc_conn_last, rpc_conn, int_data,
+				     abstime);
 }
 
 DSO_PUBLIC
@@ -1623,6 +1650,8 @@ void esdm_rpcc_force_fini_unpriv_service(void)
  ******************************************************************************/
 static _Atomic(esdm_rpc_client_connection_t *) priv_rpc_conn = NULL;
 static uint32_t priv_rpc_conn_num = 0;
+/* The connection the calling thread took last, see esdm_rpcc_get_service() */
+static __thread uint32_t priv_rpc_conn_last = ESDM_RPCC_NO_CONN;
 /* Number of outstanding init calls, guarded by esdm_rpcc_conn_lock */
 static uint32_t priv_rpc_conn_init_ref = 0;
 
@@ -1631,7 +1660,8 @@ int esdm_rpcc_get_priv_service(esdm_rpc_client_connection_t **rpc_conn,
 			       void *int_data)
 {
 	return esdm_rpcc_get_service(&priv_rpc_conn, &priv_rpc_conn_num,
-				     rpc_conn, int_data, NULL);
+				     &priv_rpc_conn_last, rpc_conn, int_data,
+				     NULL);
 }
 
 DSO_PUBLIC

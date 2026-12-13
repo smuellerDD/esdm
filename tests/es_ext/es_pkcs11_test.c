@@ -75,7 +75,7 @@ static inline unsigned int pk_log_count(const char *what)
 }
 
 #define test_ask(type, length)                                                 \
-	es_ext_test_client_ask(&test_client, ESDM_ES_EXT_PROTO_##type, length)
+	es_ext_test_client_ask(&test_client, ES_EXT_TEST_CALL_##type, length)
 
 static void test_info(const char *name, uint32_t rate)
 {
@@ -357,6 +357,14 @@ static void test_repetition(void)
 	CHECK_EQ(test_client.bits, credited);
 	test_status("passed again", "repetition_test", "passed", "last_error",
 		    "null", NULL);
+
+	/* Two equal reads can happen: a third one that differs passes */
+	CHECK(!pk_write_file("repeat-twice", "", 0600),
+	      "cannot repeat the token twice");
+	CHECK_EQ(test_ask(SELFTEST, 0), 0);
+	CHECK_EQ(test_ask(GET_ENTROPY, 32), 0);
+	CHECK_EQ(test_client.bits, credited);
+	unlink("repeat-twice");
 	test_stop();
 }
 

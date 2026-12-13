@@ -158,7 +158,9 @@ static bool esdm_krng_active(void)
 
 /*
  * The kernel still answers getrandom(2), and with something other than a
- * constant. A kernel RNG not initialized yet is not tested, as get_ent
+ * constant: two reads differ. Equal reads can happen by chance, so they call
+ * for a third one, and only three equal reads, or two and none to tell them
+ * apart, are a repetition. A kernel RNG not initialized yet is not tested, as get_ent
  * credits it with nothing anyway.
  */
 static int esdm_krng_selftest(void)
@@ -182,7 +184,10 @@ static int esdm_krng_selftest(void)
 		esdm_logger(LOGGER_ERR, LOGGER_C_ES,
 			    "KernelRNG ES: getrandom(2) did not deliver\n");
 		ret = -EFAULT;
-	} else if (!memcmp(first, second, sizeof(first))) {
+	} else if (!memcmp(first, second, sizeof(first)) &&
+		   (esdm_os_getrandom(second, sizeof(second), GRND_NONBLOCK) !=
+			    (ssize_t)sizeof(second) ||
+		    !memcmp(first, second, sizeof(first)))) {
 		esdm_logger(LOGGER_ERR, LOGGER_C_ES,
 			    "KernelRNG ES: getrandom(2) repeated its output\n");
 		ret = -EFAULT;

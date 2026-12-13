@@ -61,6 +61,7 @@
 #include "build_bug_on.h"
 #include "esdm_config.h"
 #include "esdm_definitions.h"
+#include "esdm_es_ext_client.h"
 #include "esdm_es_aux.h"
 #include "esdm_es_ext_json.h"
 #include "esdm_es_extsock.h"
@@ -121,9 +122,8 @@ static struct {
 	/* Monotonic ns: the next STATUS after one not answered */
 	uint64_t status_at;
 
-	/* The last message received and its decoding, wiped after use */
-	uint8_t msg[ESDM_ES_EXT_PROTO_MSG_MAX];
-	struct esdm_es_ext_proto_rsp rsp;
+	/* The client of the service of the provider, on fd */
+	struct esdm_es_ext_client client;
 
 	/* For the ES manager, which is not to wait for a request in progress */
 	atomic_bool configured;
@@ -133,6 +133,7 @@ static struct {
 	.mutex = MUTEX_UNLOCKED,
 	.peer_uid = ESDM_EXT_PEER_UID,
 	.fd = -1,
+	.client = ESDM_ES_EXT_CLIENT_INIT,
 	.rate = ESDM_ES_EXT_PROTO_RATE_NONE,
 	.published_rate = ESDM_ES_EXT_PROTO_RATE_NONE,
 };
@@ -255,66 +256,20 @@ static void extsock_log_once(enum extsock_event what,
 		    extsock_path(), msg);
 }
 
-/* The next message by @deadline, monotonic ns: its size or a negative errno */
-static ssize_t extsock_recv(uint64_t deadline)
+/* The client for a call that waits @timeout_ms for its answer */
+static struct esdm_es_ext_client *extsock_client(unsigned int timeout_ms)
 {
-	for (;;) {
-		struct pollfd pfd = { .fd = extsock.fd, .events = POLLIN };
-		uint64_t now = esdm_monotonic_wait_ns();
-		struct timespec ts;
-		ssize_t n;
-
-		if (now >= deadline)
-			return -ETIMEDOUT;
-		ts.tv_sec = (time_t)((deadline - now) / EXTSOCK_NSEC);
-		ts.tv_nsec = (long)((deadline - now) % EXTSOCK_NSEC);
-		n = ppoll(&pfd, 1, &ts, NULL);
-		if (n < 0 && errno != EINTR)
-			return -errno;
-		if (n <= 0)
-			continue;
-
-		/* MSG_TRUNC: the size of a message larger than any answer */
-		n = recv(extsock.fd, extsock.msg, sizeof(extsock.msg),
-			 MSG_DONTWAIT | MSG_TRUNC);
-		if (n < 0 && (errno == EAGAIN || errno == EINTR))
-			continue;
-		if (n < 0)
-			return -errno;
-		if (!n)
-			return -ECONNRESET;
-		return (size_t)n > sizeof(extsock.msg) ? -EPROTO : n;
-	}
+	extsock.client.fd = extsock.fd;
+	extsock.client.timeout_ms = timeout_ms;
+	return &extsock.client;
 }
 
-/*
- * Send a request and decode its answer into extsock.rsp, waiting @timeout_ms
- * for it: 0, or a negative errno with the connection dropped
- */
-static int extsock_call(uint16_t type, uint32_t length, unsigned int timeout_ms)
+/* @ret of a call: 0, or a negative errno with the connection dropped */
+static int extsock_called(int ret)
 {
-	uint8_t req[ESDM_ES_EXT_PROTO_REQ_MAX];
-	size_t reqlen =
-		esdm_es_ext_proto_req_pack(req, sizeof(req), type, length);
-	ssize_t n;
-
-	/* One request at a time: it fits the socket buffer */
-	n = send(extsock.fd, req, reqlen, MSG_DONTWAIT | MSG_NOSIGNAL);
-	if (reqlen && n == (ssize_t)reqlen)
-		n = extsock_recv(esdm_monotonic_wait_ns() +
-				 (uint64_t)timeout_ms * 1000000);
-	else
-		n = n < 0 ? -errno : -EIO;
-
-	if (n >= 0 && esdm_es_ext_proto_rsp_unpack(extsock.msg, (size_t)n, type,
-						   length, &extsock.rsp))
-		n = -EPROTO;
-	memset_secure(extsock.msg, 0, sizeof(extsock.msg));
-	if (n < 0) {
+	if (ret)
 		extsock_drop();
-		return (int)n;
-	}
-	return 0;
+	return ret;
 }
 
 /* 0 if the provider passed, -EFAULT otherwise */
@@ -323,12 +278,13 @@ static int extsock_selftest_locked(void)
 	int32_t status;
 
 	/* Dropped: the next connection is tested anew */
-	if (extsock_call(ESDM_ES_EXT_PROTO_SELFTEST, 0, ESDM_EXT_TIMEOUT_MS)) {
+	if (extsock_called(esdm_es_ext_call_selftest(
+		    extsock_client(ESDM_EXT_TIMEOUT_MS)))) {
 		extsock_log(LOGGER_ERR, "self test not answered\n");
 		return -EFAULT;
 	}
 
-	status = extsock.rsp.status;
+	status = extsock.client.error;
 	extsock.selftest_due = false;
 	extsock.selftest_failed = !!status;
 	if (status) {
@@ -342,24 +298,27 @@ static int extsock_selftest_locked(void)
 /* Take the name and rate the provider declares - see INFO in esdm_es_ext.h */
 static int extsock_info(void)
 {
-	int ret = extsock_call(ESDM_ES_EXT_PROTO_INFO, 0, ESDM_EXT_TIMEOUT_MS);
-	size_t len = extsock.rsp.namelen;
+	char name[ESDM_ES_EXT_NAME_MAX];
+	uint32_t rate = ESDM_ES_EXT_PROTO_RATE_NONE;
+	size_t len = 0;
+	int ret = extsock_called(esdm_es_ext_call_info(
+		extsock_client(ESDM_EXT_TIMEOUT_MS), name, &len, &rate));
 
 	extsock.name[0] = '\0';
 	extsock.rate = ESDM_ES_EXT_PROTO_RATE_NONE;
 	if (ret)
 		return ret;
 	/* An INFO answered with an errno declares nothing */
-	if (extsock.rsp.status)
+	if (extsock.client.error)
 		return 0;
 
-	extsock.rate = esdm_es_ext_rate_cap(extsock.rsp.rate);
-	if (len && !esdm_es_ext_name_valid(extsock.rsp.name, len)) {
+	extsock.rate = esdm_es_ext_rate_cap(rate);
+	if (len && !esdm_es_ext_name_valid(name, len)) {
 		extsock_log(LOGGER_WARN,
 			    "the name it declares is invalid, shown as %s\n",
 			    EXTSOCK_NAME);
 	} else if (len) {
-		memcpy(extsock.name, extsock.rsp.name, len);
+		memcpy(extsock.name, name, len);
 		extsock.name[len] = '\0';
 		if (esdm_es_name_taken(extsock.name, &esdm_es_extsock)) {
 			esdm_logger(
@@ -527,6 +486,7 @@ static uint32_t extsock_poolsize(void)
 static void extsock_get(struct entropy_es *eb_es, uint32_t requested_bits)
 {
 	uint32_t len = requested_bits >> 3;
+	uint32_t entropy_bits = 0;
 	int32_t status;
 	int ret;
 
@@ -548,14 +508,14 @@ static void extsock_get(struct entropy_es *eb_es, uint32_t requested_bits)
 	if (!extsock_alive() || !extsock_credited())
 		goto out;
 
-	ret = extsock_call(ESDM_ES_EXT_PROTO_GET_ENTROPY, len,
-			   ESDM_EXT_TIMEOUT_MS);
-	status = ret ? 0 : extsock.rsp.status;
+	ret = extsock_called(esdm_es_ext_call_get_entropy(
+		extsock_client(ESDM_EXT_TIMEOUT_MS), eb_es->e, len,
+		&entropy_bits));
+	status = ret ? 0 : extsock.client.error;
 	if (!ret && !status) {
-		memcpy(eb_es->e, extsock.rsp.data, len);
 		extsock.read_failed = false;
 		eb_es->e_bits =
-			min_uint32(extsock.rsp.entropy_bits,
+			min_uint32(entropy_bits,
 				   extsock_level(extsock_credited(),
 						 extsock.rate, requested_bits));
 		esdm_logger(LOGGER_DEBUG, LOGGER_C_ES,
@@ -568,7 +528,6 @@ static void extsock_get(struct entropy_es *eb_es, uint32_t requested_bits)
 	}
 
 out:
-	memset_secure(&extsock.rsp, 0, sizeof(extsock.rsp));
 	extsock_unlock();
 }
 
@@ -578,18 +537,21 @@ out:
  */
 static int extsock_monitor(void)
 {
+	uint8_t probe[ESDM_DRNG_SECURITY_STRENGTH_BYTES];
+	uint32_t entropy_bits;
+
 	extsock_lock();
 	if (extsock_ensure() && extsock.read_failed &&
 	    esdm_monotonic_now_ns() >= extsock.probe_at) {
 		extsock.probe_at = extsock_retry_time();
-		if (!extsock_call(ESDM_ES_EXT_PROTO_GET_ENTROPY,
-				  ESDM_DRNG_SECURITY_STRENGTH_BYTES,
-				  ESDM_EXT_TIMEOUT_MS) &&
-		    !extsock.rsp.status) {
+		if (!extsock_called(esdm_es_ext_call_get_entropy(
+			    extsock_client(ESDM_EXT_TIMEOUT_MS), probe,
+			    sizeof(probe), &entropy_bits)) &&
+		    !extsock.client.error) {
 			extsock.read_failed = false;
 			extsock_log(LOGGER_STATUS, "delivering again\n");
 		}
-		memset_secure(&extsock.rsp, 0, sizeof(extsock.rsp));
+		memset_secure(probe, 0, sizeof(probe));
 	}
 	/* Here rather than by whoever renders the ESDM status, see there */
 	extsock_status_refresh();
@@ -609,6 +571,8 @@ static int extsock_monitor(void)
  */
 static void extsock_status_refresh(void)
 {
+	uint8_t json[ESDM_ES_EXT_PROTO_STATUS_MAX];
+	size_t len = 0;
 	int32_t status;
 
 	json_object_put(extsock.status);
@@ -616,8 +580,9 @@ static void extsock_status_refresh(void)
 
 	if (!extsock_alive() || esdm_monotonic_now_ns() < extsock.status_at)
 		return;
-	if (extsock_call(ESDM_ES_EXT_PROTO_STATUS, ESDM_ES_EXT_PROTO_STATUS_MAX,
-			 ESDM_EXT_STATUS_TIMEOUT_MS)) {
+	if (extsock_called(esdm_es_ext_call_status(
+		    extsock_client(ESDM_EXT_STATUS_TIMEOUT_MS), json,
+		    sizeof(json), &len))) {
 		extsock.status_at = esdm_monotonic_now_ns() +
 				    EXTSOCK_STATUS_BACKOFF_SEC * EXTSOCK_NSEC;
 		extsock_log(
@@ -626,7 +591,7 @@ static void extsock_status_refresh(void)
 			EXTSOCK_STATUS_BACKOFF_SEC);
 		return;
 	}
-	status = extsock.rsp.status;
+	status = extsock.client.error;
 	if (status) {
 		if (status != -EOPNOTSUPP)
 			extsock_log(LOGGER_DEBUG, "no status: %s\n",
@@ -636,7 +601,7 @@ static void extsock_status_refresh(void)
 
 	/* One level deeper than the status of a source: the server wraps it */
 	extsock.status = esdm_es_ext_json_object(
-		(const char *)extsock.rsp.data, extsock.rsp.datalen,
+		(const char *)json, len,
 		ESDM_ES_EXT_PROTO_STATUS_MAX, ESDM_ES_EXT_STATUS_MAX_DEPTH + 1);
 	if (!extsock.status && !extsock.status_warned)
 		extsock_log(LOGGER_WARN,

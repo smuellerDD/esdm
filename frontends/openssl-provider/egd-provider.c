@@ -35,7 +35,8 @@
  * Prediction resistance
  * ---------------------
  * The EGD protocol cannot express it, so a request asking for it is refused
- * rather than silently served ordinary random data - use the RPC provider.
+ * rather than silently served ordinary random data - use the RPC provider, or
+ * the variant of this one that asks for it with a command of the ESDM.
  */
 
 #define _GNU_SOURCE
@@ -60,10 +61,13 @@
 /*
  * Built twice: once against the ordinary EGD socket, and once - with
  * ESDM_EGD_PROV_FORCE_PR - against the one serving the prediction resistance
- * generator. The protocol cannot ask for prediction resistance per request, so
- * the socket decides which generator answers; this variant therefore differs
- * from its sibling only in the socket it defaults to, and accepts requests
- * asking for prediction resistance rather than refusing them.
+ * generator. The read commands of EGD cannot ask for prediction resistance,
+ * and that socket is only the default of the variant: the egd_socket key may
+ * name another one. So the variant sends each request for random data as the
+ * read command of the ESDM for prediction resistance, served so on either
+ * socket, and accepts requests asking for it rather than refusing them. It
+ * needs an ESDM as its EGD server: any other closes the connection on that
+ * command.
  */
 #ifdef ESDM_EGD_PROV_FORCE_PR
 #define ESDM_EGD_PROV_NAME "ESDM RNG Provider (EGD, PR)"
@@ -119,7 +123,7 @@ struct esdm_egd_rand_ctx {
 	CRYPTO_RWLOCK *lock;
 };
 
-/* Is this the variant bound to the prediction resistance socket? */
+/* Is this the variant serving every request with prediction resistance? */
 static inline bool esdm_egd_prov_is_pr(void)
 {
 #ifdef ESDM_EGD_PROV_FORCE_PR
@@ -127,6 +131,16 @@ static inline bool esdm_egd_prov_is_pr(void)
 #else
 	return false;
 #endif
+}
+
+/* Random data as this variant obtains it, see ESDM_EGD_PROV_FORCE_PR */
+static int esdm_egd_prov_get_random(struct esdm_egd_provider_ctx *prov,
+				    unsigned char *buf, size_t buflen)
+{
+	if (esdm_egd_prov_is_pr())
+		return esdm_egd_client_get_random_pr(prov->client, buf, buflen);
+
+	return esdm_egd_client_get_random(prov->client, buf, buflen);
 }
 
 /*
@@ -221,7 +235,7 @@ static int esdm_egd_rand_instantiate(void *ctx, unsigned int strength __unused,
 		ESDM_PROV_ERR(
 			rand ? rand->prov->core : NULL,
 			ESDM_EGD_R_PR_UNSUPPORTED,
-			"the EGD protocol cannot request prediction resistance - use the prediction resistant EGD socket or the RPC based ESDM provider");
+			"the EGD protocol cannot request prediction resistance - use the prediction resistant EGD provider or the RPC based ESDM provider");
 		return 0;
 	}
 
@@ -257,11 +271,11 @@ static int esdm_egd_rand_generate(void *ctx, unsigned char *out, size_t outlen,
 	if (prediction_resistance && !esdm_egd_prov_is_pr()) {
 		ESDM_PROV_ERR(
 			prov->core, ESDM_EGD_R_PR_UNSUPPORTED,
-			"the EGD protocol cannot request prediction resistance - use the prediction resistant EGD socket or the RPC based ESDM provider");
+			"the EGD protocol cannot request prediction resistance - use the prediction resistant EGD provider or the RPC based ESDM provider");
 		return 0;
 	}
 
-	ret = esdm_egd_client_get_random(prov->client, out, outlen);
+	ret = esdm_egd_prov_get_random(prov, out, outlen);
 	if (ret) {
 		esdm_egd_transfer_error(prov, ret, outlen,
 					"bytes of random data");
@@ -271,14 +285,30 @@ static int esdm_egd_rand_generate(void *ctx, unsigned char *out, size_t outlen,
 	return 1;
 }
 
-static int esdm_egd_rand_reseed(void *ctx __unused,
-				int prediction_resistance __unused,
+/*
+ * No generator here to reseed: that is the ESDM's business. With
+ * @prediction_resistance that still holds for the variant that obtains every
+ * request with it, as the ESDM then reseeds for each of them. The other
+ * variant cannot make the ESDM reseed and refuses, as it refuses such a
+ * request. libcrypto itself does not ask for it here: RAND_add() and
+ * RAND_seed() reseed without.
+ */
+static int esdm_egd_rand_reseed(void *ctx, int prediction_resistance,
 				const unsigned char *ent __unused,
 				size_t ent_len __unused,
 				const unsigned char *addin __unused,
 				size_t addin_len __unused)
 {
-	/* Reseeding is the ESDM's business, not ours. */
+	struct esdm_egd_rand_ctx *rand = ctx;
+
+	if (prediction_resistance && !esdm_egd_prov_is_pr()) {
+		ESDM_PROV_ERR(
+			rand ? rand->prov->core : NULL,
+			ESDM_EGD_R_PR_UNSUPPORTED,
+			"the EGD protocol cannot request prediction resistance - use the prediction resistant EGD provider or the RPC based ESDM provider");
+		return 0;
+	}
+
 	return 1;
 }
 
@@ -299,6 +329,10 @@ static size_t esdm_egd_rand_nonce(void *ctx, unsigned char *out,
 	if (out == NULL)
 		return min_noncelen;
 
+	/*
+	 * A nonce has to be unique, not prediction resistant: the read of EGD
+	 * in both variants, as the RPC based providers use the full path.
+	 */
 	ret = esdm_egd_client_get_random(prov->client, out, min_noncelen);
 	if (ret) {
 		esdm_egd_transfer_error(prov, ret, min_noncelen,
@@ -329,7 +363,7 @@ static size_t esdm_egd_rand_get_seed(void *ctx, unsigned char **buffer,
 	if (prediction_resistance && !esdm_egd_prov_is_pr()) {
 		ESDM_PROV_ERR(
 			prov->core, ESDM_EGD_R_PR_UNSUPPORTED,
-			"the EGD protocol cannot request prediction resistance - use the prediction resistant EGD socket or the RPC based ESDM provider");
+			"the EGD protocol cannot request prediction resistance - use the prediction resistant EGD provider or the RPC based ESDM provider");
 		return 0;
 	}
 
@@ -366,7 +400,7 @@ static size_t esdm_egd_rand_get_seed(void *ctx, unsigned char **buffer,
 		return 0;
 	}
 
-	ret = esdm_egd_client_get_random(prov->client, *buffer, buf_len);
+	ret = esdm_egd_prov_get_random(prov, *buffer, buf_len);
 	if (ret) {
 		esdm_egd_transfer_error(prov, ret, buf_len,
 					"bytes of seed material");

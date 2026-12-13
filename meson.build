@@ -33,6 +33,11 @@ project('esdm', 'c',
 
 cc = meson.get_compiler('c')
 
+# 64 bit only: long, size_t and pointers of 8 bytes are assumed throughout
+if cc.sizeof('long') != 8 or cc.sizeof('void *') != 8
+	error('The ESDM requires a 64 bit target (LP64)')
+endif
+
 # Hardening Compiler flags
 add_global_arguments([ '-fstack-protector-strong',
 		       '-fwrapv',
@@ -153,6 +158,8 @@ include_dirs_server = include_directories([ 'esdm',
 					    'crypto',
 					    'common',
 					    'es-ext',
+					    'es-ext/client',
+					    'es-ext/pb',
 					    'service-egd',
 					    'service-egd/server',
 					    'service-rpc/service',
@@ -172,11 +179,34 @@ include_dirs_egd_client = include_directories([ 'common',
 						'service-egd',
 						'service-egd/client' ])
 
-include_dirs_es_ext = include_directories([ 'common', 'es-ext' ])
+include_dirs_es_ext = include_directories([ 'common', 'es-ext',
+					    'es-ext/client',
+					    'es-ext/pb',
+					    'es-ext/server' ])
 
 # The messages of the external ES protocol, see es-ext/pb/es_ext.proto: in the
 # ESDM and in libesdm_es_ext
-es_ext_proto_src = files('es-ext/es_ext.pb-c.c')
+es_ext_proto_src = files('es-ext/pb/es_ext.pb-c.c')
+
+# The client of that service, in the ESDM: what carries a call, and the
+# methods, one file each
+es_ext_client_src = files([
+	'es-ext/client/esdm_es_ext_client.c',
+	'es-ext/client/esdm_es_ext_get_entropy_c.c',
+	'es-ext/client/esdm_es_ext_info_c.c',
+	'es-ext/client/esdm_es_ext_selftest_c.c',
+	'es-ext/client/esdm_es_ext_status_c.c',
+])
+
+# The provider server of libesdm_es_ext: the methods of the service
+# EntropySource, one file each, and what serves them
+es_ext_server_src = files([
+	'es-ext/server/esdm_es_ext_get_entropy_s.c',
+	'es-ext/server/esdm_es_ext_info_s.c',
+	'es-ext/server/esdm_es_ext_selftest_s.c',
+	'es-ext/server/esdm_es_ext_server.c',
+	'es-ext/server/esdm_es_ext_status_s.c',
+])
 protobuf_c_dep = dependency('libprotobuf-c')
 
 subdirs = [ 'common', 'crypto', 'esdm', 'service-egd',
@@ -218,6 +248,13 @@ endif
 
 if not server_egd and get_option('esdm-cdev-check').enabled()
 	error('esdm-cdev-check checks the kernel module esdm_cdev, which reads the ESDM through its EGD interface - enable esdm-server-egd')
+endif
+
+# NTG.1 rests on the Jitter RNG alone: one collection has to deliver the
+# 240 bits of entropy of the initial seeding and, with the oversampling,
+# the whole seed.
+if get_option('es_jent_ntg1').enabled() and get_option('es_jent_entropy_rate') != 256
+	error('es_jent_ntg1 requires the Jitter RNG to be credited fully - set es_jent_entropy_rate=256')
 endif
 
 if get_option('es_jent_kernel').enabled()
@@ -332,7 +369,7 @@ if get_option('esdm-es-ext').enabled()
 	subdirs += [ 'es-ext' ]
 endif
 
-foreach opt : [ 'es_pkcs11', 'es_pcsc' ]
+foreach opt : [ 'es_pkcs11', 'es_pcsc', 'es_kmip' ]
 	if get_option(opt).enabled() and not get_option('esdm-es-ext').enabled()
 		error(opt + ' builds a provider of libesdm_es_ext - enable esdm-es-ext')
 	endif

@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/shm.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -50,9 +51,8 @@ static volatile pid_t linux_pidns_child;
 
 /*
  * The daemon's end of the lifeline, a pipe only the supervisor holds the write
- * end of: it reports a hang-up once the supervisor ended, whatever ended it.
- * Other than the parent-death signal it is no setting the kernel clears, and
- * it can be asked at any time. -1 in a process without supervisor.
+ * end of: it hangs up once the supervisor ended, whatever ended it. Unlike the
+ * parent-death signal, the kernel never clears it. -1 without supervisor.
  */
 static int linux_pidns_lifeline = -1;
 
@@ -65,10 +65,10 @@ static void linux_pidns_forward_signal(int sig)
 }
 
 /*
- * The signals a handler can catch that end a process by default and are not
- * among linux_term_signals(). Sent to the supervisor, one would end it and
- * leave the daemon unsupervised, so the supervisor forwards them as well. The
- * daemon, as namespace init, drops a signal it has no handler for.
+ * Catchable signals that end a process by default and are not among
+ * linux_term_signals(). One would end the supervisor and leave the daemon
+ * unsupervised, so they are forwarded as well; the daemon, as namespace init,
+ * drops what it has no handler for.
  */
 static const int linux_pidns_sent_signals[] = {
 	SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGPIPE, SIGSEGV, SIGSYS, SIGTRAP,
@@ -83,10 +83,7 @@ static void linux_pidns_forward_sent(int sig, siginfo_t *info, void *ucontext)
 {
 	(void)ucontext;
 
-	/*
-	 * Raised by the kernel for a fault of the supervisor itself: take the
-	 * default action once the handler returned.
-	 */
+	/* A fault of the supervisor itself: take the default action */
 	if (info->si_code > 0) {
 		signal(sig, SIG_DFL);
 		raise(sig);
@@ -120,9 +117,9 @@ void linux_pidns_arm_parent_death(void)
 			    strerror(errno));
 
 	/*
-	 * The kernel sends the signal at the death of the supervisor only: for
-	 * one that ended before the prctl() nothing arrives. getppid() cannot
-	 * tell, it is 0 for a parent outside the PID namespace all along.
+	 * Nothing arrives for a supervisor that ended before the prctl().
+	 * getppid() cannot tell: it is 0 for a parent outside the PID
+	 * namespace.
 	 */
 	if (linux_pidns_supervisor_ended(0))
 		kill(getpid(), SIGTERM);
@@ -210,16 +207,16 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 	}
 
 	/*
-	 * Block the forwarded signals until the supervisor's forwarders are
-	 * installed. In between, one would run the caller's handler in the
-	 * supervisor, or kill it, instead of reaching the daemon.
+	 * Block the forwarded signals until the forwarders are installed: one
+	 * in between would run the caller's handler in the supervisor, or kill
+	 * it.
 	 */
 	sigprocmask(SIG_BLOCK, &fwd_set, &old_mask);
 
 	/*
-	 * An inherited SIG_IGN of SIGCHLD makes the kernel reap the daemon
-	 * itself, and the supervisor could neither wait for it nor mirror its
-	 * exit status or clean up after it.
+	 * With an inherited SIG_IGN of SIGCHLD the kernel reaps the daemon
+	 * itself: the supervisor could neither wait for it nor mirror its exit
+	 * status.
 	 */
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = SIG_DFL;
@@ -246,10 +243,9 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 		/*
 		 * Child: PID 1 of the new namespace, continues as the actual
 		 * daemon. Tie its lifetime to the supervisor so a SIGKILLed
-		 * supervisor does not leak an unreachable daemon. The kernel
-		 * clears the parent-death signal in every thread when the
-		 * daemon changes its user or group ID: the caller arms it
-		 * again after that, or watches the lifeline.
+		 * supervisor does not leak an unreachable daemon. A change of
+		 * the user or group ID clears the parent-death signal: see
+		 * linux_pidns_arm_parent_death().
 		 */
 		close(lifeline[1]);
 		linux_pidns_lifeline = lifeline[0];
@@ -267,10 +263,7 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 	 */
 	linux_pidns_child = pid;
 
-	/*
-	 * The write end stays open, unused, for as long as the supervisor
-	 * lives: the kernel closes it at its end, which the daemon is told.
-	 */
+	/* The unused write end stays open: its close at exit is the hang-up */
 	close(lifeline[0]);
 
 	/* Name must fit the 15 character kernel limit on thread names */
@@ -317,11 +310,10 @@ int linux_isolate_namespace_prefork(const int *fwd_signals,
 	}
 
 	/*
-	 * A child of the supervisor would be placed in the namespace of the
-	 * daemon, which ended with it: the kernel refuses every fork from now
-	 * on with ENOMEM - also one made at the exit, as LeakSanitizer forks
-	 * to check for leaks, which then fails the supervisor. Its children
-	 * go into its own namespace again. Best effort, nothing else forks.
+	 * The namespace for children of the supervisor ended with the daemon,
+	 * so the kernel refuses every fork with ENOMEM - also the one
+	 * LeakSanitizer makes at exit. Enter the supervisor's own namespace
+	 * again; best effort, nothing else forks.
 	 */
 	nsfd = open("/proc/self/ns/pid", O_RDONLY | O_CLOEXEC);
 	if (nsfd >= 0) {
@@ -519,9 +511,8 @@ out:
 }
 
 /*
- * Where the C library keeps the named semaphores - sem_overview(7): the file
- * sem.<name> with the GNU C library. A C library without the prefix has the
- * file <name>, looked at when the other is not there.
+ * Where the C library keeps named semaphores, sem_overview(7): sem.<name> with
+ * the GNU C library, <name> for one without the prefix.
  */
 #define LINUX_SEM_DIR "/dev/shm"
 #define LINUX_SEM_PREFIX "sem."
@@ -562,6 +553,30 @@ static int linux_sem_stat(int dirfd, const char *name, struct stat *sb)
 		return -EPERM;
 
 	return 0;
+}
+
+/*
+ * A directory at the name of a semaphore, which sem_unlink(3) does not remove:
+ * removed if it is empty.
+ */
+static int linux_sem_rmdir(int dirfd, const char *name)
+{
+	char file[NAME_MAX + 1];
+	int len;
+
+	while (*name == '/')
+		name++;
+
+	len = snprintf(file, sizeof(file), LINUX_SEM_PREFIX "%s", name);
+	if (len < 0 || (size_t)len >= sizeof(file))
+		return -ENAMETOOLONG;
+
+	if (!unlinkat(dirfd, file, AT_REMOVEDIR))
+		return 0;
+	if (errno != ENOENT)
+		return -errno;
+
+	return unlinkat(dirfd, name, AT_REMOVEDIR) ? -errno : 0;
 }
 
 /*
@@ -646,9 +661,21 @@ int linux_sem_create(const char *name, bool replace, sem_t **sem, bool *existed)
 			"Semaphore %s has another owner than root and this process (UID %u), or a mode wider than 0644 - removing and recreating\n",
 			name, (unsigned int)geteuid());
 		if (sem_unlink(name) < 0 && errno != ENOENT) {
+			int err = errno;
+
+			if (err == EISDIR) {
+				err = -linux_sem_rmdir(dirfd, name);
+				if (!err)
+					continue;
+				esdm_logger(
+					LOGGER_ERR, LOGGER_C_ANY,
+					"Directory at the name of semaphore %s cannot be removed: %s\n",
+					name, strerror(err));
+				break;
+			}
 			esdm_logger(LOGGER_ERR, LOGGER_C_ANY,
 				    "Semaphore %s cannot be removed: %s\n",
-				    name, strerror(errno));
+				    name, strerror(err));
 			break;
 		}
 	}
@@ -663,4 +690,19 @@ int linux_sem_create(const char *name, bool replace, sem_t **sem, bool *existed)
 		*sem = SEM_FAILED;
 
 	return ret;
+}
+
+int linux_shm_check(int id, size_t size)
+{
+	struct shmid_ds buf;
+
+	/* A segment whose mode denies its status is none of the caller */
+	if (shmctl(id, IPC_STAT, &buf) < 0)
+		return errno == EACCES ? -EPERM : -errno;
+
+	/* The creator: it can hand the ownership to any user, root included */
+	if (buf.shm_perm.cuid != 0 && buf.shm_perm.cuid != geteuid())
+		return -EPERM;
+
+	return buf.shm_segsz < size ? -EINVAL : 0;
 }

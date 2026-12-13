@@ -236,10 +236,7 @@ int esdm_es_mgr_monitor_initialize(void (*priv_init_completion)(void))
 {
 	bool priv_init_completed = false;
 
-	/*
-	 * The monitor always runs: the auxiliary pool, which is always
-	 * active, has a round in it (esdm_aux_monitor()).
-	 */
+	/* Always runs: the auxiliary pool needs it, see esdm_aux_monitor() */
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_ES,
 		    "Full entropy monitor started\n");
 
@@ -556,38 +553,25 @@ static uint32_t esdm_avail_entropy_thresh(void)
 }
 
 /*
- * Entropy of one entropy source as the NTG.1 seeding decision sees it: taken
- * from the seed buffer if one was gathered, from the source itself otherwise.
- */
-static uint32_t esdm_ntg1_es_entropy(uint32_t es, struct entropy_buf *eb,
-				     uint32_t ent_thresh)
-{
-	return eb ? eb->entropy_es[es].e_bits :
-		    esdm_es[es]->curr_entropy(ent_thresh);
-}
-
-/*
- * Does the jitter RNG fulfill NTG.1 on its own right now?
+ * Did the jitter RNG deliver the entropy NTG.1 requires of an initial seed?
  *
- * A jitter RNG of version 3.7.0 or later operated in its NTG.1 mode (build
- * option es_jent_ntg1, see esdm_jent_ntg1()) is an NTG.1 conformant RNG by
- * itself, so it alone may bring a DRNG to the fully seeded state. The
- * assessment belongs to this one source rather than to any source delivering
- * the same entropy, hence the check on exactly the jitter RNG instead of a
- * lowered source count.
+ * A jitter RNG of version 3.7.0 or later in its NTG.1 mode (build option
+ * es_jent_ntg1, see esdm_jent_ntg1()) is NTG.1 conformant by itself. The
+ * assessment belongs to this one source, so no other source counts. Its
+ * entropy is taken from the seed buffer if one was gathered, from the source
+ * itself otherwise.
  */
-static bool esdm_ntg1_jent_self_sufficient(struct entropy_buf *eb,
-					   uint32_t ent_thresh)
+static bool esdm_ntg1_jent_seeded(struct entropy_buf *eb)
 {
 #ifdef ESDM_ES_JENT
-	if (!esdm_jent_ntg1())
-		return false;
+	uint32_t ent_bits =
+		eb ? eb->entropy_es[esdm_ext_es_jitter].e_bits :
+		     esdm_es[esdm_ext_es_jitter]->curr_entropy(
+			     esdm_avail_entropy_thresh());
 
-	return esdm_ntg1_es_entropy(esdm_ext_es_jitter, eb, ent_thresh) >=
-	       ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
+	return ent_bits >= ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
 #else
 	(void)eb;
-	(void)ent_thresh;
 
 	return false;
 #endif
@@ -598,41 +582,23 @@ bool esdm_fully_seeded(bool do_full_init, uint32_t collected_entropy,
 {
 	/*
 	 * AIS20/31 NTG.1:
-	 * - Two entropy sources with each delivering 240 bits initially,
-	 *   unless a single NTG.1 conformant jitter RNG covers the requirement
-	 * - After the initial seeding step one entropy source is sufficient
+	 * - The jitter RNG in its NTG.1 mode delivers 240 bits initially
+	 * - After the initial seeding step any entropy source is sufficient
 	 */
-	if (do_full_init && esdm_ntg1_2024_compliant()) {
-		uint32_t i, result = 0,
-			    ent_thresh = esdm_avail_entropy_thresh();
-
-		if (esdm_ntg1_jent_self_sufficient(eb, ent_thresh))
-			return true;
-
-		for_each_esdm_es (i) {
-			result += esdm_ntg1_es_entropy(i, eb, ent_thresh) >=
-				  ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
-		}
-
-		return (result >= 2);
-	}
+	if (do_full_init && esdm_ntg1_2024_compliant())
+		return esdm_ntg1_jent_seeded(eb);
 
 	return (collected_entropy >=
 		esdm_get_seed_entropy_osr(do_full_init, false));
 }
 
 /*
- * Do collections like @eb bring a seeding closer to the fully seeded level of
- * esdm_fully_seeded()? The emergency reseeding of esdm_drng_seed_es() adds up
- * collections while this holds and returns otherwise, so it cannot go on
- * without an end over sources that never meet the rule.
+ * Do collections like @eb bring a seeding closer to esdm_fully_seeded()? The
+ * emergency reseeding of esdm_drng_seed_es() adds up collections only while
+ * this holds, so it ends over sources that never meet the rule.
  *
- * Every source that delivered counts towards the entropy in total. The NTG.1
- * rule of an initial seeding counts per source: one that delivered adds to
- * its own share only, so the level is in reach with two sources delivering,
- * or with the jitter RNG delivering where it suffices on its own - see
- * esdm_ntg1_jent_self_sufficient(). One other source alone does not get
- * there however often it is collected from.
+ * Any source that delivered counts, except for the NTG.1 initial seeding,
+ * where only the jitter RNG does - see esdm_ntg1_jent_seeded().
  */
 bool esdm_fully_seeded_progress(bool do_full_init, struct entropy_buf *eb)
 {
@@ -645,11 +611,10 @@ bool esdm_fully_seeded_progress(bool do_full_init, struct entropy_buf *eb)
 		return delivered >= 1;
 
 #ifdef ESDM_ES_JENT
-	if (esdm_jent_ntg1() && eb->entropy_es[esdm_ext_es_jitter].e_bits)
-		return true;
+	return !!eb->entropy_es[esdm_ext_es_jitter].e_bits;
+#else
+	return false;
 #endif
-
-	return delivered >= 2;
 }
 
 uint32_t esdm_entropy_rate_eb(struct entropy_buf *eb)
@@ -770,21 +735,18 @@ void esdm_set_write_wakeup_bits(uint32_t val)
 		return;
 
 	/*
-	 * Cap at what the auxiliary pool can actually hold - all
-	 * ESDM_NUM_AUX_BLOCKS blocks of it, which is what esdm_set_wakeup_bits()
-	 * initializes this variable to. Capping at one digest, the size of a
-	 * single block, clamped every caller to 1/ESDM_NUM_AUX_BLOCKS of what it
-	 * asked for: the default read back from esdm_get_write_wakeup_bits()
-	 * could not be restored, and esdm_need_entropy() - hence the
-	 * /dev/random write poll - reported satisfied far too early.
+	 * Cap at what the auxiliary pool can hold - all ESDM_NUM_AUX_BLOCKS
+	 * blocks, which is what esdm_set_wakeup_bits() initializes this
+	 * variable to. A cap at one block would not let the default be
+	 * restored, and esdm_need_entropy() - hence the /dev/random write
+	 * poll - would report satisfied far too early.
 	 */
 	esdm_write_wakeup_bits = min_uint32(val, esdm_avail_poolsize_aux());
 
 	/*
-	 * The threshold is one side of esdm_need_entropy(): moving it changes
-	 * the need without any change of the pool, so publish it here, as the
-	 * pool does after its changes. Nothing is evaluated before the status
-	 * segment exists.
+	 * Moving the threshold changes esdm_need_entropy() without any change
+	 * of the pool, so publish it here. Nothing is evaluated before the
+	 * status segment exists.
 	 */
 	esdm_shm_status_set_need_entropy();
 }
@@ -795,13 +757,8 @@ static uint32_t esdm_init_entropy_level(bool fully_seeded)
 		/* Apply SP800-90C oversampling if applicable */
 		return esdm_get_seed_entropy_osr(!fully_seeded, false);
 
-	/*
-	 * Approximation so that the ES needed for NTG.1 should deliver 240 bits
-	 * each: an NTG.1 conformant jitter RNG is one such source, any other
-	 * setup needs two of them.
-	 */
-	return esdm_jent_ntg1() ? ESDM_AIS2031_NPTRNG_MIN_ENTROPY :
-				  (2 * ESDM_AIS2031_NPTRNG_MIN_ENTROPY);
+	/* NTG.1: the 240 bits the jitter RNG delivers */
+	return ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
 }
 
 /**

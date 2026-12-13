@@ -49,7 +49,8 @@
 
 /*
  * Bounds of an encoded request and response: a field takes a tag byte, a
- * varint at most 5 bytes, bytes their length as a varint and themselves.
+ * varint at most 5 bytes, bytes and a submessage their length as a varint and
+ * themselves.
  */
 #define ESDM_ES_EXT_PROTO_REQ_MAX 32
 #define ESDM_ES_EXT_PROTO_MSG_MAX                                              \
@@ -170,25 +171,6 @@ static inline const char *esdm_es_ext_name_or_null(const char *name)
 }
 
 /*
- * A response: what a provider packs, what the ESDM unpacks. It holds entropy,
- * so it is wiped after use.
- *
- * @data: GET_ENTROPY: the data; STATUS: the JSON object
- * @rate: INFO: the rate declared, ESDM_ES_EXT_PROTO_RATE_NONE for none
- * @name: INFO: the name declared, not NUL terminated
- */
-struct esdm_es_ext_proto_rsp {
-	uint16_t type;
-	int32_t status;
-	uint32_t entropy_bits;
-	uint8_t data[ESDM_ES_EXT_PROTO_MAX_RSP_DATA];
-	size_t datalen;
-	uint32_t rate;
-	char name[ESDM_ES_EXT_NAME_MAX];
-	size_t namelen;
-};
-
-/*
  * Unpacking allocates from memory on the stack, wiped afterwards: a bump
  * allocator that frees nothing. A message that needs more is no valid one.
  */
@@ -215,141 +197,186 @@ static inline void esdm_es_ext_proto_free(void *data, void *ptr)
 	(void)ptr;
 }
 
-/* Encode a request into @out: its size, 0 if @outlen is too small */
-static inline size_t esdm_es_ext_proto_req_pack(uint8_t *out, size_t outlen,
-						uint16_t type, uint32_t length)
+/* Memory for unpacking a message of at most @enc bytes with one submessage */
+#define ESDM_ES_EXT_PROTO_MEM(msg, sub, enc)                                   \
+	(sizeof(msg) + sizeof(sub) + (enc) + 64)
+
+/*
+ * Encode a request into @out of @outlen bytes: the message @input of a method
+ * of the service. Its size, 0 if it does not fit or @input is of no method.
+ */
+static inline size_t esdm_es_ext_proto_call_pack(uint8_t *out, size_t outlen,
+						 const ProtobufCMessage *input)
 {
-	EsExtRequest msg = ES_EXT_REQUEST__INIT;
+	EsdmEsExt__Request msg = ESDM_ES_EXT__REQUEST__INIT;
 
 	msg.version = ESDM_ES_EXT_PROTO_VERSION;
-	msg.type = (EsExtType)type;
-	msg.length = length;
-	if (es_ext_request__get_packed_size(&msg) > outlen)
+	if (input->descriptor == &esdm_es_ext__get_entropy_request__descriptor) {
+		msg.request_case = ESDM_ES_EXT__REQUEST__REQUEST_GET_ENTROPY;
+		msg.get_entropy = (EsdmEsExt__GetEntropyRequest *)input;
+	} else if (input->descriptor ==
+		   &esdm_es_ext__selftest_request__descriptor) {
+		msg.request_case = ESDM_ES_EXT__REQUEST__REQUEST_SELFTEST;
+		msg.selftest = (EsdmEsExt__SelftestRequest *)input;
+	} else if (input->descriptor ==
+		   &esdm_es_ext__status_request__descriptor) {
+		msg.request_case = ESDM_ES_EXT__REQUEST__REQUEST_STATUS;
+		msg.status = (EsdmEsExt__StatusRequest *)input;
+	} else if (input->descriptor ==
+		   &esdm_es_ext__info_request__descriptor) {
+		msg.request_case = ESDM_ES_EXT__REQUEST__REQUEST_INFO;
+		msg.info = (EsdmEsExt__InfoRequest *)input;
+	} else {
 		return 0;
-	return es_ext_request__pack(&msg, out);
+	}
+	if (esdm_es_ext__request__get_packed_size(&msg) > outlen)
+		return 0;
+	return esdm_es_ext__request__pack(&msg, out);
 }
 
-/* @return 0, or -EPROTO for what is no valid request */
-static inline int esdm_es_ext_proto_req_unpack(const uint8_t *in, size_t len,
-					       uint16_t *type, uint32_t *length)
+/* Memory esdm_es_ext_proto_req_parse() takes for a request */
+#define ESDM_ES_EXT_PROTO_REQ_MEM                                              \
+	ESDM_ES_EXT_PROTO_MEM(EsdmEsExt__Request, EsdmEsExt__GetEntropyRequest, \
+			      ESDM_ES_EXT_PROTO_REQ_MAX)
+
+/*
+ * The request of @len bytes at @in, unpacked into @mem and checked: NULL for
+ * what is no valid request.
+ */
+static inline EsdmEsExt__Request *
+esdm_es_ext_proto_req_parse(struct esdm_es_ext_proto_mem *mem,
+			    const uint8_t *in, size_t len)
 {
-	_Alignas(16) uint8_t
-		buf[sizeof(EsExtRequest) + ESDM_ES_EXT_PROTO_REQ_MAX + 64];
-	struct esdm_es_ext_proto_mem mem = { .buf = buf, .len = sizeof(buf) };
 	ProtobufCAllocator allocator = { .alloc = esdm_es_ext_proto_alloc,
 					 .free = esdm_es_ext_proto_free,
-					 .allocator_data = &mem };
-	EsExtRequest *msg = es_ext_request__unpack(&allocator, len, in);
-	uint32_t max = 0, min = 0;
+					 .allocator_data = mem };
+	EsdmEsExt__Request *msg =
+		esdm_es_ext__request__unpack(&allocator, len, in);
+	uint32_t length, max;
 
+	if (!msg || msg->version != ESDM_ES_EXT_PROTO_VERSION)
+		return NULL;
+
+	switch (msg->request_case) {
+	case ESDM_ES_EXT__REQUEST__REQUEST_GET_ENTROPY:
+		length = msg->get_entropy->length;
+		max = ESDM_ES_EXT_PROTO_MAX_DATA;
+		break;
+	case ESDM_ES_EXT__REQUEST__REQUEST_STATUS:
+		length = msg->status->max_length;
+		max = ESDM_ES_EXT_PROTO_STATUS_MAX;
+		break;
+	case ESDM_ES_EXT__REQUEST__REQUEST_SELFTEST:
+	case ESDM_ES_EXT__REQUEST__REQUEST_INFO:
+		return msg;
+	case ESDM_ES_EXT__REQUEST__REQUEST__NOT_SET:
+	case _ESDM_ES_EXT__REQUEST__REQUEST__CASE_IS_INT_SIZE:
+	default:
+		return NULL;
+	}
+
+	return length < 1 || length > max ? NULL : msg;
+}
+
+/*
+ * Encode a response into @out of @outlen bytes: the message @answer a method
+ * of the service returns, or without one the negative errno @error. Its size,
+ * 0 if it does not fit or @answer is of no method.
+ */
+static inline size_t esdm_es_ext_proto_answer_pack(uint8_t *out, size_t outlen,
+						   int32_t error,
+						   const ProtobufCMessage *answer)
+{
+	EsdmEsExt__Response msg = ESDM_ES_EXT__RESPONSE__INIT;
+
+	msg.version = ESDM_ES_EXT_PROTO_VERSION;
+	if (!answer) {
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_ERROR;
+		msg.error = error;
+	} else if (answer->descriptor ==
+		   &esdm_es_ext__get_entropy_response__descriptor) {
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_GET_ENTROPY;
+		msg.get_entropy = (EsdmEsExt__GetEntropyResponse *)answer;
+	} else if (answer->descriptor ==
+		   &esdm_es_ext__selftest_response__descriptor) {
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_SELFTEST;
+		msg.selftest = (EsdmEsExt__SelftestResponse *)answer;
+	} else if (answer->descriptor ==
+		   &esdm_es_ext__status_response__descriptor) {
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_STATUS;
+		msg.status = (EsdmEsExt__StatusResponse *)answer;
+	} else if (answer->descriptor ==
+		   &esdm_es_ext__info_response__descriptor) {
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_INFO;
+		msg.info = (EsdmEsExt__InfoResponse *)answer;
+	} else {
+		return 0;
+	}
+	if (esdm_es_ext__response__get_packed_size(&msg) > outlen)
+		return 0;
+	return esdm_es_ext__response__pack(&msg, out);
+}
+
+/* Memory esdm_es_ext_proto_answer_parse() takes for a response */
+#define ESDM_ES_EXT_PROTO_RSP_MEM                                              \
+	ESDM_ES_EXT_PROTO_MEM(EsdmEsExt__Response, EsdmEsExt__InfoResponse,    \
+			      ESDM_ES_EXT_PROTO_MSG_MAX)
+
+/*
+ * The response of @len bytes at @in, unpacked into @mem, which holds entropy
+ * then: *@answer the message of the type @expected a method returns, or NULL
+ * with the negative errno of the provider in *@error. The caller checks the
+ * values of the message against its request.
+ *
+ * @return 0, or -EPROTO for what is no valid response to the method
+ */
+static inline int
+esdm_es_ext_proto_answer_parse(struct esdm_es_ext_proto_mem *mem,
+			       const uint8_t *in, size_t len,
+			       const ProtobufCMessageDescriptor *expected,
+			       const ProtobufCMessage **answer, int32_t *error)
+{
+	ProtobufCAllocator allocator = { .alloc = esdm_es_ext_proto_alloc,
+					 .free = esdm_es_ext_proto_free,
+					 .allocator_data = mem };
+	EsdmEsExt__Response *msg =
+		esdm_es_ext__response__unpack(&allocator, len, in);
+
+	*answer = NULL;
+	*error = 0;
 	if (!msg || msg->version != ESDM_ES_EXT_PROTO_VERSION)
 		return -EPROTO;
 
-	switch ((uint32_t)msg->type) {
-	case ESDM_ES_EXT_PROTO_GET_ENTROPY:
-		min = 1;
-		max = ESDM_ES_EXT_PROTO_MAX_DATA;
+	switch (msg->response_case) {
+	case ESDM_ES_EXT__RESPONSE__RESPONSE_ERROR:
+		if (msg->error >= 0 ||
+		    msg->error < -ESDM_ES_EXT_PROTO_MAX_ERRNO)
+			return -EPROTO;
+		*error = msg->error;
+		return 0;
+	case ESDM_ES_EXT__RESPONSE__RESPONSE_GET_ENTROPY:
+		*answer = &msg->get_entropy->base;
 		break;
-	case ESDM_ES_EXT_PROTO_STATUS:
-		min = 1;
-		max = ESDM_ES_EXT_PROTO_STATUS_MAX;
+	case ESDM_ES_EXT__RESPONSE__RESPONSE_SELFTEST:
+		*answer = &msg->selftest->base;
 		break;
-	case ESDM_ES_EXT_PROTO_SELFTEST:
-	case ESDM_ES_EXT_PROTO_INFO:
+	case ESDM_ES_EXT__RESPONSE__RESPONSE_STATUS:
+		*answer = &msg->status->base;
 		break;
+	case ESDM_ES_EXT__RESPONSE__RESPONSE_INFO:
+		*answer = &msg->info->base;
+		break;
+	case ESDM_ES_EXT__RESPONSE__RESPONSE__NOT_SET:
+	case _ESDM_ES_EXT__RESPONSE__RESPONSE__CASE_IS_INT_SIZE:
 	default:
 		return -EPROTO;
 	}
-	if (msg->length < min || msg->length > max)
+
+	if ((*answer)->descriptor != expected) {
+		*answer = NULL;
 		return -EPROTO;
-
-	*type = (uint16_t)msg->type;
-	*length = msg->length;
+	}
 	return 0;
-}
-
-/*
- * Encode the response @rsp into @out of @outlen bytes - with a status other
- * than 0 nothing but the status. Its size, 0 if it does not fit.
- */
-static inline size_t
-esdm_es_ext_proto_rsp_pack(uint8_t *out, size_t outlen,
-			   const struct esdm_es_ext_proto_rsp *rsp)
-{
-	EsExtResponse msg = ES_EXT_RESPONSE__INIT;
-
-	msg.version = ESDM_ES_EXT_PROTO_VERSION;
-	msg.type = (EsExtType)rsp->type;
-	msg.status = rsp->status;
-	if (!rsp->status) {
-		msg.entropy_bits = rsp->entropy_bits;
-		msg.data.data = (uint8_t *)rsp->data;
-		msg.data.len = rsp->datalen;
-		if (rsp->type == ESDM_ES_EXT_PROTO_INFO) {
-			msg.rate = rsp->rate;
-			msg.name.data = (uint8_t *)rsp->name;
-			msg.name.len = rsp->namelen;
-		}
-	}
-	if (es_ext_response__get_packed_size(&msg) > outlen)
-		return 0;
-	return es_ext_response__pack(&msg, out);
-}
-
-/*
- * Decode the response of @len bytes at @in to a request of @type for @length
- * bytes into @rsp - checked in size, not in content.
- *
- * @return 0, or -EPROTO for what is no valid response to the request
- */
-static inline int
-esdm_es_ext_proto_rsp_unpack(const uint8_t *in, size_t len, uint16_t type,
-			     uint32_t length, struct esdm_es_ext_proto_rsp *rsp)
-{
-	_Alignas(16) uint8_t
-		buf[sizeof(EsExtResponse) + ESDM_ES_EXT_PROTO_MSG_MAX + 64];
-	struct esdm_es_ext_proto_mem mem = { .buf = buf, .len = sizeof(buf) };
-	ProtobufCAllocator allocator = { .alloc = esdm_es_ext_proto_alloc,
-					 .free = esdm_es_ext_proto_free,
-					 .allocator_data = &mem };
-	EsExtResponse *msg = es_ext_response__unpack(&allocator, len, in);
-	size_t min = 0, max = 0, namemax = 0;
-	uint64_t bitsmax = 0;
-	int ret = -EPROTO;
-
-	if (!msg || msg->version != ESDM_ES_EXT_PROTO_VERSION ||
-	    (uint32_t)msg->type != type || msg->status > 0 ||
-	    msg->status < -ESDM_ES_EXT_PROTO_MAX_ERRNO)
-		goto out;
-
-	if (!msg->status && type == ESDM_ES_EXT_PROTO_GET_ENTROPY) {
-		min = max = length;
-		bitsmax = (uint64_t)length * 8;
-	} else if (!msg->status && type == ESDM_ES_EXT_PROTO_STATUS) {
-		min = 1;
-		max = length;
-	} else if (!msg->status && type == ESDM_ES_EXT_PROTO_INFO) {
-		namemax = ESDM_ES_EXT_NAME_MAX;
-	}
-	if (msg->data.len < min || msg->data.len > max ||
-	    msg->name.len > namemax || msg->entropy_bits > bitsmax)
-		goto out;
-
-	rsp->type = type;
-	rsp->status = msg->status;
-	rsp->entropy_bits = msg->entropy_bits;
-	rsp->datalen = msg->data.len;
-	if (rsp->datalen)
-		memcpy(rsp->data, msg->data.data, rsp->datalen);
-	rsp->rate = msg->rate;
-	rsp->namelen = msg->name.len;
-	if (rsp->namelen)
-		memcpy(rsp->name, msg->name.data, rsp->namelen);
-	ret = 0;
-
-out:
-	memset_secure(buf, 0, sizeof(buf));
-	return ret;
 }
 
 #endif /* _ESDM_ES_EXT_PROTO_H */

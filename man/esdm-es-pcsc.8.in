@@ -21,7 +21,8 @@ reads.
 It uses the card of the first reader holding one. A card that is missing,
 pulled or reset, or a pcscd restarted, is set up anew on the next request. A
 card is tested when it is connected and on every self test of the ESDM \- two
-reads of 16 bytes that must differ \- and one repeating itself is credited with
+reads of 16 bytes that differ, or a third one after two equal ones \- and one
+repeating itself is credited with
 nothing until it passes again. No card is no reason not to serve: the ESDM
 credits nothing meanwhile. While another program holds a transaction on the
 card, a request fails at once.

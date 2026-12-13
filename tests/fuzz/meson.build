@@ -136,7 +136,7 @@ if get_option('es_ext').enabled() or get_option('esdm-es-ext').enabled()
 		# ESDM, and therefore the harness that gets through the most inputs.
 		{
 			'name': 'es_ext_protocol',
-			'sources': [ es_ext_proto_src,
+			'sources': [ es_ext_client_src, es_ext_proto_src,
 				     files('es_ext_protocol_fuzz.c') ],
 			'include': include_dirs_es_ext,
 			'deps': [ protobuf_c_dep, json_c_dep ],
@@ -152,7 +152,7 @@ if get_option('esdm-es-ext').enabled()
 		# of the harness behind it. The harness is the client.
 		{
 			'name': 'es_ext_request',
-			'sources': [ files('../../es-ext/esdm_es_ext_server.c'),
+			'sources': [ es_ext_server_src, es_ext_client_src,
 				     es_ext_proto_src,
 				     files('es_ext_request_fuzz.c') ],
 			'include': include_dirs_es_ext,
@@ -275,9 +275,9 @@ if get_option('openssl-rand-provider').enabled()
 				'link': [ esdm_common_static_lib ],
 				'c_args': [ '-DESDM_FUZZ_PROV_EGD=1' ],
 			},
-			# libesdm-egd-provider-pr: bound to the socket of the
-			# prediction resistance generator, so it accepts what its
-			# sibling refuses.
+			# libesdm-egd-provider-pr: sends every request as the read
+			# command of the ESDM for prediction resistance, so it
+			# accepts what its sibling refuses.
 			{
 				'name': 'ossl_egd_prov_pr',
 				'sources': openssl_prov_egd_src,

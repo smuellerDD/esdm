@@ -12,7 +12,7 @@ DRNG Manager: a random number generator for Linux in user space.
 | `common` | Support code shared by all parts: logging, privileges and namespaces, threading, helpers |
 | `service-rpc` | RPC interface: protobuf-c service, server and client library |
 | `service-egd` | EGD interface: server and client library |
-| `es-ext` | External entropy source: protocol, provider library `libesdm_es_ext`, the PKCS#11 and PC/SC providers, an example |
+| `es-ext` | External entropy source: protocol (`pb`), provider library `libesdm_es_ext` (`server`), the client of the ESDM (`client`), the providers for PKCS#11, PC/SC and KMIP (`kmip`, in Rust), an example |
 | `frontends` | Programs: `server`, `cuse`, `getrandom`, `openssl-provider`, `tool`, `kernel-seeder`, `aux-client`, `server-signal-helper` |
 | `kernel` | Kernel modules `esdm_es` (interrupt and scheduler entropy sources, with kernel patches) and `esdm_cdev` (character devices) |
 | `tests` | One directory per test suite; `tests/tla` holds the TLA+ models, `tests/fuzz` the fuzzers |
@@ -57,6 +57,19 @@ only (`-Desdm-server-rpc=disabled -Dlinux-devfiles=disabled
 - The build has no compiler warnings. A new warning is a defect.
 - Secrets are wiped with the helpers of `common` before their memory is
   released.
+- A protobuf interface declares a service with one message pair per method,
+  not one response for all. The generated files are in a directory `pb`;
+  server and client have one C file per method (`*_s.c`, `*_c.c`), as in
+  `service-rpc`.
+- A format read by another process carries one version, which a release
+  increases once: versions that existed only during development are folded
+  into one.
+- Rust code (`es-ext/kmip`) uses the installed C API only, passes
+  `cargo fmt --check` and `cargo clippy` without warnings, and keeps its
+  `Cargo.lock` in the tree; a nix build takes the crates from it.
+- The description of an option in `meson_options.txt` starts with a
+  one-line summary and a blank line: the manual sets the first line as the
+  summary. A power is written `2**17`.
 
 ## Building and Testing
 
@@ -97,24 +110,38 @@ and what was not run.
 ## TLA+ Models
 
 `tests/tla/<Model>.tla` with its configurations `tests/tla/<Model>/*.cfg`
-model the concurrent parts in PlusCal. `tests/tla/check.sh` checks them:
+model the concurrent parts in PlusCal. `tests/tla/check.py` checks them:
 
 ```sh
-cd tests/tla && nix shell --builders '' nixpkgs#tlaplus18 -c ./check.sh
+nix develop .#tla -c tests/tla/check.py
 ```
 
 - A configuration passes when TLC finds no error, or the error its line
   `\* Expect:` names. `\* Witness:` pins the counterexample. `\* Slow` keeps
   a configuration out of the default run; naming a configuration runs it in
   any case.
-- A change of modelled code changes the model in the same commit. A fixed
-  defect keeps a configuration that shows the defect in the code before the
-  fix.
+- A change of modelled code changes the model in the same commit. The models
+  check the current code only: no switch and no configuration for the code
+  before a fix. A configuration that expects a violation shows a limit of
+  the code as it is.
+- The models are stored without the PlusCal translation; `check.py`
+  translates in a temporary copy. No results of a run in a configuration.
 - Deadlock and liveness checks are on. A configuration that turns one off
   states why.
-- A changed model updates its section, the overview table and the table of
-  findings in `doc/typst/chapters/formal-verification.typ`. State counts
-  come from a run, not from memory.
+- A changed model updates its section
+  (`doc/typst/chapters/formal-verification-<model>.typ`) and the overview
+  table and the table of findings in
+  `doc/typst/chapters/formal-verification.typ`. State counts come from a
+  run, not from memory; a count that was not confirmed is left out.
+- The formal verification is a preview and work in progress: not fully
+  reviewed, subject to change. The documents say so.
+- A claimed result needs a property that fails when its guard is removed.
+  A property that holds by the construction of the model is listed as a
+  consistency check, not as a result.
+- The models are written by an LLM from the code and checked by hand. The
+  documents say so and do not call them written by hand.
+- Reports about a model state what changed and what a run found. They do
+  not explain the model.
 
 ## Documentation
 
@@ -300,7 +327,23 @@ Appearance:
 
 Rules for the text:
 
-- Formal technical English, no first person, no informal headings.
+- Formal technical English for well-educated readers, no first person, no
+  informal headings. Formal is not long: complete sentences with subject,
+  verb and object early, the exact technical verb, no colloquial wording,
+  no filler, no chains of "of the ... of the".
+- No page is nearly empty: fewer than five lines of text on a page is a
+  defect, in A4 and in US Letter. Scan every document after a change
+  (`pdftotext -layout`, lines per page); a page filled by figures is fine.
+- The option reference is generated from the `meson_options.txt` of the
+  code as it is released, never from an older copy; the generator sets
+  powers and comparisons as mathematics and quoted names as code.
+- Each tool of the manual has the same section: purpose, synopsis, the
+  table of options, one table of exit status, signals and environment
+  variables, examples, the manual page. A tool without a signal handler or
+  an environment variable says so in the table.
+- The manual describes operation by task - starting, the kernel RNG,
+  suspend, resume and cloned virtual machines, monitoring - and refers to
+  the design document for the reasons.
 - The document is not Common Criteria documentation, but it must be easy to
   reference from such documentation: stable section labels, defined terms,
   one statement per place.
@@ -315,7 +358,11 @@ Rules for the text:
 
 Rules for the slides and the poster:
 
-- Slide titles are short and formal.
+- Slide titles are short and formal, and say what the slide states. A
+  comparison names whose property a statement is: what the ESDM adds and
+  what it costs, not a list that could be read as the alternative's.
+- A term of the project that an outsider does not know is explained on the
+  slide that introduces it.
 - The short deck is the full deck with the slides marked `short: true`.
   There is one source.
 - The poster has a stated purpose in the header comment of its source.
@@ -325,12 +372,22 @@ Rules for the slides and the poster:
   checking.
 - Look at the rendered result before reporting a visual change.
 
+## Change Log
+
+- `CHANGES.md` and the change log of the design document list what a user
+  or an evaluator notices: features, changes of interfaces and of
+  compliance, and fixes of defects that the last release had.
+- A defect that was introduced and fixed between two releases is not
+  listed.
+- Tests are not listed one by one; an extended test coverage is one entry.
+
 ## Commits
 
 - One topic per commit. The message starts with the component and a
   lowercase summary: `server: no core dumps after the privilege drop`.
 - Every commit carries the `Signed-off-by` line of the committer
-  (`git commit -s`).
+  (`git commit -s`). The message is short, a list of what was wrong and
+  what holds now, and has no link to a session.
 - Commit and push only when asked. Rewrite published history only with
   explicit permission.
 - Do not commit build directories, rendered documents or secrets.

@@ -24,7 +24,7 @@
 // accent-text: blue text on white, accent-soft: table header rows, navy:
 // background of the title slide and the section dividers.
 #import "../palette.typ": *
-#import "../inputs.typ": esdm-version, doc-date
+#import "../inputs.typ": esdm-version
 #import "../icons.typ": icon
 #let hairline = line-color
 #let link-blue = accent-text
@@ -347,9 +347,9 @@
 }
 
 // A section divider in the colours of the title slide: the number of the
-// section, its title and what it covers. It makes the section the current
-// one of the footer. Without a `number` it starts the backup section.
-#let section-slide(number: none, title: none, subtitle: none) = {
+// section and its title. It makes the section the current one of the
+// footer. Without a `number` it starts the backup section.
+#let section-slide(number: none, title: none) = {
   context current-section.update(if number == none {
     deck-sections.get().len() + 1
   } else { number })
@@ -371,10 +371,6 @@
     v(20pt)
     text(size: 40pt, weight: "semibold", fill: background, tracking: -0.4pt,
       title)
-    if subtitle != none {
-      v(20pt)
-      text(size: 20pt, fill: on-navy-soft, subtitle)
-    }
   }))
   pagebreak(weak: true)
 }

@@ -2,15 +2,16 @@
 
 = Secure Implementation and Hardening <sec:hardening>
 
-This chapter is for auditors and integrators: how the #ac("ESDM") protects
-itself and the secrets it holds – from the compiler flags of its build to the
-systemd sandbox, the isolation and privilege drop of the server, the
-handling of secrets in memory, the bounds on its input and the conditions
-on its output. The chapter derives the measures from the attacker model of
-section @sec:attacker-model and the security domains of section
-@sec:security-domains, which it does not restate: section
-@sec:hardening-threats assigns every measure to the threat it counters, and
-the sections after it treat one class of measures each, in one structure:
+This chapter addresses auditors and integrators. It describes how the
+#ac("ESDM") protects itself and the secrets it holds – from the compiler
+flags of its build to the systemd sandbox, the isolation and privilege drop
+of the server, the handling of secrets in memory, the bounds on its input
+and the conditions on its output. The chapter derives the measures from the
+attacker model of section @sec:attacker-model and the security domains of
+section @sec:security-domains, which it does not restate. Section
+@sec:hardening-threats assigns every measure to the threat it counters.
+Sections @sec:compiler-flags to @sec:kernel-module-hardening each treat one
+class of measures in one structure:
 
 / Technology: what current compilers, the C library and the kernel offer.
 / Used: what the #ac("ESDM") uses – the flag, the call or the unit setting,
@@ -22,7 +23,10 @@ the sections after it treat one class of measures each, in one structure:
 / Decision: used, used conditionally or not used, with the reason.
 / Verification: how the measure is checked.
 
-#par(first-line-indent: 0pt)[Figure @fig:hardening-layers shows the layers.]
+#par(first-line-indent: 0pt)[Sections @sec:bounded-input and
+@sec:output-gate summarize measures that other sections specify. Section
+@sec:weakening-options names what weakens the hardening. Figure
+@fig:hardening-layers shows the layers.]
 
 #figure(
   image("../figures/hardening-layers.svg", width: 100%),
@@ -38,11 +42,11 @@ treated by cryptography, treated by hardening, accepted or out of scope.
 Table @tab:hardening-threats lists the hardening measures with the threat
 each belongs to, table @tab:hardening-verification the condition and the
 verification of each. A measure that is the treatment of a threat is a primary
-measure. A measure of defense in depth stands behind a primary measure or
-limits the damage of a defect that is not known; table
-@tab:hardening-threats names which.
+measure. A measure of defense in depth backs a primary measure or limits
+the damage of an unknown defect; table @tab:hardening-threats states which
+of the two applies.
 The dominant case is a memory-safety defect in the code that parses the
-input of an interface: within the server there is one address space, so
+input of an interface: the server has a single address space, so that
 such a defect reaches the #ac("DRNG") states (section
 @sec:security-domains).
 
@@ -74,13 +78,15 @@ such a defect reaches the #ac("DRNG") states (section
       [Socket mode 0600 of the privileged #ac("RPC") socket; `SO_PEERCRED`
       for the privileged commands of the #ac("EGD") socket; `CAP_SYS_ADMIN`
       for the privileged #ac("IOCTL", pl: true) of the #ac("CUSE") daemons
-      and of `esdm_cdev`],
+      and of `esdm_cdev`. A #ac("CUSE") daemon with `--pid_namespace`
+      accepts the user root instead],
     [T-8: state obtained from swap space, a core dump or a forked
       process],
       [Primary: secrets in memory (section @sec:secrets)],
-      [Wiping after use, locked memory, no core dump, wiped state in a
-      forked child],
-    [T-8: a register or a stack slot left behind],
+      [Wiping after use, locked memory, no core dump, no output in a
+      forked child, which wipes the states of the builtin
+      #ac("DRNG", pl: true)],
+    [T-8: residual data in a register or a stack slot],
       [Defense in depth behind the wiping: cleared call-used registers
       (section @sec:compiler-flags)],
       [`-fzero-call-used-regs=used-gpr`],
@@ -135,7 +141,7 @@ such a defect reaches the #ac("DRNG") states (section
       [Tests "RPC privileged calls of a non-root peer", "EGD server raw
       protocol", "CUSE device handlers" and "esdm_cdev unprivileged ioctls";
       property `PrivAuthorized` of the model of section @sec:fv-rpc-server.
-      The first test needs root (table @tab:validation-threats, T-2)],
+      The first test requires root (table @tab:validation-threats, T-2)],
     [T-8: secrets in memory],
       [Locking and the core dump settings only with `--memlock`],
       [Object code of the wiping recorded in the source; test "ESDM in a
@@ -143,9 +149,9 @@ such a defect reaches the #ac("DRNG") states (section
     [T-8: cleared call-used registers],
       [Where the compiler accepts the
       flag], [The build configuration],
-    [T-24: bounded life of secrets in memory], [The retirement needs a
+    [T-24: bounded life of secrets in memory], [The retirement requires a
       clock; without one the pool withdraws all credit],
-      [Test "ESDM aux pool XDRBG-256": a block and the input hash are gone
+      [Test "ESDM aux pool XDRBG-256": a block and the input hash are retired
       after the maximum age, a block not before the maximum age less the
       fuzz. No test mounts such an attack],
     [T-15: check of the peer of the provider socket], [None],
@@ -174,36 +180,35 @@ no primary measure in this chapter:]
 
 - T-6, T-7 and T-19 are accepted: the local user who consumes the entropy
   of the seed and prediction resistance paths, the local user who forces
-  the fallback of the drop-in interfaces, and the end of the server.
+  the fallback of the drop-in interfaces and the end of the server.
   Section @sec:attacker-model gives the reasons and the interfaces that
   avoid the fallback.
 
 - T-20 to T-23 are out of scope by the assumptions of section
-  @sec:attacker-model. Of these, AS-USER holds a duty of the operator: to
+  @sec:attacker-model. Of these, AS-USER imposes a duty on the operator: to
   run the daemons as a user that nothing else uses (section
   @sec:usage-hardening).
 
 #par(first-line-indent: 0pt)[Table @tab:validation-threats of section
 @sec:validation states for every threat the verification that is necessary,
-the one that exists and the tests that remain for the use in practice; the
-verification entries of this chapter
-agree with it.]
+the verification that exists and the tests that remain for the use in
+practice; the verification entries of this chapter agree with it.]
 
 == Compiler and Linker Hardening <sec:compiler-flags>
 
-The goal is that no build of the #ac("ESDM") lacks the hardening the
+The goal is that no build of the #ac("ESDM") lacks the hardening that the
 compiler and the linker offer. All flags of this section are defense in
-depth: they limit what a memory-safety defect, e.g. in the parser of an
-interface, lets an attacker do. None of them removes a defect.
+depth: they limit what an attacker can achieve through a memory-safety
+defect, e.g. in the parser of an interface. None of them removes a defect.
 
-/ Technology: GCC and Clang offer, by options of the same names
+/ Technology: GCC and Clang offer, under options of the same names
   @gcc-manual @clang-cmdline: a stack protector (`-fstack-protector-strong`),
   stack clash protection (`-fstack-clash-protection`), control-flow
   protection (`-fcf-protection`, Intel #ac("CET")), the clearing of call-used registers on
   return (`-fzero-call-used-regs`) and the initialization of automatic
   variables (`-ftrivial-auto-var-init`). The C library offers fortified
   string and memory functions (`_FORTIFY_SOURCE`, level 3 since glibc 2.34
-  @glibc-news-234). GCC 14 collects a set of them under `-fhardened`:
+  @glibc-news-234). GCC 14 combines a set of them under `-fhardened`:
   `-D_FORTIFY_SOURCE=3`, `-D_GLIBCXX_ASSERTIONS`,
   `-ftrivial-auto-var-init=zero`, `-fPIE -pie -Wl,-z,relro,-z,now`,
   `-fstack-protector-strong`, `-fstack-clash-protection` and, on x86,
@@ -230,15 +235,15 @@ interface, lets an attacker do. None of them removes a defect.
 
 / Availability: Table @tab:compiler-flags gives the first GCC release of
   each flag and how the build applies it. The build probes three flags with
-  `cc.has_argument` and leaves out, without a message, the ones the
+  `cc.has_argument` and silently omits those that the
   compiler rejects: `-fzero-call-used-regs=used-gpr`,
   `-fstack-clash-protection` and `-fcf-protection=full`. Such a build is
   complete but lacks that protection. It passes all other flags without a
   probe: a compiler that rejects one of them fails the build. The build
-  does not probe `-D_FORTIFY_SOURCE=3` either. Level 3 needs glibc 2.34
+  does not probe `-D_FORTIFY_SOURCE=3` either. Level 3 requires glibc 2.34
   @glibc-news-234 and `__builtin_dynamic_object_size`, which GCC supports
-  from version 12 on @gcc12-changes; this document does not state what an
-  older C library or compiler makes of the level.
+  from version 12 on @gcc12-changes; this document does not state how an
+  older C library or compiler treats the level.
 
 / Cost: The repository holds no measurement of the cost of these flags, and
   this document states none. `-fwrapv` enables some optimizations and
@@ -248,12 +253,13 @@ interface, lets an attacker do. None of them removes a defect.
 / Decision: Every measure of `-fhardened` is used except two.
   `-D_GLIBCXX_ASSERTIONS`, which concerns the C++ standard library and so
   the Botan crypto backend only, and `-ftrivial-auto-var-init` are not set;
-  neither the source tree nor its history records a decision on them. The #ac("ESDM") sets the flags
-  individually instead of `-fhardened`, which exists from GCC 14 on only.
+  neither the source tree nor its history records a decision on them. The
+  #ac("ESDM") sets the flags individually instead of `-fhardened`, which
+  exists only from GCC 14 on.
   `-fwrapv` defines the overflow of signed arithmetic as wrapping
   @gcc-manual: as defense in depth against an arithmetic defect, the compiler
   then does not optimize on the assumption that the overflow cannot
-  happen.
+  occur.
 
 / Verification: The build configuration itself. No test and no step of the
   #ac("CI") inspects the built binaries for the flags.
@@ -296,27 +302,28 @@ interface, lets an attacker do. None of them removes a defect.
   caption: [The hardening flags of the build],
 ) <tab:compiler-flags>
 
-The warnings are those of meson's level 3 (`-Wall -Wextra -Wpedantic`) and
-more. Sections @sec:sanitizers and @sec:fuzzing describe the sanitizers, the
-static analysis and the fuzzers that check the code in addition.
+The warnings comprise those of meson's level 3 (`-Wall -Wextra -Wpedantic`)
+and further ones. Sections @sec:sanitizers and @sec:fuzzing describe the
+sanitizers, the static analysis and the fuzzers that additionally check the
+code.
 
 == Secrets in Memory <sec:secrets>
 
-The goal is that a secret outlives its use neither in memory nor in swap
-space nor in a core dump nor in a forked process. This is the treatment of
+The goal is that no secret outlives its use in memory, in swap space, in a
+core dump or in a forked process. This is the treatment of
 the threat T-8 of table @tab:threats.
 
 / Technology: The C library offers `explicit_bzero(3)` since glibc 2.25;
   the kernel offers `mlockall(2)` with `MCL_ONFAULT` since Linux 4.4, the
   dumpable flag of a process (`PR_SET_DUMPABLE`), the core size limit
-  `RLIMIT_CORE`, and `madvise(2)` with `MADV_DONTDUMP` since Linux 3.4 and
+  `RLIMIT_CORE` and `madvise(2)` with `MADV_DONTDUMP` since Linux 3.4 and
   `MADV_WIPEONFORK` since Linux 4.14 @linux-man-pages.
 
 / Used – wiping: Seed buffers, #ac("DRNG") states, keys, the blocks of the
-  auxiliary pool with the digests and seed bits they are made of and handed
-  out as (section @sec:aux-pool), and the buffers of
-  every #ac("RPC") request are wiped as soon as they are no longer needed,
-  with a `memset` the compiler cannot remove as a dead store
+  auxiliary pool with the digests they are formed from and the seed bits
+  they are delivered as (section @sec:aux-pool), and the buffers of every
+  #ac("RPC") request are wiped as soon as they are no longer needed, with a
+  `memset` that the compiler cannot remove as a dead store
   (`common/memset_secure.h`):
 
   ```c
@@ -334,17 +341,25 @@ the threat T-8 of table @tab:threats.
   (`mlockall` with `MCL_CURRENT`, `MCL_FUTURE` and `MCL_ONFAULT`), makes the
   process not dumpable and sets a core size limit of 0
   (`frontends/server/server_main.c`); the unit sets `LimitCORE=0` as well.
-  The state of the builtin ChaCha20 #ac("DRNG") is locked by itself
+  The state of the builtin ChaCha20 #ac("DRNG") is locked separately
   (`mlock` in `crypto/chacha20_drng.c`). The #acs("PKCS")\#11 provider makes
-  itself not dumpable, which keeps it out of core dumps and of `ptrace(2)`
-  by its user.
+  itself not dumpable, which excludes it from core dumps and from
+  `ptrace(2)` by its user.
 
-/ Used – fork: A child forked from a process that runs the #ac("ESDM")
-  library wipes every #ac("DRNG") state before anything else and serves no
-  output (`pthread_atfork` handler `esdm_drng_mgr_atfork_child`).
+/ Used – fork: In a child forked from a process that runs the #ac("ESDM")
+  library, every call for random data or a seed fails with `-EOPNOTSUPP`
+  (`pthread_atfork` handler `esdm_drng_mgr_atfork_child`). The handler wipes
+  and frees the states of the builtin #ac("DRNG", pl: true) only, the Hash
+  #ac("DRBG") and the ChaCha20 #ac("DRNG") (`esdm_drng_wipe_forked`). It
+  takes no lock, as a lock may be held by a thread that does not exist in
+  the child. It leaves the state of a #ac("DRNG") of another crypto library
+  in place, as the release may hang on a lock held in that library (comments
+  in `esdm/esdm_drng_mgr.c`). The auxiliary pool, the pools of the
+  #acs("eBPF")-based entropy sources and the seed buffers stay in the memory
+  of the child as well.
 
-/ Availability: `memset_secure` needs the inline assembly of GCC and Clang
-  and no library function. `MCL_ONFAULT` needs Linux 4.4; on an older
+/ Availability: `memset_secure` requires the inline assembly of GCC and Clang
+  and no library function. `MCL_ONFAULT` requires Linux 4.4; on an older
   kernel `mlockall` fails and the server exits, as it does when any step of
   `--memlock` fails. The lock of the ChaCha20 state is attempted in every
   process; the #ac("DRNG") continues without it when the kernel refuses
@@ -358,32 +373,32 @@ the threat T-8 of table @tab:threats.
   keeps `CAP_SYS_RESOURCE` in the capability bounding set.
 
 / Decision: Three settings act together, each for a reason. The dumpable
-  flag is cleared because a core size limit alone does not stop a core
+  flag is cleared because a core size limit alone does not prevent a core
   dump that the kernel pipes to a program: `RLIMIT_CORE` is not enforced
   for such dumps @linux-man-pages. The core size limit is set in addition
   because the kernel resets the dumpable flag to the value of
   `fs.suid_dumpable` when the effective user #ac("ID") changes
-  @linux-man-pages, which the privilege drop does, and systemd sets
-  `fs.suid_dumpable` to 2 @systemd-coredump; the limit survives the drop,
+  @linux-man-pages. The privilege drop changes it, and systemd sets
+  `fs.suid_dumpable` to 2 @systemd-coredump. The limit survives the drop,
   and `systemd-coredump` processes a core dump only when the limit of the
   process permits it @systemd-coredump. The #ac("ESDM") uses its own
   `memset_secure` instead of `explicit_bzero`, a fork handler instead of
-  `MADV_WIPEONFORK`, and the dumpable flag instead of `MADV_DONTDUMP`; the
+  `MADV_WIPEONFORK` and the dumpable flag instead of `MADV_DONTDUMP`. The
   sources record the choice of the barrier of `memset_secure` among four
-  candidates, and no comparison with the other functions. `--memlock` is
+  candidates and no comparison with the other functions. `--memlock` is
   an option and not unconditional; the sources record no reason for that.
 
 / Verification: The header comment of `common/memset_secure.h` records the
   object code that GCC and Clang generate for the barrier at `-O3`. The test
   suite checks that a forked child delivers no output (section
   @sec:test-suite, test "ESDM in a forked process"). It does not check the
-  effect of the memory locking and of the core dump settings. Without `--memlock`, the server applies
-  neither.
+  effect of the memory locking and of the core dump settings. Without
+  `--memlock`, the server applies neither.
 
 == Privileges and Isolation <sec:isolation>
 
-The goal is that a defect in the code that serves clients cannot be used
-with the privileges of root. The access control of the privileged
+The goal is that a defect in the code that serves clients cannot be
+exploited with the privileges of root. The access control of the privileged
 operations in this section is the treatment of T-2, the unprivileged local
 user who calls them; the privilege drop and the namespaces are defense in
 depth behind the bounded input (section @sec:bounded-input, T-17): they
@@ -395,15 +410,15 @@ defect, can reach.
   (`seccomp(2)`) and Landlock access rules (`landlock(7)`)
   @linux-man-pages.
 
-/ Used: `esdm-server` uses its root privileges only to set itself up, in the
-  order of figure @fig:server-startup, and drops them permanently before it
-  serves any client. It enters mount, cgroup and network namespaces of its
-  own (`linux_isolate_namespace` in `common/linux_support.c`) and, with
-  `--pid_namespace`, a #ac("PID") namespace.
+/ Used: `esdm-server` uses its root privileges only for its initialization,
+  in the order of figure @fig:server-startup, and drops them permanently
+  before it serves any client. It enters its own mount, cgroup and network
+  namespaces (`linux_isolate_namespace` in `common/linux_support.c`) and,
+  with `--pid_namespace`, a #ac("PID") namespace.
 
 / Availability: Of the namespaces used, the cgroup namespace is the newest;
   `unshare(2)` offers it since Linux 4.6 @linux-man-pages. A failure to
-  enter the namespaces or to drop the privileges ends the start-up
+  enter the namespaces or to drop the privileges aborts the start-up
   (`esdm_rpc_server_init`).
 
 / Cost: None measured. The network namespace leaves the server without a
@@ -421,7 +436,7 @@ defect, can reach.
   "esdm-server without its supervisor" of the suite `server` verify the
   supervision in the #ac("PID") namespace. The test "RPC privileged calls of
   a non-root peer" of the suite `rpc_client` verifies the socket mode and
-  the peer check of every privileged #ac("RPC") call, each on its own, as
+  the peer check of every privileged #ac("RPC") call, each separately, as
   root only (table @tab:validation-threats, T-2). This chapter names no test
   that checks the user and the namespaces of the running server.
 
@@ -431,29 +446,32 @@ defect, can reach.
   caption: [The start-up of `esdm-server`],
 ) <fig:server-startup>
 
-After the drop, the server cannot regain root: it changes its real,
+After the drop, the server cannot regain root privileges: it changes its real,
 effective and saved user and group #ac("ID", pl: true) and drops its
 supplementary groups. The drop isolates the server from the other users of
 the system, not from the processes of the user it drops to: with the default
 `nobody`, which other software shares, the isolation is weaker than the
 attacker model assumes (section @sec:attacker-model), and the daemons are to
-run as a user that nothing else uses (section @sec:usage-hardening). Every
-privileged #ac("RPC") call (section @sec:if-rpc-p lists them) checks, in
-addition to
-the socket mode of 0600, that the peer is root (`SO_PEERCRED`,
-`service-rpc/server/esdm_rpc_server.c`); the #ac("EGD") interface credits
-written data and accepts its administrative
-commands for root only as well. The #ac("CUSE") daemons give up their privileges
-transiently and take them back only for the device operations that need them,
-and accept the privileged #ac("IOCTL", pl: true) only from callers with
-`CAP_SYS_ADMIN`.
+run as a user that nothing else uses (option `--username`, section
+@sec:usage-hardening). `esdm-proc` has no such option and always drops to
+`nobody`. Every
+privileged #ac("RPC") call (listed in section @sec:if-rpc-p) checks, in
+addition to the socket mode of 0600, that the peer is root (`SO_PEERCRED`,
+`service-rpc/server/esdm_rpc_server.c`); the #ac("EGD") interface likewise
+credits written data and accepts its administrative commands for root only.
+The #ac("CUSE") daemons relinquish their privileges temporarily and regain
+them only for the device operations that require them. They accept the
+privileged #ac("IOCTL", pl: true) only from callers with `CAP_SYS_ADMIN`. A
+daemon that cannot look up its caller, as with `--pid_namespace`, accepts
+the user root instead, with or without the capability
+(`esdm_cuse_client_privileged`).
 
 With `--pid_namespace`, the server and the #ac("CUSE") daemons run as the
-init process of a #ac("PID") namespace of their own, in which they see no
-other process, and the process that was started stays outside as the
-supervisor that forwards the signals (IF-SIG.1, section @sec:if-sig). No
-daemon serves on behind a supervisor that ended: it is told of the end by the
-kernel, whatever ended the supervisor, and shuts down.
+init process of their own #ac("PID") namespace, in which they see no other
+process, and the process that was started remains outside as the supervisor
+that forwards the signals (IF-SIG.1, section @sec:if-sig). No daemon
+continues to serve after its supervisor has ended: the kernel notifies it
+of the end, whatever its cause, and the daemon shuts down.
 
 == The systemd Sandbox <sec:systemd-sandbox>
 
@@ -463,9 +481,10 @@ on its code being correct. The sandbox is defense in depth behind the
 privilege drop and the bounded input: it limits what code execution in a
 daemon can reach.
 
-/ Technology: The service manager systemd offers per unit a capability bounding set, mount and
-  network namespaces, a device policy, protections of kernel interfaces and
-  a system call filter, which it implements with seccomp @systemd-exec.
+/ Technology: The service manager systemd offers per unit a capability
+  bounding set, mount and network namespaces, a device policy, protections
+  of kernel interfaces and a system call filter, which it implements with
+  seccomp @systemd-exec.
 
 / Used: `esdm-server` runs with a capability bounding set of
   `CAP_SYS_ADMIN`, `CAP_SETUID`,
@@ -475,7 +494,12 @@ daemon can reach.
   in a build with `es_jent_kernel`), protected kernel tunables, modules, logs
   and clock, a strict device policy, a system call
   filter, `NoNewPrivileges`, `MemoryDenyWriteExecute`, `LockPersonality` and
-  `RestrictSUIDSGID` (`frontends/server/esdm-server.service.in`).
+  `RestrictSUIDSGID` (`frontends/server/esdm-server.service.in`). The unit
+  grants the five capabilities as ambient capabilities as well
+  (`AmbientCapabilities`). In a build with an #acs("eBPF")-based entropy
+  source, it adds `CAP_BPF` and `CAP_PERFMON` to the bounding set and the
+  system calls `bpf` and `perf_event_open` to the filter
+  (`frontends/server/meson.build`).
 
 / Availability: The newest directive of the server unit is `ProtectProc`,
   which systemd offers from version 247 on @systemd-exec. An installation
@@ -484,15 +508,16 @@ daemon can reach.
 / Cost: None measured.
 
 / Decision: The comments in the units explain the gaps. `@privileged`
-  stays allowed, as it holds the system calls of the privilege drop, and
+  remains allowed, as it contains the system calls of the privilege drop, and
   `ProcSubset=pid` is not set, as it would hide
   `/proc/sys/crypto/fips_enabled`. The #ac("CUSE") daemons and `esdm-proc` mount
-  over `/dev` and `/proc`, which must reach the host, so they forgo the
-  mount namespacing options; the kernel seeder (which keeps `CAP_SYS_ADMIN`
-  for the #ac("IOCTL", pl: true) of the kernel), the suspend helper (which keeps
-  `CAP_KILL` to signal the server), the resume helper and the unit waiting for
-  the seeding keep these options, the last two without any capability and the
-  last one as a dynamic user.
+  over `/dev` and `/proc`, which must reach the host, so they omit the
+  mount namespacing options. The kernel seeder, the suspend helper, the
+  resume helper and the unit waiting for the seeding keep these options. The
+  kernel seeder keeps `CAP_SYS_ADMIN` for the #ac("IOCTL", pl: true) of the
+  kernel, and the suspend helper keeps `CAP_KILL` to signal the server. The
+  resume helper and the unit waiting for the seeding have no capability, and
+  the latter runs as a dynamic user.
 
 / Verification: The virtual machine tests start the daemons from their units
   (section @sec:vm-tests); one of them checks that the sandbox leaves the
@@ -529,25 +554,32 @@ defense in depth against a defect in the modules themselves.
 == Bounded Input <sec:bounded-input>
 
 The goal is that no client and no entropy source provider exhausts the
-memory, the descriptors or the workers of the server; every input therefore
-has a fixed bound. This is the treatment of the threats T-13 and T-14 of
-the malicious client, T-15 of the false provider and T-16 of the stalling
-device (table @tab:threats). An #ac("RPC") message has
-at most 64 KiB; the header
+memory, the descriptors or the workers of the server. Every input therefore
+has a fixed bound. This treats the threats T-13 to T-16 of table
+@tab:threats.
+
+An #ac("RPC") message has at most 64 KiB. The header
 length and the method index are checked before anything is unpacked, and
 unpacking allocates from an overflow-checked area of fixed size. A worker
 serves at most 1024 connections and closes idle ones after 2 seconds, the
-default of the build option `esdm-server-rpc-idle-timeout-usec`. The #ac("EGD") server accepts
-at most 2048 connections, transfers at most 255 bytes per command of the
-original protocol and 64 KiB per bulk or status command, gives up on
-a client stalling a write for 30 seconds, and never blocks its single
-worker on a client. An external entropy source provider must run as root or
+default of the build option `esdm-server-rpc-idle-timeout-usec`.
+The #ac("EGD") server accepts
+at most 2048 connections and transfers at most 255 bytes per command of the
+original protocol and 64 KiB per bulk or status command. It abandons
+a client that stalls a write for 30 seconds and never blocks its single
+worker on a client. It has no idle timeout and no limit per user, and its
+sockets are open to every user (mode 0666): a local user who holds all
+connections denies the interfaces that rest on #ac("EGD"), which have no
+fallback (T-6).
+
+An external entropy source provider must run as root or
 as `es_ext_peer_uid`, is self tested on every connection and timed out
 after 2 seconds. Signal handlers only set flags, and every error path of
-the C code goes through the same checking macros (`common/ret_checkers.h`).
+the C code passes through the same checking macros (`common/ret_checkers.h`).
 Sections @sec:if-rpc-framing, @sec:if-egd and @sec:ext-es specify the
 interfaces these bounds belong to.
-The tests cover a part of these bounds: "RPC server robustness" the idle
+
+The tests cover part of these bounds: "RPC server robustness" the idle
 timer, "EGD server raw protocol" the wire protocol and that a waiting client
 does not block the worker, "External ES source of the ESDM" the check of the
 provider and its deadline, "ES bounded device read" the deadline of a device
@@ -558,24 +590,21 @@ the gaps.
 
 == Output Only After Self Tests and Seeding <sec:output-gate>
 
-The #ac("ESDM") hands out no random number before the self tests of its
+The #ac("ESDM") delivers no random number before the self tests of its
 cryptographic primitives have passed and its initial #ac("DRNG") is fully
 seeded; a failed self test stops all output permanently, and a passing test
-never clears a failure. The gate enforces the treatment of the threats T-5
-and T-18, which table @tab:threats classifies as cryptography, as the self
-tests and the seed levels are mechanisms of the design (DD-7 and DD-10 of
-section @sec:rationale). It serves the asset A-AVAIL in its second part, no
-output before the #ac("ESDM") is operational, and it meets the requirement of
+never clears a failure. The gate treats the threats T-5 and T-18 of table @tab:threats (DD-7 and
+DD-10 of section @sec:rationale). It serves the second part of the asset A-AVAIL and meets the requirement of
 #ac("SP") 800-90C section 8.1.2.2 to terminate the operation on a failure of
 a component that is not an entropy source (section @sec:sp80090c). Section
 @sec:self-tests specifies the self tests,
 their schedule and the integrity test of the #ac("FIPS") mode, section
 @sec:seed-levels the fully seeded level. The test "ESDM security - self
-tests" of the suite `security` verifies that a failed self test stops all
-output (section @sec:security-tests). Chapter @sec:integrations shows how the integrations
-keep this property toward their callers.
+tests" verifies that a failed self test stops all output (section
+@sec:security-tests). Chapter @sec:integrations shows how the integrations
+preserve this property.
 
-== Build Options That Weaken Hardening <sec:weakening-options>
+== Options and Defaults That Weaken Hardening <sec:weakening-options>
 
 #warning-note[The build options `testmode`, `memory-debug` and `fuzzing`,
 all disabled by default, must not be set in a production build: `testmode`
@@ -583,7 +612,7 @@ compiles in fault injection and test hooks and moves the sockets to `/tmp`,
 `memory-debug` changes the allocator, and `fuzzing` exposes entry points for
 the fuzzers.]
 
-The SELinux policy of `esdm-proc` in `addon/` declares its domain
-permissive: it logs, but does not enforce. The #ac("CUSE") daemons fall back to
-the kernel devices while the #ac("ESDM") server cannot be reached (table
-@tab:interfaces).
+Two defaults weaken the hardening without a build option: the SELinux
+policy of `esdm-proc` in `addon/` is permissive, and the #ac("CUSE") daemons
+fall back to the kernel devices while the #ac("ESDM") server cannot be
+reached (table @tab:interfaces).

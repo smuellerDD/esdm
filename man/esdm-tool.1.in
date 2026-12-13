@@ -94,9 +94,10 @@ Print the number of entropy bits accounted for in the auxiliary pool.
 Print the number of entropy bits accounted for in the internal state.
 .TP
 .BR \-w ", " \-\-wait\-until\-seeded " \fITRIES\fR"
-Poll the seeding state once per second, at most
+Check the seeding state in up to
 .I TRIES
-times, and exit as soon as the ESDM is fully seeded. A negative
+rounds. Each unsuccessful check triggers a one-byte read with a one-second
+timeout. If the last read succeeds, check the state once more. A negative
 .I TRIES
 waits without limit. Useful in service units
 that must not start before random data of full quality is available.
@@ -122,11 +123,12 @@ Request the data from the prediction\-resistance generator, which reseeds from
 the entropy sources for every request.
 .TP
 .B \-\-timeout\-msec " \fIMSEC\fR"
-Bound
-.B \-\-get\-random
-by a timeout of
+For
+.BR \-\-get\-random ,
+apply a timeout of
 .I MSEC
-milliseconds instead of blocking indefinitely.
+milliseconds to each request of up to 8192 bytes. A larger read can take
+longer than one timeout.
 .TP
 .B \-\-allow\-unseeded
 Let
@@ -220,6 +222,9 @@ Implies
 .TP
 .B \-\-stress\-delay
 Run a single\-threaded delay measurement.
+The delay, thread and process tests count only complete reads. Time spent
+on failed or short reads reduces the reported rates. A duration of zero
+performs no reads.
 .TP
 .B \-\-stress\-process
 Run the delay stress test on all cores, using processes.
@@ -335,8 +340,9 @@ time is up. The daemon holds such a read back for up to one second while its
 DRNGs await a reseed, so that the timeout may be exceeded by that.
 .TP
 .BR \-\-write\-to\-aux\-pool ", " \-\-write\-entropy\-bits
-The data is written 255 bytes at a time, each write with the part of the
-entropy claim its bytes can hold.
+The server acknowledges each bulk insertion. For a nonzero entropy claim,
+the tool checks privileges before sending data and submits one credit on
+the same connection after all insertions succeed.
 .TP
 .BR \-\-clear\-pool ", " \-\-reseed\-crng ", " \-\-max\-reseed\-secs
 No difference.
@@ -375,6 +381,10 @@ scripts and service units. Status 1 is returned when a command fails, after
 or without a command, for an invalid argument, for a command the interface of
 the build cannot express, and for a command requiring
 root when run by another user.
+.B \-\-get\-random
+and
+.B \-\-get\-seed
+also return status 1 if writing the result to standard output fails.
 .PP
 .BR \-\-status ,
 .BR \-\-status\-json ,

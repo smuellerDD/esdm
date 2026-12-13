@@ -93,28 +93,32 @@ static atomic_bool evil_stop;
 static int evil_fd = -1;
 static pthread_t evil_thread;
 
-/* The answer to a request into @rsp: its size, 0 for none */
-static size_t evil_answer(uint16_t type, uint32_t length, uint8_t *rsp)
+#define EVIL_GET ESDM_ES_EXT__REQUEST__REQUEST_GET_ENTROPY
+#define EVIL_SELFTEST ESDM_ES_EXT__REQUEST__REQUEST_SELFTEST
+#define EVIL_STATUS ESDM_ES_EXT__REQUEST__REQUEST_STATUS
+
+/* The answer to the request @req into @rsp: its size, 0 for none */
+static size_t evil_answer(const EsdmEsExt__Request *req, uint8_t *rsp)
 {
 	uint8_t data[ESDM_ES_EXT_PROTO_MAX_RSP_DATA + 1];
-	EsExtResponse msg = ES_EXT_RESPONSE__INIT;
-	int mode = type == ESDM_ES_EXT_PROTO_GET_ENTROPY ? evil_get :
-		   type == ESDM_ES_EXT_PROTO_STATUS	 ? evil_status :
-							   EVIL_GOOD;
+	EsdmEsExt__Response msg = ESDM_ES_EXT__RESPONSE__INIT;
+	EsdmEsExt__GetEntropyResponse get =
+		ESDM_ES_EXT__GET_ENTROPY_RESPONSE__INIT;
+	EsdmEsExt__SelftestResponse selftest =
+		ESDM_ES_EXT__SELFTEST_RESPONSE__INIT;
+	EsdmEsExt__StatusResponse status = ESDM_ES_EXT__STATUS_RESPONSE__INIT;
+	EsdmEsExt__InfoResponse info = ESDM_ES_EXT__INFO_RESPONSE__INIT;
+	EsdmEsExt__Request__RequestCase type = req->request_case;
+	uint32_t length = type == EVIL_GET    ? req->get_entropy->length :
+			  type == EVIL_STATUS ? req->status->max_length :
+						0;
+	int mode = type == EVIL_GET    ? evil_get :
+		   type == EVIL_STATUS ? evil_status :
+					 EVIL_GOOD;
 
 	memset(data, 0xee, sizeof(data));
 	msg.version = ESDM_ES_EXT_PROTO_VERSION;
-	msg.type = (EsExtType)type;
-	if (type == ESDM_ES_EXT_PROTO_GET_ENTROPY)
-		msg.entropy_bits = 8;
-	if (type == ESDM_ES_EXT_PROTO_INFO) {
-		msg.rate = evil_rate;
-		msg.name.data = (uint8_t *)evil_name;
-		msg.name.len = strlen(evil_name);
-		length = 0;
-	} else if (type == ESDM_ES_EXT_PROTO_SELFTEST) {
-		length = 0;
-	} else if (type == ESDM_ES_EXT_PROTO_STATUS && mode <= EVIL_UNCLEAN) {
+	if (type == EVIL_STATUS && mode <= EVIL_UNCLEAN) {
 		/* json-c takes the bidi override, the ESDM does not */
 		length = (uint32_t)sprintf((char *)data, "{\"evil\":%s}",
 					   mode ? "\"\\u202e\"" : "1");
@@ -122,19 +126,35 @@ static size_t evil_answer(uint16_t type, uint32_t length, uint8_t *rsp)
 
 	if (mode == EVIL_SILENT)
 		return 0;
-	if (mode == EVIL_TOO_LONG)
-		length++;
-	if (mode == EVIL_TOO_MUCH_ENTROPY)
-		msg.entropy_bits = length * 8 + 1;
 	if (mode == EVIL_VERSION)
 		msg.version++;
+
 	if (mode == EVIL_ERRNO) {
-		msg.status = -EOPNOTSUPP;
-		msg.entropy_bits = length = 0;
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_ERROR;
+		msg.error = -EOPNOTSUPP;
+	} else if (type == EVIL_GET) {
+		get.entropy_bits =
+			mode == EVIL_TOO_MUCH_ENTROPY ? length * 8 + 1 : 8;
+		get.data.data = data;
+		get.data.len = length + (mode == EVIL_TOO_LONG);
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_GET_ENTROPY;
+		msg.get_entropy = &get;
+	} else if (type == EVIL_SELFTEST) {
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_SELFTEST;
+		msg.selftest = &selftest;
+	} else if (type == EVIL_STATUS) {
+		status.json.data = data;
+		status.json.len = length + (mode == EVIL_TOO_LONG);
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_STATUS;
+		msg.status = &status;
+	} else {
+		info.entropy_rate = evil_rate;
+		info.name.data = (uint8_t *)evil_name;
+		info.name.len = strlen(evil_name);
+		msg.response_case = ESDM_ES_EXT__RESPONSE__RESPONSE_INFO;
+		msg.info = &info;
 	}
-	msg.data.data = data;
-	msg.data.len = length;
-	return es_ext_response__pack(&msg, rsp);
+	return esdm_es_ext__response__pack(&msg, rsp);
 }
 
 /* One connection at a time, the next one waiting in the backlog */
@@ -151,19 +171,24 @@ static void *evil_run(void *arg)
 		evil_conns++;
 		pfd.fd = fd;
 		while (!evil_stop) {
+			_Alignas(16) uint8_t buf[ESDM_ES_EXT_PROTO_REQ_MEM];
+			struct esdm_es_ext_proto_mem mem = {
+				.buf = buf, .len = sizeof(buf)
+			};
 			uint8_t req[ESDM_ES_EXT_PROTO_REQ_MAX];
 			uint8_t rsp[ESDM_ES_EXT_PROTO_MSG_MAX + 1];
-			uint32_t length;
-			uint16_t type;
+			const EsdmEsExt__Request *msg;
 			ssize_t n;
 
 			if (esdm_ppoll_ms(&pfd, 1, 50) <= 0)
 				continue;
 			n = recv(fd, req, sizeof(req), 0);
-			if (n <= 0 || esdm_es_ext_proto_req_unpack(
-					      req, (size_t)n, &type, &length))
+			if (n <= 0)
 				break;
-			n = (ssize_t)evil_answer(type, length, rsp);
+			msg = esdm_es_ext_proto_req_parse(&mem, req, (size_t)n);
+			if (!msg)
+				break;
+			n = (ssize_t)evil_answer(msg, rsp);
 			if (n && send(fd, rsp, (size_t)n, MSG_NOSIGNAL) != n)
 				break;
 		}

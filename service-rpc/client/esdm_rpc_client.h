@@ -94,6 +94,12 @@ int esdm_rpcc_set_max_online_nodes(uint32_t nodes);
  * the request completed: it is checked out exclusively and blocks another
  * caller from using that connection until then.
  *
+ * A thread is handed the connection it checked out last, and the one of the
+ * CPU it runs on at its first call. If that connection is checked out or
+ * another thread waits for it, the thread is handed another one that is free
+ * and that no thread waits for, and keeps it from then on. If there is none,
+ * the call waits for the connection it started with.
+ *
  * @param [out] rpc_conn Set to the connection handle to be used. The handle
  *			 points into the connection pool of the service and is
  *			 owned by it - do not free it. It stays valid until the
@@ -460,8 +466,8 @@ ssize_t esdm_rpcc_get_random_bytes_pr_int(uint8_t *buf, size_t buflen,
  * This call uses the unprivileged RPC endpoint of the ESDM server. It therefore
  * can be invoked by any user.
  *
- * This function never blocks and therefore provides no guarantee whether the
- * DRNG is seeded or the initial seed level stipulated by SP800-90C is reached.
+ * The server does not wait for seeding. A nonempty request returns
+ * -EOPNOTSUPP while the ESDM is not operational.
  *
  * @param [out] buf Buffer to be filled with random bits.
  * @param [in] buflen Size of the buffer to be filled.
@@ -542,10 +548,14 @@ ssize_t esdm_rpcc_get_random_bytes_pr_noblock(uint8_t *buf, size_t buflen);
 ssize_t esdm_rpcc_get_random_bytes_pr_noblock_int(uint8_t *buf, size_t buflen,
 						  void *int_data);
 
+/* Shared by esdm.h and esdm_rpc_client.h. */
+#ifndef ESDM_GET_SEED_FLAGS_DEFINED
+#define ESDM_GET_SEED_FLAGS_DEFINED
 enum esdm_get_seed_flags {
 	ESDM_GET_SEED_NONBLOCK = 0x0001, /**< Do not block the call */
 	ESDM_GET_SEED_FULLY_SEEDED = 0x0002, /**< DRNG is fully seeded */
 };
+#endif
 
 /**
  * @brief RPC-version of esdm_get_seed
@@ -583,9 +593,8 @@ ssize_t esdm_rpcc_get_seed_int(uint8_t *buf, size_t buflen, unsigned int flags,
  * @param [in] data_buf Buffer with data
  * @param [in] data_buf_len Length of data buffer
  *
- * @return: 0 on success, < 0 on error (-ETIMEDOUT also where an interrupt
- *	    cut the request short once it was sent: the server may have run
- *	    it, so do not simply repeat it)
+ * @return: 0 on success, < 0 on error (-ETIMEDOUT also when interrupted once
+ *	    the request was sent: the server may have run it, do not repeat it)
  */
 int esdm_rpcc_write_data(const uint8_t *data_buf, size_t data_buf_len);
 
@@ -632,9 +641,8 @@ int esdm_rpcc_rnd_get_ent_cnt_int(unsigned int *entcnt, void *int_data);
  *
  * See random(4) for documentation.
  *
- * @return: 0 on success, < 0 on error (-ETIMEDOUT also where an interrupt
- *	    cut the request short once it was sent: the server may have run
- *	    it, so do not simply repeat it)
+ * @return: 0 on success, < 0 on error (-ETIMEDOUT also when interrupted once
+ *	    the request was sent: the server may have run it, do not repeat it)
  */
 int esdm_rpcc_rnd_add_to_ent_cnt(unsigned int entcnt);
 
@@ -655,9 +663,8 @@ int esdm_rpcc_rnd_add_to_ent_cnt_int(unsigned int entcnt, void *int_data);
  *
  * See random(4) for documentation.
  *
- * @return: 0 on success, < 0 on error (-ETIMEDOUT also where an interrupt
- *	    cut the request short once it was sent: the server may have run
- *	    it, so do not simply repeat it)
+ * @return: 0 on success, < 0 on error (-ETIMEDOUT also when interrupted once
+ *	    the request was sent: the server may have run it, do not repeat it)
  */
 int esdm_rpcc_rnd_add_entropy(const uint8_t *entropy_buf,
 			      size_t entropy_buf_len, uint32_t entropy_cnt);
@@ -681,9 +688,8 @@ int esdm_rpcc_rnd_add_entropy_int(const uint8_t *entropy_buf,
  *
  * See random(4) for documentation.
  *
- * @return: 0 on success, < 0 on error (-ETIMEDOUT also where an interrupt
- *	    cut the request short once it was sent: the server may have run
- *	    it, so do not simply repeat it)
+ * @return: 0 on success, < 0 on error (-ETIMEDOUT also when interrupted once
+ *	    the request was sent: the server may have run it, do not repeat it)
  */
 int esdm_rpcc_rnd_clear_pool(void);
 
@@ -708,9 +714,8 @@ int esdm_rpcc_rnd_clear_pool_int(void *int_data);
  *
  * See random(4) for documentation.
  *
- * @return: 0 on success, < 0 on error (-ETIMEDOUT also where an interrupt
- *	    cut the request short once it was sent: the server may have run
- *	    it, so do not simply repeat it)
+ * @return: 0 on success, < 0 on error (-ETIMEDOUT also when interrupted once
+ *	    the request was sent: the server may have run it, do not repeat it)
  */
 int esdm_rpcc_rnd_reseed_crng(void);
 
@@ -872,9 +877,8 @@ struct esdm_rpcc_selftest_result {
  * 	reported or with the undone states if nothing was received.
  * @return: 0 if every self test passed and the ESDM hands out random bits, < 0
  * 	otherwise - the error of the failing test, -EOPNOTSUPP where an earlier self
- * 	test failed and still holds the output back, -ETIMEDOUT also where an
- * 	interrupt cut the request short once it was sent (the tests may have
- * 	run)
+ * 	test failed and still holds the output back, -ETIMEDOUT also when
+ * 	interrupted once the request was sent (the tests may have run)
  */
 int esdm_rpcc_selftest(struct esdm_rpcc_selftest_result *result);
 

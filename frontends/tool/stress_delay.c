@@ -41,27 +41,29 @@ void handle_stress_delay_one_core(double timeout_sec, long id, int sock_fd,
 	double duration;
 	uint64_t bytes = 0;
 	uint8_t *rnd_buffer;
+	struct test_msg final = { 0 };
 
 	rnd_buffer = malloc(request_size);
 	if (rnd_buffer == NULL) {
 		fprintf(stderr, "Failed to allocate stress request buffer\n");
-		return;
+		goto out;
 	}
 
 	clock_gettime(CLOCK_MONOTONIC, &start);
 
-	while (1) {
+	while (total_duration < timeout_sec) {
+		ssize_t ret;
+
 		clock_gettime(CLOCK_MONOTONIC, &before);
-
-		(void)tool_be_get_random_bytes_full(rnd_buffer, request_size);
-		bytes += request_size;
-
+		ret = tool_be_get_random_bytes_full(rnd_buffer, request_size);
 		clock_gettime(CLOCK_MONOTONIC, &after);
 
-		total_duration = timespec_diff(&start, &before);
-		if (total_duration >= timeout_sec)
-			break;
+		/* Failed attempts consume time but deliver no full request. */
+		total_duration = timespec_diff(&start, &after);
+		if (ret != (ssize_t)request_size)
+			continue;
 
+		bytes += request_size;
 		requests++;
 		duration = timespec_diff(&before, &after);
 
@@ -91,20 +93,21 @@ void handle_stress_delay_one_core(double timeout_sec, long id, int sock_fd,
 		}
 	}
 
-	struct test_msg msg = { 0 };
-	msg.is_exit = 1;
-	msg.id = id;
-	msg.duration = 0.0;
-	msg.max_duration = max_duration;
-	msg.mean_duration = mean_duration;
-	msg.req_per_sec = (double)requests / total_duration;
-	msg.bytes_per_sec = (double)bytes / total_duration;
-	msg.requests = requests;
-	msg.bytes = bytes;
-	msg.request_size = request_size;
+out:
+	final.is_exit = 1;
+	final.id = id;
+	final.max_duration = max_duration;
+	final.mean_duration = mean_duration;
+	if (total_duration > 0) {
+		final.req_per_sec = (double)requests / total_duration;
+		final.bytes_per_sec = (double)bytes / total_duration;
+	}
+	final.requests = requests;
+	final.bytes = bytes;
+	final.request_size = request_size;
 
-	ssize_t written = write(sock_fd, &msg, sizeof(struct test_msg));
-	assert(written == sizeof(struct test_msg));
+	ssize_t written = write(sock_fd, &final, sizeof(final));
+	assert(written == sizeof(final));
 	(void)written;
 
 	free(rnd_buffer);

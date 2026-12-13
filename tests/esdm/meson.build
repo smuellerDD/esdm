@@ -39,6 +39,11 @@ if get_option('esdm-server').enabled()
 	esdm_version_test = executable(
 		'esdm_version_test',
 		[ esdm_ipc_ns, 'esdm_version_test.c' ],
+		c_args: [
+			'-DESDM_TEST_DRG3=' + get_option('ais2031_drg3').to_string('1', '0'),
+			'-DESDM_TEST_DRG4=' + get_option('ais2031_drg4').to_string('1', '0'),
+			'-DESDM_TEST_OSR=' + sp80090c.to_string('1', '0'),
+		],
 		include_directories: include_dirs_server,
 		link_with: esdm_lib,
 		dependencies: dependencies_server,
@@ -162,7 +167,12 @@ if get_option('esdm-server').enabled()
 	test('ESDM DRNG manager max w/o reseed - 2 DRNG', esdm_drng_mgr_max_wo_reseed_test,
 		args : [ '2' ],
 		suite: 'core')
+	test('ESDM DRNG manager max w/o reseed - reseed interval of zero', esdm_drng_mgr_max_wo_reseed_test,
+		args : [ 'interval0' ],
+		suite: 'core')
 
+	test('ESDM 4 GiB read with a limited output budget', esdm_drng_mgr_max_wo_reseed_bits_test,
+		args: [ 'large' ], suite: 'core')
 	test('ESDM DRNG manager max w/o reseed bits - 1 DRNG', esdm_drng_mgr_max_wo_reseed_bits_test,
 		args : [ '1' ],
 		suite: 'core')
@@ -231,12 +241,12 @@ if get_option('esdm-server').enabled()
 		timeout: 300,
 		suite: 'core')
 
-	test('ESDM NTG.1 seeding strategy', esdm_ntg1_seeding_test,
+	test('ESDM NTG.1 seeding by the Jitter RNG', esdm_ntg1_seeding_test,
 		suite: 'core')
 
-	# Skips unless the build has the NTG.1 seeding strategy, the test mode
-	# and the Jitter RNG.
-	test('ESDM NTG.1 seeding with one entropy source that delivers',
+	# Skips unless the build has the test mode and the Jitter RNG in its
+	# NTG.1 mode.
+	test('ESDM NTG.1 seeding with another entropy source that delivers',
 		esdm_ntg1_one_source_test, timeout: 120, suite: 'core')
 
 	test('ESDM asynchronous reseed worker', esdm_reseed_worker_test,
@@ -328,10 +338,20 @@ if get_option('esdm-server').enabled()
 	test('ESDM status semaphore with a wide mode',
 		esdm_shm_sem_owner_test,
 		suite: 'core')
-	# Needs root and a second user ID; skipped (77) without.
+	# Need root and a second user ID; skipped (77) without. The first
+	# plants a status segment of the mode 0600 as well, the second one of
+	# the mode 0666.
 	test('ESDM status semaphores of another user',
 		esdm_shm_sem_owner_test,
 		args: [ 'other-user' ],
+		suite: 'core')
+	test('ESDM status segment of another user with a wide mode',
+		esdm_shm_sem_owner_test,
+		args: [ 'other-user-wide' ],
+		suite: 'core')
+	test('ESDM status segment that cannot be removed',
+		esdm_shm_sem_owner_test,
+		args: [ 'unremovable' ],
 		suite: 'core')
 
 	esdm_fini_output_test = executable(
@@ -445,4 +465,14 @@ if get_option('esdm-server').enabled()
 				suite: 'core')
 		endif
 	endif
+endif
+
+# The version nodes are part of the ABI of libesdm.so: esdm/version.lds.
+nm = find_program('nm', required: false)
+python_symbols = find_program('python3', required: false)
+if nm.found() and python_symbols.found()
+	test('libesdm symbol versions', python_symbols,
+		args: [ files('symbol_version_test.py'), nm.full_path(),
+			esdm_lib ],
+		suite: 'core')
 endif

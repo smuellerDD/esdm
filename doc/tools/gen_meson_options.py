@@ -6,9 +6,8 @@
 TOP is the top directory of the ESDM tree (default: two levels above this
 script). Writes doc/typst/chapters/build-options-list.typ: one section per
 banner of meson_options.txt, one entry per option with its type, default,
-range or choices and description. With --check, writes nothing and exits 1
-if the file is not what meson_options.txt gives, so that the reference
-cannot fall behind the options.
+range or choices and description. Also generates the verbatim excerpts in
+the slides. With --check, writes nothing and exits 1 if either file differs.
 """
 
 import os
@@ -16,6 +15,21 @@ import re
 import sys
 
 OUT = os.path.join("doc", "typst", "chapters", "build-options-list.typ")
+
+SLIDES = os.path.join("doc", "typst", "presentations", "meson-excerpts.typ")
+
+# Option name, Typst variable suffix and number of paragraphs where a
+# slide shows only the start of the description.
+EXCERPTS = {
+    "sp80090c": ("sp80090c", None),
+    "es_jent_ntg1": ("ntg1", 3),
+    "ais2031_drg4": ("drg4", None),
+    "threading_max_worker_threads": ("threads", None),
+    "crypto_backend": ("backend", 2),
+    "es_tpm2_entropy_rate": ("tpm2", None),
+    "esdm-server-egd-pr-socket-path": ("egd-pr", None),
+    "es_jent_instances": ("jent-instances", None),
+}
 
 # The headings of the banners of meson_options.txt; a banner not listed
 # keeps its own words, less "configuration (options)".
@@ -112,7 +126,7 @@ class Parser:
             kw[m.group(1)] = self.value()
 
 
-def parse(text):
+def parse(text, excerpts=None):
     """Returns [(banner, [(name, kwargs)])] in the order of the file."""
     sections = []
     pos = 0
@@ -129,7 +143,14 @@ def parse(text):
             continue
         p = Parser(text)
         p.i = m.end()
-        sections[-1][1].append(p.option())
+        name, kw = p.option()
+        sections[-1][1].append((name, kw))
+        if excerpts is not None and name in EXCERPTS:
+            start = m.end() - len("option(")
+            prev = text.rfind("\n", 0, start - 1) + 1
+            if text.startswith("# Option for:", prev):
+                start = prev
+            excerpts[name] = text[start:p.i]
         pos = p.i
 
 
@@ -198,15 +219,49 @@ def render(sections):
         "  breakable: true, above: 1.7em, below: 0.6em, {",
         "    // The paragraphs of an entry stand closer than the entries",
         "    set par(spacing: 0.95em)",
+        "    // meson_options.txt is plain text: set its powers and",
+        "    // comparisons as mathematics",
+        "    show regex(\"\\\\b\\\\d+\\\\*\\\\*\\\\d+\\\\b\"): it => {",
+        "      let (b, e) = it.text.split(\"**\")",
+        "      $#b^#e$",
+        "    }",
+        "    // a name in quotes is an option or a value",
+        "    show regex(\"'[A-Za-z0-9/][A-Za-z0-9_./-]*'\"): it => {",
+        "      raw(it.text.slice(1, -1))",
+        "    }",
+        "    show \">=\": sym.gt.eq",
+        "    show \"<=\": sym.lt.eq",
         "    block(sticky: true, below: 0.55em, {",
         "      text(weight: \"semibold\", raw(name))",
         "      h(0.8em)",
-        "      text(size: 0.9em, fill: muted, [#kind · default #raw(default)])",
+        "      // The type and the default in the colors of the code: a",
+        "      // feature violet, a boolean teal; a default that switches",
+        "      // something on blue, one that switches it off gray",
+        "      let type = kind.split(\",\").first().split(\" \").first()",
+        "      let rest = kind.slice(type.len())",
+        "      let type-fill = if type == \"feature\" { code-function }",
+        "        else if type == \"boolean\" { code-type } else { ink-soft }",
+        "      let on = default in (\"enabled\", \"true\")",
+        "      let off = default in (\"disabled\", \"false\", \"(empty)\")",
+        "      set text(size: 0.9em, fill: muted)",
+        "      text(fill: type-fill, weight: \"semibold\", type)",
+        "      [#rest · default ]",
+        "      let fill = if on { accent-text } else if off { muted }",
+        "        else { source-strong }",
+        "      // not raw(): the template colors inline code itself",
+        "      text(font: \"Source Code Pro\", size: 1.05em, fill: fill,",
+        "        weight: if off { \"regular\" } else { \"semibold\" }, default)",
         "    })",
         "    pad(left: 1.4em, {",
         "      par(summary + \".\")",
-        "      for (k, t) in body {",
-        "        if k == \"item\" { list(t) } else { par(t) }",
+        "      let set-one(e) = if e.at(0) == \"item\" { list(e.at(1)) }",
+        "        else { par(e.at(1)) }",
+        "      // The last two paragraphs stay together: the last one does",
+        "      // not stand alone on a page",
+        "      let n = calc.max(body.len() - 2, 0)",
+        "      for e in body.slice(0, n) { set-one(e) }",
+        "      if body.len() > n {",
+        "        block(breakable: false, for e in body.slice(n) { set-one(e) })",
         "      }",
         "    })",
         "  })",
@@ -229,28 +284,43 @@ def render(sections):
     return "\n".join(out)
 
 
+def render_excerpts(excerpts):
+    out = ["// Generated by doc/tools/gen_meson_options.py from meson_options.txt.",
+           "// Do not edit. Update the option and run the generator.", ""]
+    for name, (suffix, paragraphs) in EXCERPTS.items():
+        source = "\n\n".join(excerpts[name].split("\n\n")[:paragraphs])
+        out.append("#let meson-%s = (" % suffix)
+        for line in source.splitlines():
+            out.append("  %s," % tstr(line).replace("\t", "\\t"))
+        out.extend([")", ""])
+    return "\n".join(out)
+
+
 def main(argv):
     check = "--check" in argv
     args = [a for a in argv[1:] if a != "--check"]
     top = os.path.abspath(args[0] if args else os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     with open(os.path.join(top, "meson_options.txt"), encoding="utf-8") as f:
-        text = render(parse(f.read()))
-    path = os.path.join(top, OUT)
-    if check:
+        excerpts = {}
+        text = render(parse(f.read(), excerpts))
+    status = 0
+    for target, content in ((OUT, text), (SLIDES, render_excerpts(excerpts))):
+        path = os.path.join(top, target)
+        if not check:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            continue
         try:
             with open(path, encoding="utf-8") as f:
                 current = f.read()
         except FileNotFoundError:
             current = None
-        if current != text:
+        if current != content:
             print("%s is not current: run doc/tools/gen_meson_options.py"
-                  % OUT, file=sys.stderr)
-            return 1
-        return 0
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-    return 0
+                  % target, file=sys.stderr)
+            status = 1
+    return status
 
 
 if __name__ == "__main__":

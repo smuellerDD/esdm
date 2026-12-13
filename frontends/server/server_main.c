@@ -151,10 +151,9 @@ static void usage(void)
 #endif
 #ifdef ESDM_SERVER_EGD
 	fprintf(stderr,
-		"\t-E --egd_socket_pr <PATH>\tThe same, but serving the prediction\n");
-	fprintf(stderr,
-		"\t\t\tresistance generator - the EGD protocol cannot select it\n");
-	fprintf(stderr, "\t\t\tper request, so it gets a socket of its own\n");
+		"\t-E --egd_socket_pr <PATH>\tServe original EGD reads with\n"
+		"\t\t\tprediction resistance on socket PATH. ESDM commands\n"
+		"\t\t\t0xe0 and 0xe1 request it on either socket. 0xe2 does not.\n");
 #endif
 	fprintf(stderr,
 		"\t   --es_ext <PATH>\tRead the external entropy source of the\n"
@@ -751,12 +750,11 @@ int main(int argc, char *argv[])
 
 #ifndef ESDM_SERVER_RPC
 	/*
-	 * The EGD interface is the only one of this build, and esdm-tool and
-	 * the resume helper reach the server at the default socket: a server
-	 * that was not given the regular socket, neither with --egd_socket nor
-	 * by systemd, serves the default one - also next to a socket of
-	 * --egd_socket_pr. Requested here, before the PID namespace prefork,
-	 * so that the supervisor knows the socket it has to remove.
+	 * EGD is the only interface of this build, and esdm-tool and the resume
+	 * helper use the default socket: serve it unless --egd_socket or
+	 * systemd gave the regular socket, also next to one of --egd_socket_pr.
+	 * Before the PID namespace prefork, so that the supervisor knows the
+	 * socket it has to remove.
 	 */
 	if (!esdm_egd_server_regular_enabled() && systemd_listen_fds() <= 0)
 		egd_set("--egd_socket",
@@ -833,10 +831,8 @@ int main(int argc, char *argv[])
 	if (pid_namespace) {
 		/*
 		 * The daemon handles the termination signals of install_term()
-		 * and SIGUSR1, the suspend trigger handled once libesdm is
-		 * initialized. As namespace init it drops the others, which
-		 * unforwarded would kill the supervisor and leave the daemon
-		 * unsupervised.
+		 * and SIGUSR1, the suspend trigger. As namespace init it drops
+		 * the others, which unforwarded would kill the supervisor.
 		 */
 		int fwd_signals[LINUX_TERM_SIGNALS_MAX];
 		unsigned int nr_fwd_signals = linux_term_signals(fwd_signals);

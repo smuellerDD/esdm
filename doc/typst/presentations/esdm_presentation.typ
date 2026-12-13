@@ -128,19 +128,17 @@
 ]
 
 // ================================================================ part 1
-#section-slide(number: 1, title: [Overview],
-  subtitle: [Purpose, design goals, comparison with the alternatives and
-    architecture])
+#section-slide(number: 1, title: [Overview])
 
 #slide(short: true, title: [Purpose of the ESDM])[
   #grid(columns: (1fr, 1fr, 1fr), column-gutter: gap,
-    stat[12][entropy sources, each with an entropy rate of its own],
+    stat[12][entropy sources, each with its own entropy rate],
     stat[4][output paths: full, plain, prediction resistance, seed],
     stat[5][crypto backends: builtin, OpenSSL, Botan, GnuTLS, leancrypto],
   )
   #v(12pt)
   #set text(size: 18pt)
-  - A drop-in replacement of `/dev/random`, `/dev/urandom` and `getrandom()`
+  - A drop-in replacement for `/dev/random`, `/dev/urandom` and `getrandom()`
   - A toolkit for regulated environments: tailored and configured for
     FIPS 140-3, SP 800-90 and AIS 20/31
   - An upstream integration for the common consumers: OpenSSL, hypervisors
@@ -150,7 +148,7 @@
 ]
 
 #slide(short: true, title: [Design Goals])[
-  - An API- and ABI-compatible replacement of the Linux random number
+  - An API- and ABI-compatible replacement for the Linux random number
     interfaces
   - User space: privileges serve the set-up only and are dropped before the
     first client
@@ -162,20 +160,21 @@
     AIS 20/31
 ]
 
-#slide(short: true, title: [Comparison with the Alternatives])[
-  #let alt(name, adds, cost) = card(name, height: 250pt)[
-    #adds
-    #place(bottom + left)[#text(weight: "semibold")[Cost:] #cost]
+#slide(short: true, title: [What the ESDM Adds to the Alternatives])[
+  // Every card states the ESDM, not the alternative it is named after.
+  #let alt(name, adds, cost) = card([Compared with #name], height: 250pt)[
+    #text(weight: "semibold")[The ESDM adds:] #adds
+    #place(bottom + left)[#text(weight: "semibold")[The ESDM costs:] #cost]
   ]
   #grid(columns: (1fr, 1fr, 1fr), column-gutter: 14pt,
-    alt[The kernel RNG alone][Selectable entropy sources with a rate each, a
-      status that names them, compliant configurations, a prediction
+    alt[the kernel RNG alone][Selectable entropy sources with individual rates,
+      a status that names them, compliant configurations, a prediction
       resistance path.][a round trip to another process per request.],
-    alt[An in-kernel replacement: the LRNG][No patched kernel for the core.
+    alt[an in-kernel replacement, the LRNG][No patched kernel for the core.
       Unprivileged after start-up, uses the crypto library of the system,
       updated like any daemon.][the drop-in interfaces need daemons and do
       not reach consumers that bypass them.],
-    alt[Kernel RNG plus a Jitter RNG per application][One place where entropy
+    alt[the kernel RNG plus a Jitter RNG per application][One place where entropy
       is accounted, configured, health-tested and reported; sources an
       application cannot reach.][a dependency on a running service.],
   )
@@ -201,7 +200,7 @@
   #v(12pt)
   #set text(size: t-small)
   Only the generator is mandatory. Every frontend, entropy source, kernel
-  module, library and tool can be left out; an interface exists only where
+  module, library and tool can be omitted; an interface exists only where
   its component is built, installed and started.
   #more[“Interfaces of a Deployment”]
 ]
@@ -216,10 +215,10 @@
       kernel module or in eBPF programs. External sources deliver on
       request.],
     step(2)[Credit][Each source fills a slot of the seed buffer with data and
-      the entropy the configuration credits it. Data without credit becomes
-      additional input.],
+      the entropy the configuration credits to it. Data without credit
+      becomes additional input.],
     step(3)[Seed][A DRNG instance is fully seeded with 256 bits of entropy,
-      384 with the SP 800-90C oversampling. Until then, the blocking
+      384 with the SP 800-90C oversampling (320 for a reseed). Until then, the blocking
       interfaces wait.],
     step(4)[Serve][One DRNG instance per CPU serves the requests and is
       reseeded ahead of them. The prediction resistance instance reseeds for
@@ -228,8 +227,7 @@
 ]
 
 // ================================================================ part 2
-#section-slide(number: 2, title: [Interfaces],
-  subtitle: [Processes, output paths and first steps])
+#section-slide(number: 2, title: [Interfaces])
 
 #slide(short: true, title: [Processes])[
   // The figure at the full height of the slide: its labels at 6.8 pt
@@ -258,14 +256,14 @@
       - The server opens no RPC socket and always serves the EGD socket
       - `esdm-tool` works over EGD: status, random numbers, seeding state,
         pool and reseed commands
-      - What needs RPC is not built: CUSE daemons, `getrandom` library,
-        kernel seeder
+      - Parts that need RPC are not built: CUSE daemons, `getrandom`
+        library, kernel seeder
     ],
   )
   #v(12pt)
   #set text(size: t-small)
   A disabled interface is not part of the build: no code in the server, no
-  client library, no units, no tests. The default build has both.
+  client library, no units, no tests. The default build contains both.
 ]
 
 #slide(short: true, title: [Output Paths])[
@@ -276,29 +274,32 @@
       - *Full* and *plain* share the node DRNGs; they differ before the ESDM
         is operational
       - *Prediction resistance*: a block holds at most the entropy of its
-        reseed, and at most 256 bits
+        reseed and is at most 256 bits long
       - *Seed*: conditioned data of the entropy sources, with the entropy it
         carries
     ])
 ]
 
 #slide(title: [Drop-in Interfaces])[
+  Interfaces that replace those of the kernel RNG: an application uses the
+  ESDM unchanged.
+  #v(6pt)
   - `/dev/random`, `/dev/urandom`: CUSE daemons, bind-mounted over the
     devices of the kernel
   - `getrandom()`, `getentropy()`: `libesdm-getrandom.so`, preloaded or
     linked
   - `/proc/sys/kernel/random`: the FUSE file system `esdm-proc`
   #v(6pt)
-  #note[While the server cannot be reached, the devices and `getrandom()`
-    serve the kernel RNG. A statically linked program, or one that invokes
-    the system call directly, never reaches the ESDM.]
+  #note[While the server is unreachable, the devices and `getrandom()`
+    serve the kernel RNG. A statically linked program or one that invokes
+    the system call directly never reaches the ESDM.]
 ]
 
 #slide(title: [Interfaces without Kernel Fallback])[
   #grid(columns: (1fr, 1fr), column-gutter: 14pt, row-gutter: 14pt,
     card([RPC client library], height: 112pt)[The stable API: all four
       paths, the status, the configuration.],
-    card([EGD sockets], height: 112pt)[One byte of command, one of length:
+    card([EGD sockets], height: 112pt)[A command byte and a length byte:
       for sandboxes, OpenSSL and libgcrypt. Enabled at runtime.],
     card([OpenSSL 3 providers], height: 112pt)[RAND and seed source, over
       the RPC or the EGD interface.],
@@ -311,11 +312,11 @@
 ]
 
 #slide(title: [Prediction Resistance])[
-  - A DRNG instance of its own, reseeded from the entropy sources for every
+  - A dedicated DRNG instance, reseeded from the entropy sources for every
     block
-  - A block holds at most 256 bits, and at most the entropy its reseed
-    injected
-  - The caller may receive less than requested, or nothing
+  - A block is at most 256 bits long and holds at most the entropy its
+    reseed injected
+  - The caller may receive less than requested or nothing
   - One request at a time: a concurrent one receives `-EAGAIN`
   - Reached with `O_SYNC`, `GRND_RANDOM`, `/dev/esdm_pr`, the RPC calls
     `_pr` and the second EGD socket
@@ -353,19 +354,17 @@
 ]
 
 // ================================================================ part 3
-#section-slide(number: 3, title: [DRNG Management],
-  subtitle: [Seeding, reseeding and state machines])
+#section-slide(number: 3, title: [DRNG Management])
 
 #slide(short: true, title: [Seeding])[
   #cols(widths: (1fr, 1.3fr), valign: horizon,
     [
       #set text(size: 18pt)
-      - Every source is asked for 256 bits and credits at most the entropy
-        it holds
+      - Every source is queried for 256 bits of data and credits at most the
+        entropy it holds
       - One thread per source: a seeding lasts as long as its slowest
         source
-      - The credits are added up, the DRNG is credited with at most 256
-        bits
+      - The credits are summed; the DRNG is credited with at most 256 bits
       - Data without credit is additional input, not seed
     ],
     pic("es-manager.svg"),
@@ -374,8 +373,10 @@
 
 #slide(title: [Start-up Sequence])[
   #set text(size: 18pt)
-  - Every entropy source is read on a thread of its own (`fj_002`, …);
-    a source that is not available delivers nothing
+  - The server seeds its DRNGs when it initializes, before it serves: no
+    consumer waits for the first seeding
+  - Every entropy source is read on its own thread (`fj_002`, …): a seeding
+    lasts as long as its slowest source, an unavailable one delivers nothing
   #v(4pt)
   #window(short-log(seed-log-top), size: 9pt, rules: log-rules,
     title: "esdm-server -f -vvvvv (time and source location omitted)")
@@ -400,8 +401,8 @@
   #set text(size: 18pt)
   - It reseeds every instance whose reseed is due and brings up those not
     yet fully seeded
-  - A reseed collects its entropy without holding the DRNG, which keeps
-    serving
+  - A reseed collects its entropy without holding the DRNG, which
+    continues to serve
   - Seed times are spread by a random offset of up to a tenth of the
     interval
   #v(2pt)
@@ -449,7 +450,7 @@
          counters, the time of the last seeding
        - Reseed due: still serves. Budget spent: serves nothing until
          reseeded
-       - The prediction resistance instance has states of its own: not
+       - The prediction resistance instance has its own states: not
          initiated, fresh, spent]
     },
   )
@@ -462,8 +463,8 @@
   - Known-answer tests of the hash, the XDRBG-256 and the DRNG, each with
     negative tests
   - At start-up, every 600 seconds and on request: `esdm-tool --selftest`
-  - Every entropy source tests itself: a failing source is credited with
-    nothing until a later test passes
+  - Every entropy source tests itself: a failing source receives no
+    credit until a later test passes
 ]
 
 #slide(title: [Unavailable Entropy Sources])[
@@ -473,7 +474,7 @@
       - `/dev/hwrng`, TPM 2.0: a read has 2 seconds; a failed source is
         probed every 10 seconds at most
       - External provider: credited only after its self test passed
-      - Jitter RNG, CPU: read at every seeding, so they recover at once
+      - Jitter RNG, CPU: read at every seeding, so they recover immediately
       - A source without credit still delivers additional input
     ],
     pic("fsm-es-delivery.svg"),
@@ -481,8 +482,7 @@
 ]
 
 // ================================================================ part 4
-#section-slide(number: 4, title: [Entropy Sources],
-  subtitle: [Twelve sources, their entropy rates and health tests])
+#section-slide(number: 4, title: [Entropy Sources])
 
 #slide(short: true, title: [Entropy Sources and Their Default Rates])[
   #grid(columns: (1fr,) * 6, column-gutter: 9pt, row-gutter: 9pt,
@@ -502,7 +502,7 @@
   )
   #v(12pt)
   #set text(size: t-small)
-  Bits of entropy the default build credits to 256 bits of data. Of the four
+  Default rates per 256 bits of data before runtime limits. Of the four
   timing sources (warm tones), at most one is credited; the kernel Jitter RNG
   is not built by default.
   #more[“Entropy Sources: Rates, Health Tests and Independence”]
@@ -559,7 +559,7 @@
       - Repetition count, adaptive proportion and start-up test: only with
         `fips=1`
       - Start-up: two windows of 512 timestamps before entropy is delivered
-      - A failure resets the rings and starts the start-up test again
+      - A failure resets the rings and restarts the start-up test
       #v(2pt)
       #note[The default build credits the interrupt source without these
         three tests.]
@@ -571,15 +571,16 @@
 #slide(title: [Entropy Sources Read on Request])[
   #grid(columns: (1fr, 1fr), column-gutter: 14pt, row-gutter: 14pt,
     card([Jitter RNG], height: 128pt)[The SP 800-90B source of the
-      jitterentropy library. Several collectors, each with a lock of its
-      own. From 3.7.0: an NTG.1 mode.],
+      jitterentropy library. Several collectors, each with its own lock.
+      From 3.7.0: an NTG.1 mode.],
     card([CPU], height: 128pt)[RDSEED, DARN, the seed CSR of RISC-V, PRNO,
-      RNDRRS. Credited with 8 of 256 bits: the claim of the vendor cannot be
-      verified.],
-    card([Kernel RNG], height: 128pt)[`getrandom()` of the kernel. 128 bits
-      by convention of the default build, 0 with the oversampling.],
+      RNDRRS. Credit of 8 bits per 256 bits of data: the claim of the vendor
+      cannot be verified.],
+    card([Kernel RNG], height: 128pt)[`getrandom()` of the kernel. Credited
+      with 128 bits by convention of the default build, 0 with the
+      oversampling.],
     card([TPM 2.0 and `/dev/hwrng`], height: 128pt)[No credit by default.
-      Read on a thread of its own with a deadline of 2 seconds.],
+      Read on a dedicated thread with a deadline of 2 seconds.],
   )
 ]
 
@@ -616,7 +617,7 @@
         title: "a provider written against libesdm_es_ext")
       #v(6pt)
       #text(size: t-small, fill: muted)[Callbacks for the entropy, the self
-        test, the status and the entropy rate; the library speaks the
+        test, the status and the entropy rate; the library implements the
         protocol.]
     ])
 ]
@@ -624,9 +625,9 @@
 #slide(title: [Crypto Backends])[
   #let be(name, drng) = card(name, height: 150pt, drng)
   #grid(columns: (1fr,) * 5, column-gutter: 9pt,
-    be[builtin (default)][Hash DRBG with SHA-512, or ChaCha20 DRNG],
+    be[builtin (default)][Hash DRBG with SHA-512 or ChaCha20 DRNG],
     be[OpenSSL][Hash DRBG, CTR DRBG or HMAC DRBG],
-    be[Botan][HMAC DRBG, or ChaCha20 RNG with fast key erasure],
+    be[Botan][HMAC DRBG or ChaCha20 RNG with fast key erasure],
     be[GnuTLS][CTR DRBG with a derivation function],
     be[leancrypto][XDRBG-256 with SHAKE256],
   )
@@ -637,9 +638,7 @@
 ]
 
 // ================================================================ part 5
-#section-slide(number: 5, title: [System Events],
-  subtitle: [Clones and snapshots, suspend and resume, fork, entropy in
-    virtual machines])
+#section-slide(number: 5, title: [System Events])
 
 #slide(short: true, title: [System Events])[
   #pic("deck-system-events.svg", height: 222pt)
@@ -655,24 +654,24 @@
     only reports the events
   - Without the module, `esdm-server-signal-helper` reports suspend and
     resume; nothing reports a VM generation change
-  - An undetected clone diverges with its next reseed only: the procedure
-    that resumes the guest has to force one
-  - The reaction is not instantaneous: a request served in the window still
+  - An undetected clone diverges only at its next reseed: the procedure
+    that resumes the guest must force one
+  - The reaction is not instantaneous: a request served within the window still
     draws on the duplicated state
 ]
 
 #slide(title: [Use of the Kernel Module `esdm_es`])[
   #cols(widths: (1fr, 1fr), valign: top,
     card([Its entropy sources], height: 210pt)[
-      - Where the other sources do not suffice, or a second assessed
+      - Where the other sources do not suffice or a second assessed
         non-physical source is required next to the Jitter RNG (NTG.1)
-      - Where entropy is wanted before user space starts
-      - Price: a patched kernel. On a stock kernel the eBPF sources
+      - Where entropy is needed before user space starts
+      - Cost: a patched kernel. On a stock kernel the eBPF sources
         observe the same events
     ],
     card([The system events], height: 210pt)[
       - On a virtual machine that may be cloned or restored: nothing else
-        tells the server that its state exists twice
+        informs the server that its state exists twice
       - Suspend and resume alone: the units of the signal helper suffice
       - Built without its entropy sources, the module needs no kernel
         patch
@@ -683,11 +682,11 @@
 
 #slide(title: [Fork])[
   #stack(spacing: 15pt,
-    step(1)[Fork][A process that embeds `libesdm.so` would hand a copy of
+    step(1)[Fork][A process that embeds `libesdm.so` would pass a copy of
       every DRNG state to its child, which would repeat the output of the
       parent.],
-    step(2)[Fork handler][It marks the child, takes every DRNG instance back
-      to not fully seeded and clears the copied states of the built-in
+    step(2)[Fork handler][It marks the child, resets every DRNG instance to
+      not fully seeded and clears the copied states of the built-in
       DRNGs.],
     step(3)[In the child][Every call for random data or for a seed fails
       with `-EOPNOTSUPP`. Initialize the ESDM after the fork, or use the RPC
@@ -703,11 +702,13 @@
     of a high-resolution timestamp: check that the guest reads the cycle
     counter without a trap
   - Measure a timing source in the guest; the rate of the host or of
-    another machine does not carry over
+    another machine does not apply
   - An idle guest has few events: keep a source credited that delivers on
     request
+  - Entropy can also come from outside the guest: virtio-rng fed by the host,
+    credited when the operator controls the host as well
   - Boot with `fips=1` when a source of the kernel module is credited, or a
-    degraded timer goes unnoticed
+    degraded timer remains undetected
   #more[“Entropy in Virtual Machines”, following a study of the BSI]
 ]
 
@@ -719,7 +720,7 @@
     card([Services at boot], height: 122pt)[Order the services that need
       keys after `esdm-wait-until-fully-seeded.service`.],
     card([Snapshots, clones, templates], height: 122pt)[Take the image of a
-      guest that is shut down. Otherwise load `esdm_es`, or force a reseed
+      guest that is shut down. Otherwise load `esdm_es` or force a reseed
       when the guest resumes.],
     card([Backups and migration], height: 122pt)[Protect the image of a
       running guest like the keys it will generate; after a migration, only
@@ -728,9 +729,7 @@
 ]
 
 // ================================================================ part 6
-#section-slide(number: 6, title: [Security],
-  subtitle: [The attacker model, the security domains and the hardening of
-    the server])
+#section-slide(number: 6, title: [Security])
 
 #slide(title: [Protected Assets])[
   #grid(columns: (1fr, 1fr, 1fr), column-gutter: 14pt,
@@ -738,7 +737,7 @@
       pools and of the entropy sources, the seed buffers: confidentiality
       and integrity.],
     card([Output], height: 150pt)[The random numbers delivered to a
-      consumer: unpredictable to everybody but that consumer.],
+      consumer: unpredictable to everyone except that consumer.],
     card([Availability], height: 150pt)[Random numbers for the consumers
       that wait for them, and no output before the ESDM is operational.],
   )
@@ -777,7 +776,7 @@
   - Entropy consumption: the seed call and the prediction resistance path
     have no quota per user
   - The default user `nobody` is shared with other software: run the daemons
-    as a user that nothing else uses
+    as a dedicated user
   - Non-goals: attackers with the privileges of root, the kernel or the
     hypervisor; physical attacks; network attackers – all sockets are local
 ]
@@ -794,7 +793,7 @@
 #slide(title: [Privileges of the Server])[
   #grid(columns: (1fr, 1fr), column-gutter: gap, row-gutter: 20pt,
     step(1)[Start as root][Optionally fork into a PID namespace; a root
-      supervisor stays outside, forwards signals, and the daemon ends
+      supervisor stays outside, forwards signals, and the daemon terminates
       with it.],
     step(4)[Initialize the ESDM][The entropy sources that need privileges –
       eBPF, `/dev/esdm_es` – and the status memory.],
@@ -802,9 +801,9 @@
       process not dumpable.],
     step(5)[Bind the sockets][The privileged one with mode 0600, the
       unprivileged and EGD ones with 0666.],
-    step(3)[Enter namespaces][Mount, cgroup and network namespaces of its
-      own, before any thread exists.],
-    step(6)[Drop the privileges for good][`setgroups`, `setgid`, `setuid`
+    step(3)[Enter namespaces][Its own mount, cgroup and network namespaces,
+      before any thread exists.],
+    step(6)[Drop the privileges permanently][`setgroups`, `setgid`, `setuid`
       – then the RPC and EGD workers start to serve.],
   )
 ]
@@ -818,9 +817,7 @@
 ]
 
 // ================================================================ part 7
-#section-slide(number: 7, title: [Compliance],
-  subtitle: [Configurations for SP 800-90C, FIPS 140-3 and AIS 20/31, and
-    the claims not made])
+#section-slide(number: 7, title: [Compliance])
 
 #slide(short: true, title: [Seeding Strategies])[
   #let strategy(n, name, body) = card(none, height: 236pt)[
@@ -832,14 +829,14 @@
     #body
   ]
   #grid(columns: (1fr, 1fr, 1fr), column-gutter: 14pt,
-    strategy[256 bits][Default][The security strength, collected from all
+    strategy[256 bits][Default][Entropy of the security strength, from all
       entropy sources together.],
-    strategy[384 bits][Oversampling][`sp80090c`, `fips140`, `ais2031_drg3`
-      or `ais2031_drg4`: 128 bits more for the initial seed, 64 bits more
-      for a conditioning component.],
-    strategy[2 × 240 bits][NTG.1][`ais2031_ntg1`: two entropy sources
-      deliver 240 bits each. Or the Jitter RNG in its own NTG.1 mode alone:
-      `es_jent_ntg1`.],
+    strategy[384/320 bits][Oversampling][`sp80090c`, `fips140`,
+      `ais2031_drg3` or `ais2031_drg4`: 128 bits of entropy more for the
+      initial seed, 64 more for a reseed.],
+    strategy[≥ 240 bits][NTG.1][`es_jent_ntg1`: 256 bits of the Jitter RNG
+      in its own NTG.1 mode, accounted with at least 240 bits of entropy.
+      No other entropy source counts.],
   )
   #more(doc: [Manual], if short-deck [the build options are described in chapter "Build Options"] else [the build options are shown verbatim in the backup section])
 ]
@@ -853,11 +850,11 @@
         provides
       - A flag reports the build and the mode, not the class: the entropy
         rates are part of the proof
-      - `ais2031_drg3` and `ais2031_drg4` exclude each other
+      - `ais2031_drg3` and `ais2031_drg4` are mutually exclusive
     ])
 ]
 
-#slide(title: [NTG.1 Output])[
+#slide(title: [Classes of the Output Paths])[
   #{
     set text(size: 18pt, top-edge: "cap-height", bottom-edge: "baseline")
     show table.cell.where(y: 0): set text(weight: "semibold",
@@ -875,10 +872,12 @@
   }
   #v(12pt)
   #set text(size: t-small)
-  - Each class with its build option; DRG.4 only with physical entropy
-    sources credited
-  - Plain: only for output the ESDM served – before it is operational, the
-    drop-in interfaces serve the kernel RNG
+  - The columns are alternatives: each needs its build option and its
+    entropy sources
+  - DRG.4 needs physical entropy sources, the Jitter RNG is non-physical:
+    NTG.1 never with DRG.4
+  - NTG.1: prediction resistance path only. Plain: only for output the ESDM
+    served
   #more[“Interfaces and Classes”; the path of every interface is in the
     backup section]
 ]
@@ -887,20 +886,20 @@
   #cols(widths: (1.25fr, 1fr), valign: horizon,
     [
       #set text(size: 18pt)
-      - `sp80090c`: 384 bits for the initial seed, 64 bits more for each
-        conditioning component
+      - `sp80090c`: 384 bits of entropy for the initial seed, 64 bits more
+        for each conditioning component
       - No request after 2#super[17] output bits without a full reseed
-      - The kernel RNG is credited with nothing: it does not comply with
+      - The kernel RNG receives no credit: it does not comply with
         SP 800-90B
       - `fips140` adds the integrity test and the detection of the FIPS
         mode
     ],
     stack(spacing: 14pt,
       card([Full and plain paths], height: 120pt)[Node DRNGs and initial
-        DRNG, reseeded with 256 bits: RBG2(P) or RBG2(NP).],
-      card([Prediction resistance path], height: 120pt)[320 bits before at
-        most 256 bits of output: RBG3(RS) with physical entropy sources
-        only, else RBG2(NP).],
+        DRNG, reseeded with 256 bits of entropy: RBG2(P) or RBG2(NP).],
+      card([Prediction resistance path], height: 120pt)[320 bits of entropy
+        before at most 256 bits of output: RBG3(RS) with physical entropy
+        sources only, else RBG2(NP).],
     ),
   )
 ]
@@ -911,8 +910,8 @@
   - `ais2031_drg4`: no request after 2#super[17] bits without a successful
     reseed, a reseed attempted after three quarters of that; DRG.4 is
     claimed with physical sources credited only
-  - NTG.1: `ais2031_ntg1` with two sources of different principles, or
-    `es_jent_ntg1` alone
+  - NTG.1: only through the Jitter RNG in its NTG.1 mode, `es_jent_ntg1`,
+    credited with 256 bits of entropy per 256 bits of data
   - An appendix of the document maps every requirement of NTG.1, DRG.3,
     DRG.4 and DRT.1 to its implementation
 ]
@@ -928,24 +927,24 @@
   - No SP 800-90C or FIPS 140-3 claim of the host carries into the guest
 ]
 
-#slide(title: [Claims Not Made])[
+#slide(title: [Limits of the Compliance Claims])[
+  No compliance is claimed for:
+  #v(4pt)
   - Output of the kernel RNG, which the drop-in interfaces serve while the
     server cannot be reached
-  - Anything for the default build: its entropy rates are a pragmatic choice
+  - The default build: its entropy rates are a pragmatic choice
   - DRG.4 with non-physical sources credited, although the status lists
     DRG.4
-  - Independence of entropy sources beyond the rules it enforces
+  - Independence of entropy sources beyond the rules the ESDM enforces
   - Distinct output of cloned virtual machines before their first reseed,
     without the kernel module or the VM generation device
   #more[“Limits” of chapter “Compliant Configurations”]
 ]
 
 // ================================================================ part 8
-#section-slide(number: 8, title: [Assurance],
-  subtitle: [Testing, the interface specification and the formal
-    verification of the concurrent parts])
+#section-slide(number: 8, title: [Assurance])
 
-#slide(short: true, title: [Verification Methods])[
+#slide(short: true, title: [Verification and Testing Methods])[
   #set text(size: 18pt)
   #set par(leading: 0.42em)
   #let row(what, how) = (text(weight: "semibold", what), how)
@@ -1024,12 +1023,14 @@
 ]
 
 #slide(short: true, title: [Model Checking])[
-  #pic("deck-model-checking.svg", height: 230pt)
-  #v(8pt)
+  #pic("deck-model-checking.svg", height: 200pt)
+  #v(6pt)
   #set text(size: 18pt)
-  The tests run some of the interleavings of the threads. The model checker
-  runs all of them within its bounds and returns a trace for every property
-  that does not hold.
+  - The tests exercise some interleavings of the threads. The model checker
+    explores all of them within its bounds and returns a trace for every
+    property that does not hold
+  - Preview and work in progress: not fully reviewed and subject to change.
+    Already supports the review of the concurrent code with LLMs
 ]
 
 #slide(title: [TLA+ Models])[
@@ -1045,7 +1046,8 @@
     card([Why TLA+ and a model checker], height: 262pt, size: 18pt)[
       - The defects of these parts are interleavings: a check and an action
         that another thread separates, a wakeup before its waiter
-      - A violation comes as a trace of steps named after the C functions
+      - A violation is reported as a trace of steps named after the C
+        functions
       - PlusCal reads like the C code it models: developers can read and
         maintain it
     ],
@@ -1058,14 +1060,16 @@
     card([Validation], height: 262pt, size: 18pt)[
       - Correspondence: every step is named after the C function it stems
         from
-      - Sensitivity: every property is shown to be able to fail
+      - Sensitivity: properties were shown to fail with a fix or a guard
+        removed
       - Non-vacuity: the states a property refers to are shown to be
         reachable
       - Every violation was traced in the C code before it was reported
     ],
     card([Limits], height: 262pt, size: 18pt)[
-      - Models, not code: written by hand, no refinement proof connects the
-        two
+      - Preview: work in progress, not fully reviewed, subject to change
+      - Models, not code: written by an LLM and checked by hand, no
+        refinement proof
       - Bounded instances: a few threads, DRNG instances and clients
       - Ideal primitives; the entropy a source credits is taken as present
       - Time is abstracted to events: no statement on latency
@@ -1074,30 +1078,20 @@
 ]
 
 #slide(short: true, title: [Further Reading])[
-  #cols(widths: (1fr, 150pt), valign: horizon,
-    [
-      - *Design document*: the design and the attacker model, the
-        entropy assessments, the compliant configurations, the hardening,
-        the interfaces, testing
-      - *Formal verification report*: the model checking
-      - *Manual*: building, the build options, usage, the tools, the
-        integrations, development
-      - Built from the repository: `nix build .#esdm-doc`
-      #v(4pt)
-      #link("https://github.com/smuellerDD/esdm")[https://github.com/smuellerDD/esdm]
-    ],
-    stack(spacing: 8pt,
-      image(figdir + "qr-repo.svg", width: 150pt),
-      align(center, text(size: t-caption, fill: muted)[Source code and
-        documentation])),
-  )
+  - *Design document*: the design and the attacker model, the entropy
+    assessments, the compliant configurations, the hardening, the
+    interfaces, testing
+  - *Formal verification report*: the model checking
+  - *Manual*: building, the build options, usage, the tools, the
+    integrations, development
+  - Built from the repository: `nix build .#esdm-doc`
+  #v(4pt)
+  Source code and documentation:
+  #link("https://github.com/smuellerDD/esdm")[https://github.com/smuellerDD/esdm]
 ]
 
 // ================================================================ backup
-#section-slide(title: [Backup],
-  subtitle: [Reference material: the path of every interface, the tables of
-    commands and results, and the build options as meson_options.txt
-    states them])
+#section-slide(title: [Backup])
 
 #slide(title: [Backup: Output Path of Each Interface])[
   #ref-table(columns: (1.7fr, 1fr, 1.1fr), size: 12pt,
@@ -1130,9 +1124,8 @@
       #set text(size: t-small)
       - The protocol of the Entropy Gathering Daemon on a Unix domain
         socket, enabled at runtime
-      - It cannot ask for prediction resistance per request: a second socket
-        serves the prediction resistance DRNG
-      - Commands of the ESDM for what EGD cannot express
+      - Original EGD reads use prediction resistance on the second socket
+      - The ESDM commands 0xe0 and 0xe1 request it on either socket
       - Clients: `libesdm_egd_client`, the OpenSSL EGD providers,
         `esdm_cdev`, libgcrypt
     ],
@@ -1192,14 +1185,9 @@
         [Sufficient entropy]),
       [AMD Ryzen 5950X – 64-bit KVM environment], [4.531023], [Y],
       [AMD EPYC Milan 7713 2 sockets 128 cores 8-way NUMA], [7.007947], [Y],
-      [ARMv7 rev 5], [1.9344], [Y],
-      [ARMv7 rev 5 (Freescale i.MX53)], [7.07088], [Y],
-      [ARMv7 rev 5 (Freescale i.MX6 Ultralite)], [6.638399], [Y],
       [ARM 64 bit AppliedMicro X-Gene Mustang Board], [5.599128], [Y],
-      [Intel Atom Z530 – using GUI], [3.38584], [Y],
-      [Intel i7 7500U Skylake – 64-bit KVM environment], [3.452064], [Y],
+      [Intel i7 7500U Kaby Lake – 64-bit KVM environment], [3.452064], [Y],
       [Intel i7 8565U Whiskey Lake – 64-bit KVM environment], [7.400136], [Y],
-      [Intel i7 8565U Whiskey Lake – 32-bit KVM environment], [7.405704], [Y],
       [Intel i7 8565U Whiskey Lake], [6.871], [Y],
       [Intel Xeon E7 4870 8 sockets 160 CPUs 8-way NUMA], [7.287790], [Y],
       [Intel Xeon Gold 6234], [4.434168], [Y],
@@ -1207,9 +1195,6 @@
       [IBM POWER 7 BE 8202-E4C], [4.233912], [Y],
       [IBM System Z z13 (machine 2964)], [4.366368], [Y],
       [IBM System Z z15 (machine 8561)], [5.691832], [Y],
-      [MIPS Atheros AR7241 rev 1], [7.157064], [Y],
-      [MIPS Lantiq 34Kc V5.6], [7.032740], [Y],
-      [Qualcomm IPQ4019 ARMv7], [6.638405], [Y],
       [SiFive HiFive Unmatched RISC-V U74], [2.387470], [Y],
     ),
   )
@@ -1237,30 +1222,31 @@
 
 #option-slide([Backup: build option sp80090c – oversampling of the entropy
   sources], meson-sp80090c)[
-  - Initial seed of a DRNG: every entropy source is asked for 384 bits
+  - Initial seed of a DRNG: every entropy source is queried for 384 bits of data
   - A conditioning component takes 64 bits of entropy more than it delivers
   - Applies as well with `fips140`, `ais2031_drg3` and `ais2031_drg4`
 ]
 
-#option-slide([Backup: build option ais2031_ntg1 – two entropy sources at
-  start-up], meson-ntg1)[
-  - Two entropy sources deliver 240 bits each before a DRNG counts as fully
-    seeded
-  - Not needed for a Jitter RNG in its own NTG.1 mode: `es_jent_ntg1` with
-    jitterentropy 3.7.0 or later
+#option-slide([Backup: build option es_jent_ntg1 – NTG.1 through the
+  Jitter RNG], meson-ntg1, size: 8.6pt)[
+  - The Jitter RNG delivers ≥ 240 bits of entropy before a DRNG counts as
+    fully seeded
+  - No other entropy source counts
+  - Needs jitterentropy 3.7.0 or later with secure memory
 ]
 
 #option-slide([Backup: build option ais2031_drg4 – reseeding limits],
   meson-drg4, size: 8.6pt)[
   - No request after 2#super[17] output bits without a successful reseed
   - A reseed is attempted after three quarters of that
-  - Excludes `ais2031_drg3`; combines with `ais2031_ntg1`
+  - Excludes `ais2031_drg3`; may be combined with `es_jent_ntg1`, which
+    gives the reseeding limits and no DRG.4
 ]
 
 #option-slide([Backup: build option es_jent_instances – Jitter RNG
   collectors], meson-jent-instances)[
-  - 1 to 64 collectors, each behind a lock of its own: the seedings of
-    several DRNG instances collect side by side
+  - 1 to 64 collectors, each behind its own lock: the seedings of
+    several DRNG instances collect concurrently
   - By default 4 in a build that reseeds often, 1 otherwise
   - At runtime: the option `--es_jent_instances` of the server
 ]
@@ -1268,7 +1254,7 @@
 #option-slide([Backup: build option threading_max_worker_threads – the
   number of DRNG instances], meson-threads)[
   - One DRNG instance per CPU, up to this number: 64 by default
-  - Every RPC worker starts with a DRNG instance of its own
+  - Every RPC worker starts with its own DRNG instance
 ]
 
 #option-slide([Backup: build option es_tpm2_entropy_rate – the credit of

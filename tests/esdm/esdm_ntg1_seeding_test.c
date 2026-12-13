@@ -31,7 +31,7 @@
 #include "esdm_es_mgr.h"
 #include "esdm_es_mgr_cb.h"
 
-#if defined(ESDM_AIS2031_NTG1_SEEDING_STRATEGY) && defined(ESDM_ES_JENT)
+#if defined(ESDM_JENT_NTG1) && defined(ESDM_ES_JENT)
 
 /*
  * The seeding decision is fed with a prepared entropy buffer, so the verdict
@@ -84,47 +84,41 @@ int main(void)
 		return 77;
 	}
 
-	printf("Jitter RNG is NTG.1 conformant on its own: %s\n",
-	       esdm_jent_ntg1() ? "true" : "false");
+	if (!esdm_jent_ntg1()) {
+		printf("The jitter RNG has no NTG.1 mode here\n");
+		return 77;
+	}
 
-	/*
-	 * The jitter RNG alone carries NTG.1 only if it is operated in its own
-	 * NTG.1 mode, otherwise it is one source out of the two that NTG.1
-	 * asks for.
-	 */
+	/* The jitter RNG alone carries NTG.1. */
 	memset(e_bits, 0, sizeof(e_bits));
 	e_bits[esdm_ext_es_jitter] = ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
-	ret += check("jitter RNG alone", e_bits, esdm_jent_ntg1());
+	ret += check("jitter RNG alone", e_bits, true);
 
-	/* Below the required entropy the jitter RNG does not suffice either. */
+	/* Below the required entropy it does not, whatever the others add. */
 	memset(e_bits, 0, sizeof(e_bits));
 	e_bits[esdm_ext_es_jitter] = ESDM_AIS2031_NPTRNG_MIN_ENTROPY - 1;
 	ret += check("jitter RNG alone, one bit short", e_bits, false);
+	e_bits[other] = ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
+	ret += check("jitter RNG one bit short, other entropy source", e_bits,
+		     false);
 
-	/*
-	 * The exemption belongs to the jitter RNG, not to any single source
-	 * delivering the same amount of entropy.
-	 */
+	/* No other source replaces the jitter RNG. */
 	memset(e_bits, 0, sizeof(e_bits));
 	e_bits[other] = ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
 	ret += check("other entropy source alone", e_bits, false);
-
-	/* Two sources always fulfill the requirement. */
-	memset(e_bits, 0, sizeof(e_bits));
-	e_bits[other] = ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
 	e_bits[second] = ESDM_AIS2031_NPTRNG_MIN_ENTROPY;
-	ret += check("two other entropy sources", e_bits, true);
+	ret += check("two other entropy sources", e_bits, false);
 
 	return ret ? 1 : 0;
 }
 
-#else /* ESDM_AIS2031_NTG1_SEEDING_STRATEGY && ESDM_ES_JENT */
+#else /* ESDM_JENT_NTG1 && ESDM_ES_JENT */
 
 int main(void)
 {
-	printf("NTG.1 seeding strategy or jitter RNG entropy source not compiled in\n");
+	printf("NTG.1 mode of the jitter RNG not compiled in\n");
 
 	return 77;
 }
 
-#endif /* ESDM_AIS2031_NTG1_SEEDING_STRATEGY && ESDM_ES_JENT */
+#endif /* ESDM_JENT_NTG1 && ESDM_ES_JENT */

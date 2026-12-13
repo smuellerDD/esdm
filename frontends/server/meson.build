@@ -114,9 +114,8 @@ if get_option('esdm-server-egd').enabled()
 	install_data(esdm_server_egd_socket,
 		     install_dir: get_option('prefix') / 'lib/systemd/system')
 
-	# Counterpart serving the prediction resistance generator. The EGD protocol
-	# cannot ask for prediction resistance per request, so it gets a socket of its
-	# own - see esdm_egd_server_enable_pr().
+	# Clients using only the original EGD commands select prediction
+	# resistance by socket. See esdm_egd_server_enable_pr().
 	server_socket_egd_pr_conf_data = configuration_data()
 	server_socket_egd_pr_conf_data.set('SOCKET_PATH', get_option('esdm-server-egd-pr-socket-path'))
 	esdm_server_egd_pr_socket = configure_file(

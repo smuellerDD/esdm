@@ -76,7 +76,7 @@ int main(void)
 	if (esdm_init()) {
 		CHECK(0, "esdm_init() failed");
 	} else {
-		/* Under the NTG.1 seeding strategy no single source seeds it */
+		/* Under NTG.1 only the Jitter RNG seeds it */
 		skip = esdm_ntg1_2024_compliant();
 		CHECK(skip || ctl->selftest_calls > 0,
 		      "the self test of the provider did not run");

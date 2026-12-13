@@ -77,10 +77,7 @@ unsigned int esdm_es_events_handle(uint32_t supported, const uint32_t *seen,
 		handled++;
 	}
 
-	/*
-	 * Suspend and shutdown: tell the waiters of the status segment, as
-	 * the suspend trigger of esdm-server-signal-helper does.
-	 */
+	/* Suspend and shutdown: tell the waiters of the status segment */
 	if (esdm_es_events_occurred(supported, seen, now,
 				    ESDM_ES_EVENT_SUSPEND) ||
 	    esdm_es_events_occurred(supported, seen, now,
@@ -89,11 +86,9 @@ unsigned int esdm_es_events_handle(uint32_t supported, const uint32_t *seen,
 
 	/*
 	 * A changed VM generation: this ESDM exists a second time, with every
-	 * DRNG state, pool and entropy estimate. Nothing collected before is
-	 * worth its credit any more: drop the entropy, take every DRNG back to
-	 * not fully seeded and seed all of them anew. The kernel module reset
-	 * its entropy sources before it counted the event, and the other ones
-	 * deliver new data on request.
+	 * DRNG state, pool and entropy estimate. Drop the entropy and seed
+	 * every DRNG anew. The kernel module reset its entropy sources before
+	 * it counted the event.
 	 */
 	if (esdm_es_events_occurred(supported, seen, now,
 				    ESDM_ES_EVENT_VM_GENERATION)) {
@@ -102,11 +97,9 @@ unsigned int esdm_es_events_handle(uint32_t supported, const uint32_t *seen,
 	} else if (esdm_es_events_occurred(supported, seen, now,
 					   ESDM_ES_EVENT_RESUME)) {
 		/*
-		 * A resume: the state is still this ESDM's alone, but the
-		 * time away is unknown. Reseed every DRNG before its next
-		 * output, as esdm-server-signal-helper --resume does. Not
-		 * needed after the reset above, which leaves nothing to
-		 * reseed.
+		 * A resume: the time away is unknown. Reseed every DRNG before
+		 * its next output, as esdm-server-signal-helper --resume does.
+		 * Not needed after the reset above.
 		 */
 		esdm_drng_force_reseed();
 	}
@@ -118,10 +111,7 @@ static int esdm_es_events_read(int fd, uint32_t *supported, uint32_t *counts)
 {
 	uint32_t words[ESDM_ES_EVENTS_WORDS];
 
-	/*
-	 * A failed call is reported as a failure whatever errno holds: a
-	 * return of 0 says that @supported and @counts are set.
-	 */
+	/* Never 0 on failure: 0 says @supported and @counts are set */
 	if (ioctl(fd, ESDM_ES_EVENTS, words) < 0) {
 		int err = errno;
 
@@ -237,10 +227,7 @@ void esdm_es_events_start(void)
 	arg->fd = fd;
 	arg->stop_fd = stop_fd;
 
-	/*
-	 * No signal in this thread: the handlers of the process belong to the
-	 * threads that expect them.
-	 */
+	/* No signal here: the handlers belong to the threads expecting them */
 	sigfillset(&all);
 	pthread_sigmask(SIG_BLOCK, &all, &old);
 	ret = pthread_create(&esdm_es_events_thread, NULL,
@@ -301,10 +288,7 @@ void esdm_es_events_stop(void)
 	esdm_es_events_stop_fd = -1;
 	esdm_es_events_running = false;
 
-	/*
-	 * The device stays open: a later start, after esdm_reinit(), may run
-	 * without the privilege to open it.
-	 */
+	/* Stays open: a later start may lack the privilege to open it */
 out:
 	mutex_unlock(&esdm_es_events_lock);
 }

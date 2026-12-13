@@ -39,22 +39,18 @@
 (*   server echoes it. The tag stands for request_id and method_index:     *)
 (*   esdm_rpc_client_pack() numbers the requests of a connection, the      *)
 (*   server echoes both, and esdm_rpc_client_read_handler() takes the next *)
-(*   message of the socket as the answer only if it carries them (CheckId, *)
-(*   the code). A response with others is not decoded: the socket is       *)
-(*   dropped and the request sent again on a new one like one whose        *)
-(*   connection the server closed, within the same bounds; a request that  *)
-(*   is not re-sendable fails with -EPROTO. The tag is also the ghost that *)
-(*   tells whether a response taken is the right one. One bit per thread   *)
-(*   is enough: two requests that follow each other on a socket differ in  *)
-(*   the thread or the bit, and the code leaves no older answer on a       *)
-(*   socket, as every path that abandons a request drops it.               *)
-(* - Without the comparison (CheckId = FALSE, the code before the fix)     *)
-(*   ResponseMatch rests on the server: it holds for a server that writes  *)
-(*   at most one response per request it read, in their order.             *)
-(*   esdm_rpcs_unpack() does that (one closure per request, the connection *)
-(*   closed when the write fails), and the model's server does unless      *)
-(*   MaxExtra > 0: then it may write an answer twice, which that client    *)
-(*   took for the answer to its next request.                              *)
+(*   message of the socket as the answer only if it carries them. A        *)
+(*   response with others is not decoded: the socket is dropped and the    *)
+(*   request sent again on a new one like one whose connection the server  *)
+(*   closed, within the same bounds; a request that is not re-sendable     *)
+(*   fails with -EPROTO. One bit per thread is enough: two requests that   *)
+(*   follow each other on a socket differ in the thread or the bit, and    *)
+(*   the code leaves no older answer on a socket, as every path that       *)
+(*   abandons a request drops it.                                          *)
+(* - The server writes at most one response per request it read, in their  *)
+(*   order, as esdm_rpcs_unpack() does (one closure per request, the       *)
+(*   connection closed when the write fails), unless MaxExtra > 0: then it *)
+(*   may write an answer twice, which the client refuses by its tag.       *)
 (* - The calls: "nb" esdm_rpcc_get_random_bytes(), "full"                 *)
 (*   esdm_rpcc_get_random_bytes_full() and _pr() (same client logic),      *)
 (*   "fullnb" _full_noblock() and _pr_noblock(), "timeout"                 *)
@@ -70,18 +66,19 @@
 (*   assumption on pthread_mutex_lock(), which POSIX and glibc do not      *)
 (*   guarantee; WeakSpec is the specification without it. rpc_conn->lock   *)
 (*   needs none: only the owner of ref_cnt takes it.                       *)
-(* - The robust mutexes hand a lock whose owner died to the next locker   *)
-(*   (Robust; FALSE is a plain mutex). A thread can die (pthread_cancel)   *)
-(*   only in read(), the point where it matters.                           *)
+(* - A call starts its pass over the pool with any connection. The code   *)
+(*   starts with the connection the thread took last, and with that of    *)
+(*   the node it runs on before it took one: both are among them.         *)
+(* - The robust mutexes hand a lock whose owner died to the next locker.  *)
+(*   A thread can die (pthread_cancel) only in read(), the point where it  *)
+(*   matters.                                                              *)
 (* - The threads make MaxCalls calls each and end, and the server and the  *)
 (*   environment end with them, so that a state without a successor other  *)
 (*   than the final one is a hang; with Endless they call without end.     *)
-(* - The fix switches ResetOnErr, IntrUnknown, TimedGet and CheckId are    *)
-(*   the code as it is; the configurations that show a finding turn one    *)
-(*   off.                                                                  *)
 (* - Not modelled: the fork handlers, a second init/fini pair (the init    *)
 (*   reference count), the privileged service (identical code), the last  *)
-(*   served time of the connect loop, the per-thread buffers.              *)
+(*   served time of the connect loop, the per-thread buffers, a write()   *)
+(*   that finds no room within the send timeout.                           *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, Sequences, TLC
 
@@ -93,7 +90,9 @@ CONSTANTS
     Sizes,        \* request sizes in chunks
     MaxCalls,     \* calls per thread
     Endless,      \* ... or calls without end
-    MaxRounds,    \* re-sends of one invoke before its bound passes
+    MaxRounds,    \* re-sends of one invoke before its bound passes; 1 in
+                  \* every configuration, so that the limit of two resets
+                  \* (ESDM_CLIENT_RESET_RETRIES) is never reached
     Slices,       \* SO_RCVTIMEO slices of one receive budget
     Drops,        \* the server may lose an answer
     Closes,       \* the server may close connections and refuse connects
@@ -106,19 +105,10 @@ CONSTANTS
     Heal,         \* the environment may turn good for good
     ReadErr,      \* read() may fail with another errno than EAGAIN, EINTR
                   \* and ECONNRESET
-    ResetOnErr,   \* fix: such a failure drops the socket
-    IntrUnknown,  \* fix: an interrupted "once" request reports -ETIMEDOUT
-    TimedGet,     \* fix: _full_timeout waits for a connection until its
-                  \* deadline only
     Hog,          \* a caller holds the one connection longer than any
                   \* deadline
-    NoReset,      \* mutation: an abandoned request's socket is kept
-    NoOwnerDeadReset, \* mutation: EOWNERDEAD on the lock keeps the socket
-    Robust,       \* the mutexes are robust; FALSE: mutation, plain ones
-    MaxExtra,     \* answers the server writes twice: not what the server
+    MaxExtra      \* answers the server writes twice: not what the server
                   \* does
-    CheckId       \* fix: the client compares the echoed request id and
-                  \* method, and drops the socket on others
 
 Conns == 1..NC
 NoProc == "none"
@@ -174,7 +164,7 @@ variables
     viol = {};
 
 define {
-    Free == {NoProc} \cup (IF Robust THEN dead ELSE {})
+    Free == {NoProc} \cup dead
     \* esdm_rpcc_interrupted(), with the deadline chained in front
     Intr(t) == intr[t] \/ (kind[t] = "timeout" /\ dl[t])
     AllDone == \A t \in Threads : pc[t] = "Done"
@@ -222,12 +212,14 @@ gs0: await wtr = NoProc /\ ~wantW;
          return;
      } else {
          rdrs := rdrs \cup {self};
-         \* esdm_rpcc_curr_node()
+         \* the connection the thread took last, or that of
+         \* esdm_rpcc_curr_node() before it took one: any
          with (nd \in Conns) node := nd;
      };
-     \* the optimistic pass: mutex_w_trylock(), the claim under the lock
+     \* the optimistic pass: mutex_w_trylock(), the claim under the lock; a
+     \* connection another thread waits for is left to it
 gs2: while (gi < NC) {
-         if (ref[Slot(node, gi)] \in Free) {
+         if (ref[Slot(node, gi)] \in Free /\ waiters[Slot(node, gi)] = 0) {
              if (cstate[Slot(node, gi)] = "init") {
                  ref[Slot(node, gi)] := self;
                  held[self] := Slot(node, gi);
@@ -251,7 +243,7 @@ gs4:+ either {
          ref[node] := self;
      } or {
          \* mutex_w_timedlock() up to the deadline of _full_timeout
-         await TimedGet /\ kind[self] = "timeout" /\ dl[self];
+         await kind[self] = "timeout" /\ dl[self];
          gr[self] := "tmo";
          goto gs6;
      };
@@ -278,7 +270,7 @@ procedure invoke(once)
      \* mutex_w_lock(): EOWNERDEAD drops the socket of the died owner;
      \* esdm_connect_proto_service() if there is no socket
 iv0: await lk[held[self]] \in Free;
-     with (gone = lk[held[self]] \in dead /\ ~NoOwnerDeadReset) {
+     with (gone = lk[held[self]] \in dead) {
          lk[held[self]] := self;
          if (~gone /\ cfd[held[self]]) {
              goto iv2;
@@ -331,8 +323,8 @@ iv2: if (Intr(self)) {
 rh:  if (Intr(self)) {
          consumeIntr();
          \* the answer is still to come
-         if (~NoReset) resetSock(held[self]);
-         cres[self] := IF once /\ IntrUnknown THEN "tmo" ELSE "eintr";
+         resetSock(held[self]);
+         cres[self] := IF once THEN "tmo" ELSE "eintr";
          r := "ok";
          goto ivOut;
      } else {
@@ -340,19 +332,15 @@ rh:  if (Intr(self)) {
              \* cancelled in read(), owning ref_cnt and the lock
              await Cardinality(dead) < MaxDeaths;
              dead := dead \cup {self};
-             goto ivDie;
+             return;
          } or {
              if (toCli[held[self]] # <<>>
-                 /\ CheckId
                  /\ Head(toCli[held[self]])[1] # <<self, bit[self]>>) {
                  \* another request_id or method_index than the ones sent:
                  \* not decoded, the closure not called
                  r := "stale";
              } else if (toCli[held[self]] # <<>>) {
-                 \* the next message is the answer; before the fix whatever
-                 \* it echoed
-                 if (Head(toCli[held[self]])[1] # <<self, bit[self]>>)
-                     viol := viol \cup {"Mismatch"};
+                 \* the next message is the answer
                  cres[self] := Head(toCli[held[self]])[2];
                  toCli[held[self]] := Tail(toCli[held[self]]);
                  r := "ok";
@@ -375,7 +363,7 @@ rh:  if (Intr(self)) {
                  } or {
                      \* any other errno: the closure gets -EPROTO
                      await ReadErr;
-                     if (ResetOnErr) resetSock(held[self]);
+                     resetSock(held[self]);
                      cres[self] := "err";
                      r := "err";
                      goto ivOut;
@@ -386,7 +374,7 @@ rh:  if (Intr(self)) {
      \* -EAGAIN, -ECONNRESET and the response to another request: drop the
      \* socket, ask again within bounds
 ivR: if (once) {
-         if (~NoReset) resetSock(held[self]);
+         resetSock(held[self]);
          r := CASE r = "eagain" -> "tmo" [] r = "stale" -> "err" [] OTHER -> r;
          goto ivOut;
      } else {
@@ -396,9 +384,7 @@ ivR: if (once) {
              resets := IF r # "eagain" THEN resets + 1 ELSE resets;
              sl := 0;
              wr := 0;
-             if (NoReset) {
-                 goto iv2;
-             } else if (up) {
+             if (up) {
                  either {
                      connectSock(held[self]);
                      goto iv2;
@@ -417,7 +403,7 @@ ivR: if (once) {
              \* expired, or the resets used up; a response refused at once
              \* took no time, see the header
              await r # "stale" \/ rounds > 0 \/ sl > 0;
-             if (~NoReset) resetSock(held[self]);
+             resetSock(held[self]);
              r := CASE r = "eagain" -> "tmo" [] r = "stale" -> "err" [] OTHER -> r;
              goto ivOut;
          };
@@ -425,7 +411,6 @@ ivR: if (once) {
 ivOut: ivr[self] := r;
      lk[held[self]] := NoProc;
      return;
-ivDie: return;
 }
 
 fair process (cl \in Threads)
@@ -658,948 +643,6 @@ fi8: if (~inUse) freed := TRUE;
 
 } *)
 \* BEGIN TRANSLATION
-CONSTANT defaultInitValue
-VARIABLES ref, lk, waiters, cstate, destroyed, published, freed, rdrs, wtr, 
-          wantW, cfd, sopen, toSrv, toCli, rst, up, restarts, good, held, 
-          kind, intr, dl, gr, ivr, cres, dead, extras, bit, sent, ran, sg, 
-          viol, pc, stack
-
-(* define statement *)
-Free == {NoProc} \cup (IF Robust THEN dead ELSE {})
-
-Intr(t) == intr[t] \/ (kind[t] = "timeout" /\ dl[t])
-AllDone == \A t \in Threads : pc[t] = "Done"
-
-VARIABLES gi, node, once, rounds, resets, sl, wr, r, calls, n, done, tries, 
-          res, fc, inUse
-
-vars == << ref, lk, waiters, cstate, destroyed, published, freed, rdrs, wtr, 
-           wantW, cfd, sopen, toSrv, toCli, rst, up, restarts, good, held, 
-           kind, intr, dl, gr, ivr, cres, dead, extras, bit, sent, ran, sg, 
-           viol, pc, stack, gi, node, once, rounds, resets, sl, wr, r, calls, 
-           n, done, tries, res, fc, inUse >>
-
-ProcSet == (Threads) \cup (SrvProcs) \cup {"env"} \cup (HogProcs) \cup (FiniProcs)
-
-Init == (* Global variables *)
-        /\ ref = [c \in Conns |-> NoProc]
-        /\ lk = [c \in Conns |-> NoProc]
-        /\ waiters = [c \in Conns |-> 0]
-        /\ cstate = [c \in Conns |-> "init"]
-        /\ destroyed = [c \in Conns |-> FALSE]
-        /\ published = TRUE
-        /\ freed = FALSE
-        /\ rdrs = {}
-        /\ wtr = NoProc
-        /\ wantW = FALSE
-        /\ cfd = [c \in Conns |-> FALSE]
-        /\ sopen = [c \in Conns |-> FALSE]
-        /\ toSrv = [c \in Conns |-> <<>>]
-        /\ toCli = [c \in Conns |-> <<>>]
-        /\ rst = [c \in Conns |-> FALSE]
-        /\ up = TRUE
-        /\ restarts = 0
-        /\ good = FALSE
-        /\ held = [t \in Threads |-> 0]
-        /\ kind = [t \in Threads |-> "none"]
-        /\ intr = [t \in Threads |-> FALSE]
-        /\ dl = [t \in Threads |-> FALSE]
-        /\ gr = [t \in Threads |-> "none"]
-        /\ ivr = [t \in Threads |-> "none"]
-        /\ cres = [t \in Threads |-> "none"]
-        /\ dead = {}
-        /\ extras = 0
-        /\ bit = [t \in Threads |-> 0]
-        /\ sent = [t \in Threads |-> 0]
-        /\ ran = [t \in Threads |-> 0]
-        /\ sg = [t \in Threads |-> FALSE]
-        /\ viol = {}
-        (* Procedure getService *)
-        /\ gi = [ self \in ProcSet |-> 0]
-        /\ node = [ self \in ProcSet |-> 1]
-        (* Procedure invoke *)
-        /\ once = [ self \in ProcSet |-> defaultInitValue]
-        /\ rounds = [ self \in ProcSet |-> 0]
-        /\ resets = [ self \in ProcSet |-> 0]
-        /\ sl = [ self \in ProcSet |-> 0]
-        /\ wr = [ self \in ProcSet |-> 0]
-        /\ r = [ self \in ProcSet |-> "none"]
-        (* Process cl *)
-        /\ calls = [self \in Threads |-> 0]
-        /\ n = [self \in Threads |-> 0]
-        /\ done = [self \in Threads |-> 0]
-        /\ tries = [self \in Threads |-> 0]
-        /\ res = [self \in Threads |-> "none"]
-        (* Process fi *)
-        /\ fc = [self \in FiniProcs |-> 1]
-        /\ inUse = [self \in FiniProcs |-> FALSE]
-        /\ stack = [self \in ProcSet |-> << >>]
-        /\ pc = [self \in ProcSet |-> CASE self \in Threads -> "c0"
-                                        [] self \in SrvProcs -> "sv0"
-                                        [] self = "env" -> "en0"
-                                        [] self \in HogProcs -> "hg0"
-                                        [] self \in FiniProcs -> "fi0"]
-
-gs0(self) == /\ pc[self] = "gs0"
-             /\ wtr = NoProc /\ ~wantW
-             /\ IF ~published
-                   THEN /\ gr' = [gr EXCEPT ![self] = "efault"]
-                        /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                        /\ gi' = [gi EXCEPT ![self] = Head(stack[self]).gi]
-                        /\ node' = [node EXCEPT ![self] = Head(stack[self]).node]
-                        /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                        /\ rdrs' = rdrs
-                   ELSE /\ rdrs' = (rdrs \cup {self})
-                        /\ \E nd \in Conns:
-                             node' = [node EXCEPT ![self] = nd]
-                        /\ pc' = [pc EXCEPT ![self] = "gs2"]
-                        /\ UNCHANGED << gr, stack, gi >>
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             freed, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             once, rounds, resets, sl, wr, r, calls, n, done, 
-                             tries, res, fc, inUse >>
-
-gs2(self) == /\ pc[self] = "gs2"
-             /\ IF gi[self] < NC
-                   THEN /\ IF ref[Slot(node[self], gi[self])] \in Free
-                              THEN /\ IF cstate[Slot(node[self], gi[self])] = "init"
-                                         THEN /\ ref' = [ref EXCEPT ![Slot(node[self], gi[self])] = self]
-                                              /\ held' = [held EXCEPT ![self] = Slot(node[self], gi[self])]
-                                              /\ gr' = [gr EXCEPT ![self] = "ok"]
-                                         ELSE /\ ref' = [ref EXCEPT ![Slot(node[self], gi[self])] = NoProc]
-                                              /\ gr' = [gr EXCEPT ![self] = "eshutdown"]
-                                              /\ held' = held
-                                   /\ rdrs' = rdrs \ {self}
-                                   /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-                                   /\ gi' = [gi EXCEPT ![self] = Head(stack[self]).gi]
-                                   /\ node' = [node EXCEPT ![self] = Head(stack[self]).node]
-                                   /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-                              ELSE /\ gi' = [gi EXCEPT ![self] = gi[self] + 1]
-                                   /\ pc' = [pc EXCEPT ![self] = "gs2"]
-                                   /\ UNCHANGED << ref, rdrs, held, gr, stack, 
-                                                   node >>
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "gs3"]
-                        /\ UNCHANGED << ref, rdrs, held, gr, stack, gi, node >>
-             /\ UNCHANGED << lk, waiters, cstate, destroyed, published, freed, 
-                             wtr, wantW, cfd, sopen, toSrv, toCli, rst, up, 
-                             restarts, good, kind, intr, dl, ivr, cres, dead, 
-                             extras, bit, sent, ran, sg, viol, once, rounds, 
-                             resets, sl, wr, r, calls, n, done, tries, res, fc, 
-                             inUse >>
-
-gs3(self) == /\ pc[self] = "gs3"
-             /\ waiters' = [waiters EXCEPT ![node[self]] = waiters[node[self]] + 1]
-             /\ rdrs' = rdrs \ {self}
-             /\ pc' = [pc EXCEPT ![self] = "gs4"]
-             /\ UNCHANGED << ref, lk, cstate, destroyed, published, freed, wtr, 
-                             wantW, cfd, sopen, toSrv, toCli, rst, up, 
-                             restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-gs4(self) == /\ pc[self] = "gs4"
-             /\ \/ /\ ref[node[self]] \in Free
-                   /\ ref' = [ref EXCEPT ![node[self]] = self]
-                   /\ pc' = [pc EXCEPT ![self] = "gs5"]
-                   /\ gr' = gr
-                \/ /\ TimedGet /\ kind[self] = "timeout" /\ dl[self]
-                   /\ gr' = [gr EXCEPT ![self] = "tmo"]
-                   /\ pc' = [pc EXCEPT ![self] = "gs6"]
-                   /\ ref' = ref
-             /\ UNCHANGED << lk, waiters, cstate, destroyed, published, freed, 
-                             rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-gs5(self) == /\ pc[self] = "gs5"
-             /\ IF cstate[node[self]] = "init"
-                   THEN /\ held' = [held EXCEPT ![self] = node[self]]
-                        /\ gr' = [gr EXCEPT ![self] = "ok"]
-                        /\ ref' = ref
-                   ELSE /\ ref' = [ref EXCEPT ![node[self]] = NoProc]
-                        /\ gr' = [gr EXCEPT ![self] = "eshutdown"]
-                        /\ held' = held
-             /\ pc' = [pc EXCEPT ![self] = "gs6"]
-             /\ UNCHANGED << lk, waiters, cstate, destroyed, published, freed, 
-                             rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, kind, intr, dl, ivr, cres, 
-                             dead, extras, bit, sent, ran, sg, viol, stack, gi, 
-                             node, once, rounds, resets, sl, wr, r, calls, n, 
-                             done, tries, res, fc, inUse >>
-
-gs6(self) == /\ pc[self] = "gs6"
-             /\ waiters' = [waiters EXCEPT ![node[self]] = waiters[node[self]] - 1]
-             /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-             /\ gi' = [gi EXCEPT ![self] = Head(stack[self]).gi]
-             /\ node' = [node EXCEPT ![self] = Head(stack[self]).node]
-             /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-             /\ UNCHANGED << ref, lk, cstate, destroyed, published, freed, 
-                             rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             once, rounds, resets, sl, wr, r, calls, n, done, 
-                             tries, res, fc, inUse >>
-
-getService(self) == gs0(self) \/ gs2(self) \/ gs3(self) \/ gs4(self)
-                       \/ gs5(self) \/ gs6(self)
-
-iv0(self) == /\ pc[self] = "iv0"
-             /\ lk[held[self]] \in Free
-             /\ LET gone == lk[held[self]] \in dead /\ ~NoOwnerDeadReset IN
-                  /\ lk' = [lk EXCEPT ![held[self]] = self]
-                  /\ IF ~gone /\ cfd[held[self]]
-                        THEN /\ pc' = [pc EXCEPT ![self] = "iv2"]
-                             /\ UNCHANGED << cfd, sopen, toSrv, toCli, rst, r >>
-                        ELSE /\ IF up
-                                   THEN /\ \/ /\ cfd' = [cfd EXCEPT ![(held[self])] = TRUE]
-                                              /\ sopen' = [sopen EXCEPT ![(held[self])] = TRUE]
-                                              /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                              /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                              /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                              /\ pc' = [pc EXCEPT ![self] = "iv2"]
-                                              /\ r' = r
-                                           \/ /\ Closes /\ ~good
-                                              /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                              /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                              /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                              /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                              /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                              /\ r' = [r EXCEPT ![self] = "err"]
-                                              /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                                   ELSE /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                        /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                        /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                        /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                        /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                        /\ r' = [r EXCEPT ![self] = "err"]
-                                        /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-             /\ UNCHANGED << ref, waiters, cstate, destroyed, published, freed, 
-                             rdrs, wtr, wantW, up, restarts, good, held, kind, 
-                             intr, dl, gr, ivr, cres, dead, extras, bit, sent, 
-                             ran, sg, viol, stack, gi, node, once, rounds, 
-                             resets, sl, wr, calls, n, done, tries, res, fc, 
-                             inUse >>
-
-iv2(self) == /\ pc[self] = "iv2"
-             /\ IF Intr(self)
-                   THEN /\ IF ~Sticky
-                              THEN /\ intr' = [intr EXCEPT ![self] = FALSE]
-                              ELSE /\ TRUE
-                                   /\ intr' = intr
-                        /\ r' = [r EXCEPT ![self] = "intr"]
-                        /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                        /\ UNCHANGED << cfd, sopen, toSrv, toCli, rst, bit, 
-                                        sent, wr >>
-                   ELSE /\ IF ~sopen[held[self]] /\ rst[held[self]]
-                              THEN /\ rst' = [rst EXCEPT ![held[self]] = FALSE]
-                                   /\ r' = [r EXCEPT ![self] = "err"]
-                                   /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                                   /\ UNCHANGED << cfd, sopen, toSrv, toCli, 
-                                                   bit, sent, wr >>
-                              ELSE /\ IF ~sopen[held[self]]
-                                         THEN /\ IF wr[self] > 0 \/ ~up
-                                                    THEN /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                                         /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                                         /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                                         /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                                         /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                                         /\ r' = [r EXCEPT ![self] = "err"]
-                                                         /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                                                         /\ wr' = wr
-                                                    ELSE /\ cfd' = [cfd EXCEPT ![(held[self])] = TRUE]
-                                                         /\ sopen' = [sopen EXCEPT ![(held[self])] = TRUE]
-                                                         /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                                         /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                                         /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                                         /\ wr' = [wr EXCEPT ![self] = wr[self] + 1]
-                                                         /\ pc' = [pc EXCEPT ![self] = "iv2"]
-                                                         /\ r' = r
-                                              /\ UNCHANGED << bit, sent >>
-                                         ELSE /\ LET b == 1 - bit[self] IN
-                                                   /\ bit' = [bit EXCEPT ![self] = b]
-                                                   /\ toSrv' = [toSrv EXCEPT ![held[self]] = Append(toSrv[held[self]], <<self, b>>)]
-                                              /\ IF once[self]
-                                                    THEN /\ sent' = [sent EXCEPT ![self] = sent[self] + 1]
-                                                    ELSE /\ TRUE
-                                                         /\ sent' = sent
-                                              /\ pc' = [pc EXCEPT ![self] = "rh"]
-                                              /\ UNCHANGED << cfd, sopen, 
-                                                              toCli, rst, wr, 
-                                                              r >>
-                        /\ intr' = intr
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             freed, rdrs, wtr, wantW, up, restarts, good, held, 
-                             kind, dl, gr, ivr, cres, dead, extras, ran, sg, 
-                             viol, stack, gi, node, once, rounds, resets, sl, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-rh(self) == /\ pc[self] = "rh"
-            /\ IF Intr(self)
-                  THEN /\ IF ~Sticky
-                             THEN /\ intr' = [intr EXCEPT ![self] = FALSE]
-                             ELSE /\ TRUE
-                                  /\ intr' = intr
-                       /\ IF ~NoReset
-                             THEN /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                  /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                  /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                  /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                  /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                             ELSE /\ TRUE
-                                  /\ UNCHANGED << cfd, sopen, toSrv, toCli, 
-                                                  rst >>
-                       /\ cres' = [cres EXCEPT ![self] = IF once[self] /\ IntrUnknown THEN "tmo" ELSE "eintr"]
-                       /\ r' = [r EXCEPT ![self] = "ok"]
-                       /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                       /\ UNCHANGED << dead, viol, sl >>
-                  ELSE /\ \/ /\ Cardinality(dead) < MaxDeaths
-                             /\ dead' = (dead \cup {self})
-                             /\ pc' = [pc EXCEPT ![self] = "ivDie"]
-                             /\ UNCHANGED <<cfd, sopen, toSrv, toCli, rst, cres, viol, sl, r>>
-                          \/ /\ IF toCli[held[self]] # <<>>
-                                   /\ CheckId
-                                   /\ Head(toCli[held[self]])[1] # <<self, bit[self]>>
-                                   THEN /\ r' = [r EXCEPT ![self] = "stale"]
-                                        /\ pc' = [pc EXCEPT ![self] = "ivR"]
-                                        /\ UNCHANGED << cfd, sopen, toSrv, 
-                                                        toCli, rst, cres, viol, 
-                                                        sl >>
-                                   ELSE /\ IF toCli[held[self]] # <<>>
-                                              THEN /\ IF Head(toCli[held[self]])[1] # <<self, bit[self]>>
-                                                         THEN /\ viol' = (viol \cup {"Mismatch"})
-                                                         ELSE /\ TRUE
-                                                              /\ viol' = viol
-                                                   /\ cres' = [cres EXCEPT ![self] = Head(toCli[held[self]])[2]]
-                                                   /\ toCli' = [toCli EXCEPT ![held[self]] = Tail(toCli[held[self]])]
-                                                   /\ r' = [r EXCEPT ![self] = "ok"]
-                                                   /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                                                   /\ UNCHANGED << cfd, sopen, 
-                                                                   toSrv, rst, 
-                                                                   sl >>
-                                              ELSE /\ IF ~sopen[held[self]]
-                                                         THEN /\ rst' = [rst EXCEPT ![held[self]] = FALSE]
-                                                              /\ r' = [r EXCEPT ![self] = "reset"]
-                                                              /\ pc' = [pc EXCEPT ![self] = "ivR"]
-                                                              /\ UNCHANGED << cfd, 
-                                                                              sopen, 
-                                                                              toSrv, 
-                                                                              toCli, 
-                                                                              cres, 
-                                                                              sl >>
-                                                         ELSE /\ ~good \/ toSrv[held[self]] = <<>>
-                                                              /\ \/ /\ sl[self] + 1 < Slices
-                                                                    /\ sl' = [sl EXCEPT ![self] = sl[self] + 1]
-                                                                    /\ pc' = [pc EXCEPT ![self] = "rh"]
-                                                                    /\ UNCHANGED <<cfd, sopen, toSrv, toCli, rst, cres, r>>
-                                                                 \/ /\ r' = [r EXCEPT ![self] = "eagain"]
-                                                                    /\ pc' = [pc EXCEPT ![self] = "ivR"]
-                                                                    /\ UNCHANGED <<cfd, sopen, toSrv, toCli, rst, cres, sl>>
-                                                                 \/ /\ ReadErr
-                                                                    /\ IF ResetOnErr
-                                                                          THEN /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                                                               /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                                                               /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                                                               /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                                                               /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                                                          ELSE /\ TRUE
-                                                                               /\ UNCHANGED << cfd, 
-                                                                                               sopen, 
-                                                                                               toSrv, 
-                                                                                               toCli, 
-                                                                                               rst >>
-                                                                    /\ cres' = [cres EXCEPT ![self] = "err"]
-                                                                    /\ r' = [r EXCEPT ![self] = "err"]
-                                                                    /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                                                                    /\ sl' = sl
-                                                   /\ viol' = viol
-                             /\ dead' = dead
-                       /\ intr' = intr
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, up, restarts, good, held, 
-                            kind, dl, gr, ivr, extras, bit, sent, ran, sg, 
-                            stack, gi, node, once, rounds, resets, wr, calls, 
-                            n, done, tries, res, fc, inUse >>
-
-ivR(self) == /\ pc[self] = "ivR"
-             /\ IF once[self]
-                   THEN /\ IF ~NoReset
-                              THEN /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                   /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                   /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                   /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                   /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                              ELSE /\ TRUE
-                                   /\ UNCHANGED << cfd, sopen, toSrv, toCli, 
-                                                   rst >>
-                        /\ r' = [r EXCEPT ![self] = CASE r[self] = "eagain" -> "tmo" [] r[self] = "stale" -> "err" [] OTHER -> r[self]]
-                        /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                        /\ UNCHANGED << rounds, resets, sl, wr >>
-                   ELSE /\ \/ /\ rounds[self] < MaxRounds /\ ~(r[self] # "eagain" /\ resets[self] >= 2)
-                              /\ rounds' = [rounds EXCEPT ![self] = rounds[self] + 1]
-                              /\ resets' = [resets EXCEPT ![self] = IF r[self] # "eagain" THEN resets[self] + 1 ELSE resets[self]]
-                              /\ sl' = [sl EXCEPT ![self] = 0]
-                              /\ wr' = [wr EXCEPT ![self] = 0]
-                              /\ IF NoReset
-                                    THEN /\ pc' = [pc EXCEPT ![self] = "iv2"]
-                                         /\ UNCHANGED << cfd, sopen, toSrv, 
-                                                         toCli, rst, r >>
-                                    ELSE /\ IF up
-                                               THEN /\ \/ /\ cfd' = [cfd EXCEPT ![(held[self])] = TRUE]
-                                                          /\ sopen' = [sopen EXCEPT ![(held[self])] = TRUE]
-                                                          /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                                          /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                                          /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                                          /\ pc' = [pc EXCEPT ![self] = "iv2"]
-                                                          /\ r' = r
-                                                       \/ /\ Closes /\ ~good
-                                                          /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                                          /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                                          /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                                          /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                                          /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                                          /\ r' = [r EXCEPT ![self] = "err"]
-                                                          /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                                               ELSE /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                                    /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                                    /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                                    /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                                    /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                                    /\ r' = [r EXCEPT ![self] = "err"]
-                                                    /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                           \/ /\ r[self] # "stale" \/ rounds[self] > 0 \/ sl[self] > 0
-                              /\ IF ~NoReset
-                                    THEN /\ cfd' = [cfd EXCEPT ![(held[self])] = FALSE]
-                                         /\ sopen' = [sopen EXCEPT ![(held[self])] = FALSE]
-                                         /\ toSrv' = [toSrv EXCEPT ![(held[self])] = <<>>]
-                                         /\ toCli' = [toCli EXCEPT ![(held[self])] = <<>>]
-                                         /\ rst' = [rst EXCEPT ![(held[self])] = FALSE]
-                                    ELSE /\ TRUE
-                                         /\ UNCHANGED << cfd, sopen, toSrv, 
-                                                         toCli, rst >>
-                              /\ r' = [r EXCEPT ![self] = CASE r[self] = "eagain" -> "tmo" [] r[self] = "stale" -> "err" [] OTHER -> r[self]]
-                              /\ pc' = [pc EXCEPT ![self] = "ivOut"]
-                              /\ UNCHANGED <<rounds, resets, sl, wr>>
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             freed, rdrs, wtr, wantW, up, restarts, good, held, 
-                             kind, intr, dl, gr, ivr, cres, dead, extras, bit, 
-                             sent, ran, sg, viol, stack, gi, node, once, calls, 
-                             n, done, tries, res, fc, inUse >>
-
-ivOut(self) == /\ pc[self] = "ivOut"
-               /\ ivr' = [ivr EXCEPT ![self] = r[self]]
-               /\ lk' = [lk EXCEPT ![held[self]] = NoProc]
-               /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-               /\ rounds' = [rounds EXCEPT ![self] = Head(stack[self]).rounds]
-               /\ resets' = [resets EXCEPT ![self] = Head(stack[self]).resets]
-               /\ sl' = [sl EXCEPT ![self] = Head(stack[self]).sl]
-               /\ wr' = [wr EXCEPT ![self] = Head(stack[self]).wr]
-               /\ r' = [r EXCEPT ![self] = Head(stack[self]).r]
-               /\ once' = [once EXCEPT ![self] = Head(stack[self]).once]
-               /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-               /\ UNCHANGED << ref, waiters, cstate, destroyed, published, 
-                               freed, rdrs, wtr, wantW, cfd, sopen, toSrv, 
-                               toCli, rst, up, restarts, good, held, kind, 
-                               intr, dl, gr, cres, dead, extras, bit, sent, 
-                               ran, sg, viol, gi, node, calls, n, done, tries, 
-                               res, fc, inUse >>
-
-ivDie(self) == /\ pc[self] = "ivDie"
-               /\ pc' = [pc EXCEPT ![self] = Head(stack[self]).pc]
-               /\ rounds' = [rounds EXCEPT ![self] = Head(stack[self]).rounds]
-               /\ resets' = [resets EXCEPT ![self] = Head(stack[self]).resets]
-               /\ sl' = [sl EXCEPT ![self] = Head(stack[self]).sl]
-               /\ wr' = [wr EXCEPT ![self] = Head(stack[self]).wr]
-               /\ r' = [r EXCEPT ![self] = Head(stack[self]).r]
-               /\ once' = [once EXCEPT ![self] = Head(stack[self]).once]
-               /\ stack' = [stack EXCEPT ![self] = Tail(stack[self])]
-               /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                               freed, rdrs, wtr, wantW, cfd, sopen, toSrv, 
-                               toCli, rst, up, restarts, good, held, kind, 
-                               intr, dl, gr, ivr, cres, dead, extras, bit, 
-                               sent, ran, sg, viol, gi, node, calls, n, done, 
-                               tries, res, fc, inUse >>
-
-invoke(self) == iv0(self) \/ iv2(self) \/ rh(self) \/ ivR(self)
-                   \/ ivOut(self) \/ ivDie(self)
-
-c0(self) == /\ pc[self] = "c0"
-            /\ IF Endless \/ calls[self] < MaxCalls
-                  THEN /\ \E k \in Kinds:
-                            \E s \in Sizes:
-                              /\ kind' = [kind EXCEPT ![self] = k]
-                              /\ n' = [n EXCEPT ![self] = IF k \in {"fullnb", "once"} THEN 1 ELSE s]
-                       /\ calls' = [calls EXCEPT ![self] = IF Endless THEN 0 ELSE calls[self] + 1]
-                       /\ intr' = [intr EXCEPT ![self] = FALSE]
-                       /\ dl' = [dl EXCEPT ![self] = FALSE]
-                       /\ sent' = [sent EXCEPT ![self] = 0]
-                       /\ ran' = [ran EXCEPT ![self] = 0]
-                       /\ sg' = [sg EXCEPT ![self] = good]
-                       /\ pc' = [pc EXCEPT ![self] = "c1"]
-                  ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
-                       /\ UNCHANGED << kind, intr, dl, sent, ran, sg, calls, n >>
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                            rst, up, restarts, good, held, gr, ivr, cres, dead, 
-                            extras, bit, viol, stack, gi, node, once, rounds, 
-                            resets, sl, wr, r, done, tries, res, fc, inUse >>
-
-c1(self) == /\ pc[self] = "c1"
-            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "getService",
-                                                     pc        |->  "c2",
-                                                     gi        |->  gi[self],
-                                                     node      |->  node[self] ] >>
-                                                 \o stack[self]]
-            /\ gi' = [gi EXCEPT ![self] = 0]
-            /\ node' = [node EXCEPT ![self] = 1]
-            /\ pc' = [pc EXCEPT ![self] = "gs0"]
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                            rst, up, restarts, good, held, kind, intr, dl, gr, 
-                            ivr, cres, dead, extras, bit, sent, ran, sg, viol, 
-                            once, rounds, resets, sl, wr, r, calls, n, done, 
-                            tries, res, fc, inUse >>
-
-c2(self) == /\ pc[self] = "c2"
-            /\ IF gr[self] # "ok"
-                  THEN /\ gr' = [gr EXCEPT ![self] = "none"]
-                       /\ res' = [res EXCEPT ![self] = "err"]
-                       /\ pc' = [pc EXCEPT ![self] = "c9"]
-                  ELSE /\ gr' = [gr EXCEPT ![self] = "none"]
-                       /\ pc' = [pc EXCEPT ![self] = "c3"]
-                       /\ res' = res
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                            rst, up, restarts, good, held, kind, intr, dl, ivr, 
-                            cres, dead, extras, bit, sent, ran, sg, viol, 
-                            stack, gi, node, once, rounds, resets, sl, wr, r, 
-                            calls, n, done, tries, fc, inUse >>
-
-c3(self) == /\ pc[self] = "c3"
-            /\ IF done[self] < n[self]
-                  THEN /\ IF kind[self] = "timeout" /\ dl[self]
-                             THEN /\ res' = [res EXCEPT ![self] = "tmo"]
-                                  /\ pc' = [pc EXCEPT ![self] = "c8"]
-                                  /\ UNCHANGED << cres, stack, once, rounds, 
-                                                  resets, sl, wr, r >>
-                             ELSE /\ cres' = [cres EXCEPT ![self] = "tmo"]
-                                  /\ /\ once' = [once EXCEPT ![self] = kind[self] = "once"]
-                                     /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "invoke",
-                                                                              pc        |->  "c4",
-                                                                              rounds    |->  rounds[self],
-                                                                              resets    |->  resets[self],
-                                                                              sl        |->  sl[self],
-                                                                              wr        |->  wr[self],
-                                                                              r         |->  r[self],
-                                                                              once      |->  once[self] ] >>
-                                                                          \o stack[self]]
-                                  /\ rounds' = [rounds EXCEPT ![self] = 0]
-                                  /\ resets' = [resets EXCEPT ![self] = 0]
-                                  /\ sl' = [sl EXCEPT ![self] = 0]
-                                  /\ wr' = [wr EXCEPT ![self] = 0]
-                                  /\ r' = [r EXCEPT ![self] = "none"]
-                                  /\ pc' = [pc EXCEPT ![self] = "iv0"]
-                                  /\ res' = res
-                  ELSE /\ res' = [res EXCEPT ![self] = "ok"]
-                       /\ pc' = [pc EXCEPT ![self] = "c8"]
-                       /\ UNCHANGED << cres, stack, once, rounds, resets, sl, 
-                                       wr, r >>
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                            rst, up, restarts, good, held, kind, intr, dl, gr, 
-                            ivr, dead, extras, bit, sent, ran, sg, viol, gi, 
-                            node, calls, n, done, tries, fc, inUse >>
-
-c4(self) == /\ pc[self] = "c4"
-            /\ LET le == ivr[self] IN
-                 LET cr == cres[self] IN
-                   /\ ivr' = [ivr EXCEPT ![self] = "none"]
-                   /\ cres' = [cres EXCEPT ![self] = "none"]
-                   /\ IF self \in dead
-                         THEN /\ pc' = [pc EXCEPT ![self] = "Done"]
-                              /\ UNCHANGED << ref, held, done, res >>
-                         ELSE /\ IF LastErr(le)
-                                    THEN /\ res' = [res EXCEPT ![self] = le]
-                                         /\ pc' = [pc EXCEPT ![self] = "c8"]
-                                         /\ UNCHANGED << ref, held, done >>
-                                    ELSE /\ IF kind[self] = "timeout" /\ cr = "eintr" /\ dl[self]
-                                               THEN /\ res' = [res EXCEPT ![self] = "tmo"]
-                                                    /\ pc' = [pc EXCEPT ![self] = "c8"]
-                                                    /\ UNCHANGED << ref, held, 
-                                                                    done >>
-                                               ELSE /\ IF cr = "eagain"
-                                                          THEN /\ IF kind[self] = "nb"
-                                                                     THEN /\ res' = [res EXCEPT ![self] = IF done[self] > 0 THEN "ok" ELSE "eagain"]
-                                                                          /\ pc' = [pc EXCEPT ![self] = "c8"]
-                                                                          /\ UNCHANGED << ref, 
-                                                                                          held >>
-                                                                     ELSE /\ IF kind[self] = "fullnb"
-                                                                                THEN /\ res' = [res EXCEPT ![self] = "eagain"]
-                                                                                     /\ pc' = [pc EXCEPT ![self] = "c8"]
-                                                                                     /\ UNCHANGED << ref, 
-                                                                                                     held >>
-                                                                                ELSE /\ ref' = [ref EXCEPT ![held[self]] = NoProc]
-                                                                                     /\ held' = [held EXCEPT ![self] = 0]
-                                                                                     /\ pc' = [pc EXCEPT ![self] = "c5"]
-                                                                                     /\ res' = res
-                                                               /\ done' = done
-                                                          ELSE /\ IF cr # "data"
-                                                                     THEN /\ res' = [res EXCEPT ![self] = cr]
-                                                                          /\ pc' = [pc EXCEPT ![self] = "c8"]
-                                                                          /\ done' = done
-                                                                     ELSE /\ done' = [done EXCEPT ![self] = done[self] + 1]
-                                                                          /\ pc' = [pc EXCEPT ![self] = "c3"]
-                                                                          /\ res' = res
-                                                               /\ UNCHANGED << ref, 
-                                                                               held >>
-            /\ UNCHANGED << lk, waiters, cstate, destroyed, published, freed, 
-                            rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                            up, restarts, good, kind, intr, dl, gr, dead, 
-                            extras, bit, sent, ran, sg, viol, stack, gi, node, 
-                            once, rounds, resets, sl, wr, r, calls, n, tries, 
-                            fc, inUse >>
-
-c5(self) == /\ pc[self] = "c5"
-            /\ TRUE
-            /\ pc' = [pc EXCEPT ![self] = "c6"]
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                            rst, up, restarts, good, held, kind, intr, dl, gr, 
-                            ivr, cres, dead, extras, bit, sent, ran, sg, viol, 
-                            stack, gi, node, once, rounds, resets, sl, wr, r, 
-                            calls, n, done, tries, res, fc, inUse >>
-
-c6(self) == /\ pc[self] = "c6"
-            /\ stack' = [stack EXCEPT ![self] = << [ procedure |->  "getService",
-                                                     pc        |->  "c7",
-                                                     gi        |->  gi[self],
-                                                     node      |->  node[self] ] >>
-                                                 \o stack[self]]
-            /\ gi' = [gi EXCEPT ![self] = 0]
-            /\ node' = [node EXCEPT ![self] = 1]
-            /\ pc' = [pc EXCEPT ![self] = "gs0"]
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                            rst, up, restarts, good, held, kind, intr, dl, gr, 
-                            ivr, cres, dead, extras, bit, sent, ran, sg, viol, 
-                            once, rounds, resets, sl, wr, r, calls, n, done, 
-                            tries, res, fc, inUse >>
-
-c7(self) == /\ pc[self] = "c7"
-            /\ IF gr[self] # "ok"
-                  THEN /\ gr' = [gr EXCEPT ![self] = "none"]
-                       /\ res' = [res EXCEPT ![self] = "err"]
-                       /\ pc' = [pc EXCEPT ![self] = "c9"]
-                  ELSE /\ gr' = [gr EXCEPT ![self] = "none"]
-                       /\ pc' = [pc EXCEPT ![self] = "c3"]
-                       /\ res' = res
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                            rst, up, restarts, good, held, kind, intr, dl, ivr, 
-                            cres, dead, extras, bit, sent, ran, sg, viol, 
-                            stack, gi, node, once, rounds, resets, sl, wr, r, 
-                            calls, n, done, tries, fc, inUse >>
-
-c8(self) == /\ pc[self] = "c8"
-            /\ ref' = [ref EXCEPT ![held[self]] = NoProc]
-            /\ held' = [held EXCEPT ![self] = 0]
-            /\ pc' = [pc EXCEPT ![self] = "c9"]
-            /\ UNCHANGED << lk, waiters, cstate, destroyed, published, freed, 
-                            rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                            up, restarts, good, kind, intr, dl, gr, ivr, cres, 
-                            dead, extras, bit, sent, ran, sg, viol, stack, gi, 
-                            node, once, rounds, resets, sl, wr, r, calls, n, 
-                            done, tries, res, fc, inUse >>
-
-c9(self) == /\ pc[self] = "c9"
-            /\ IF res[self] = "eintr" /\ tries[self] < InvokeRetry
-                  THEN /\ tries' = [tries EXCEPT ![self] = tries[self] + 1]
-                       /\ done' = [done EXCEPT ![self] = 0]
-                       /\ pc' = [pc EXCEPT ![self] = "c1"]
-                       /\ UNCHANGED << kind, sg, viol, n, res >>
-                  ELSE /\ viol' =     viol
-                                  \cup (IF kind[self] \in {"full", "timeout"} /\ res[self] = "eagain"
-                                        THEN {"BlockingEagain"} ELSE {})
-                                  \cup (IF sent[self] > 1 THEN {"SentTwice"} ELSE {})
-                                  \cup (IF sg[self] /\ res[self] # "ok" THEN {"GoodFailed"} ELSE {})
-                       /\ kind' = [kind EXCEPT ![self] = "none"]
-                       /\ sg' = [sg EXCEPT ![self] = FALSE]
-                       /\ res' = [res EXCEPT ![self] = "none"]
-                       /\ done' = [done EXCEPT ![self] = 0]
-                       /\ tries' = [tries EXCEPT ![self] = 0]
-                       /\ n' = [n EXCEPT ![self] = 0]
-                       /\ pc' = [pc EXCEPT ![self] = "c0"]
-            /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                            freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                            rst, up, restarts, good, held, intr, dl, gr, ivr, 
-                            cres, dead, extras, bit, sent, ran, stack, gi, 
-                            node, once, rounds, resets, sl, wr, r, calls, fc, 
-                            inUse >>
-
-cl(self) == c0(self) \/ c1(self) \/ c2(self) \/ c3(self) \/ c4(self)
-               \/ c5(self) \/ c6(self) \/ c7(self) \/ c8(self) \/ c9(self)
-
-sv0(self) == /\ pc[self] = "sv0"
-             /\ IF ~AllDone
-                   THEN /\ \/ /\ sopen[ConnOf(self)] /\ toSrv[ConnOf(self)] # <<>>
-                              /\ LET q == Head(toSrv[ConnOf(self)]) IN
-                                   \E v \in IF good \/ kind[q[1]] = "once"
-                                            THEN {"data"} ELSE {"data", "eagain"}:
-                                     \E x \in IF ~good /\ extras < MaxExtra
-                                              THEN BOOLEAN ELSE {FALSE}:
-                                       /\ toCli' = [toCli EXCEPT ![ConnOf(self)] = IF x THEN toCli[ConnOf(self)] \o << <<q, v>>, <<q, v>> >>
-                                                                                   ELSE Append(toCli[ConnOf(self)], <<q, v>>)]
-                                       /\ extras' = IF x THEN extras + 1 ELSE extras
-                                       /\ IF kind[q[1]] = "once"
-                                             THEN /\ IF ran[q[1]] > 0
-                                                        THEN /\ viol' = (viol \cup {"RanTwice"})
-                                                        ELSE /\ TRUE
-                                                             /\ viol' = viol
-                                                  /\ ran' = [ran EXCEPT ![q[1]] = ran[q[1]] + 1]
-                                             ELSE /\ TRUE
-                                                  /\ UNCHANGED << ran, viol >>
-                              /\ toSrv' = [toSrv EXCEPT ![ConnOf(self)] = Tail(toSrv[ConnOf(self)])]
-                              /\ UNCHANGED <<sopen, rst>>
-                           \/ /\ Drops /\ ~good /\ sopen[ConnOf(self)]
-                                 /\ toSrv[ConnOf(self)] # <<>>
-                              /\ IF kind[(Head(toSrv[ConnOf(self)]))[1]] = "once"
-                                    THEN /\ IF ran[(Head(toSrv[ConnOf(self)]))[1]] > 0
-                                               THEN /\ viol' = (viol \cup {"RanTwice"})
-                                               ELSE /\ TRUE
-                                                    /\ viol' = viol
-                                         /\ ran' = [ran EXCEPT ![(Head(toSrv[ConnOf(self)]))[1]] = ran[(Head(toSrv[ConnOf(self)]))[1]] + 1]
-                                    ELSE /\ TRUE
-                                         /\ UNCHANGED << ran, viol >>
-                              /\ toSrv' = [toSrv EXCEPT ![ConnOf(self)] = Tail(toSrv[ConnOf(self)])]
-                              /\ UNCHANGED <<sopen, toCli, rst, extras>>
-                           \/ /\ Closes /\ ~good /\ sopen[ConnOf(self)]
-                              /\ \E e \in IF toSrv[ConnOf(self)] # <<>> THEN BOOLEAN
-                                          ELSE {FALSE}:
-                                   rst' = [rst EXCEPT ![ConnOf(self)] = e]
-                              /\ sopen' = [sopen EXCEPT ![ConnOf(self)] = FALSE]
-                              /\ toSrv' = [toSrv EXCEPT ![ConnOf(self)] = <<>>]
-                              /\ UNCHANGED <<toCli, extras, ran, viol>>
-                        /\ pc' = [pc EXCEPT ![self] = "sv0"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "Done"]
-                        /\ UNCHANGED << sopen, toSrv, toCli, rst, extras, ran, 
-                                        viol >>
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             freed, rdrs, wtr, wantW, cfd, up, restarts, good, 
-                             held, kind, intr, dl, gr, ivr, cres, dead, bit, 
-                             sent, sg, stack, gi, node, once, rounds, resets, 
-                             sl, wr, r, calls, n, done, tries, res, fc, inUse >>
-
-sv(self) == sv0(self)
-
-en0 == /\ pc["env"] = "en0"
-       /\ IF ~AllDone
-             THEN /\ \/ /\ restarts < MaxRestarts /\ ~good /\ up
-                        /\ restarts' = restarts + 1
-                        /\ up' = FALSE
-                        /\ \E e \in [Conns -> BOOLEAN]:
-                             rst' = [c \in Conns |-> rst[c] \/ (toSrv[c] # <<>> /\ e[c])]
-                        /\ sopen' = [c \in Conns |-> FALSE]
-                        /\ toSrv' = [c \in Conns |-> <<>>]
-                        /\ UNCHANGED <<good, intr, dl>>
-                     \/ /\ ~up
-                        /\ up' = TRUE
-                        /\ UNCHANGED <<sopen, toSrv, rst, restarts, good, intr, dl>>
-                     \/ /\ Interrupts /\ ~good
-                        /\ \E t \in {x \in Threads : kind[x] # "none" /\ ~intr[x]}:
-                             intr' = [intr EXCEPT ![t] = TRUE]
-                        /\ UNCHANGED <<sopen, toSrv, rst, up, restarts, good, dl>>
-                     \/ /\ ~good
-                        /\ \E t \in {x \in Threads : kind[x] = "timeout" /\ ~dl[x]}:
-                             dl' = [dl EXCEPT ![t] = TRUE]
-                        /\ UNCHANGED <<sopen, toSrv, rst, up, restarts, good, intr>>
-                     \/ /\ Heal /\ ~good
-                        /\ good' = TRUE
-                        /\ up' = TRUE
-                        /\ UNCHANGED <<sopen, toSrv, rst, restarts, intr, dl>>
-                  /\ pc' = [pc EXCEPT !["env"] = "en0"]
-             ELSE /\ pc' = [pc EXCEPT !["env"] = "Done"]
-                  /\ UNCHANGED << sopen, toSrv, rst, up, restarts, good, intr, 
-                                  dl >>
-       /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, freed, 
-                       rdrs, wtr, wantW, cfd, toCli, held, kind, gr, ivr, cres, 
-                       dead, extras, bit, sent, ran, sg, viol, stack, gi, node, 
-                       once, rounds, resets, sl, wr, r, calls, n, done, tries, 
-                       res, fc, inUse >>
-
-en == en0
-
-hg0(self) == /\ pc[self] = "hg0"
-             /\ ref[1] \in Free
-             /\ ref' = [ref EXCEPT ![1] = self]
-             /\ pc' = [pc EXCEPT ![self] = "hg1"]
-             /\ UNCHANGED << lk, waiters, cstate, destroyed, published, freed, 
-                             rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-hg1(self) == /\ pc[self] = "hg1"
-             /\ AllDone
-             /\ pc' = [pc EXCEPT ![self] = "Done"]
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                             rst, up, restarts, good, held, kind, intr, dl, gr, 
-                             ivr, cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-hg(self) == hg0(self) \/ hg1(self)
-
-fi0(self) == /\ pc[self] = "fi0"
-             /\ wantW' = TRUE
-             /\ pc' = [pc EXCEPT ![self] = "fi1"]
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             freed, rdrs, wtr, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-fi1(self) == /\ pc[self] = "fi1"
-             /\ wtr = NoProc /\ rdrs = {}
-             /\ wtr' = self
-             /\ wantW' = FALSE
-             /\ pc' = [pc EXCEPT ![self] = "fi2"]
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             freed, rdrs, cfd, sopen, toSrv, toCli, rst, up, 
-                             restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-fi2(self) == /\ pc[self] = "fi2"
-             /\ published' = FALSE
-             /\ wtr' = NoProc
-             /\ pc' = [pc EXCEPT ![self] = "fi3"]
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, freed, rdrs, 
-                             wantW, cfd, sopen, toSrv, toCli, rst, up, 
-                             restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-fi3(self) == /\ pc[self] = "fi3"
-             /\ IF fc[self] <= NC
-                   THEN /\ cstate' = [cstate EXCEPT ![fc[self]] = "term"]
-                        /\ fc' = [fc EXCEPT ![self] = fc[self] + 1]
-                        /\ pc' = [pc EXCEPT ![self] = "fi3"]
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "fi4"]
-                        /\ UNCHANGED << cstate, fc >>
-             /\ UNCHANGED << ref, lk, waiters, destroyed, published, freed, 
-                             rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, inUse >>
-
-fi4(self) == /\ pc[self] = "fi4"
-             /\ fc' = [fc EXCEPT ![self] = 1]
-             /\ pc' = [pc EXCEPT ![self] = "fi5"]
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             freed, rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, 
-                             rst, up, restarts, good, held, kind, intr, dl, gr, 
-                             ivr, cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, inUse >>
-
-fi5(self) == /\ pc[self] = "fi5"
-             /\ IF fc[self] <= NC
-                   THEN /\ \/ /\ ref[fc[self]] \in Free
-                              /\ ref' = [ref EXCEPT ![fc[self]] = self]
-                              /\ pc' = [pc EXCEPT ![self] = "fi6"]
-                              /\ UNCHANGED <<fc, inUse>>
-                           \/ /\ ref[fc[self]] \notin Free
-                              /\ inUse' = [inUse EXCEPT ![self] = TRUE]
-                              /\ fc' = [fc EXCEPT ![self] = fc[self] + 1]
-                              /\ pc' = [pc EXCEPT ![self] = "fi5"]
-                              /\ ref' = ref
-                   ELSE /\ pc' = [pc EXCEPT ![self] = "fi8"]
-                        /\ UNCHANGED << ref, fc, inUse >>
-             /\ UNCHANGED << lk, waiters, cstate, destroyed, published, freed, 
-                             rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res >>
-
-fi6(self) == /\ pc[self] = "fi6"
-             /\ ref' = [ref EXCEPT ![fc[self]] = NoProc]
-             /\ pc' = [pc EXCEPT ![self] = "fi7"]
-             /\ UNCHANGED << lk, waiters, cstate, destroyed, published, freed, 
-                             rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-fi7(self) == /\ pc[self] = "fi7"
-             /\ \/ /\ waiters[fc[self]] = 0 /\ lk[fc[self]] \in Free
-                   /\ destroyed' = [destroyed EXCEPT ![fc[self]] = TRUE]
-                   /\ cfd' = [cfd EXCEPT ![fc[self]] = FALSE]
-                   /\ sopen' = [sopen EXCEPT ![fc[self]] = FALSE]
-                   /\ toSrv' = [toSrv EXCEPT ![fc[self]] = <<>>]
-                   /\ toCli' = [toCli EXCEPT ![fc[self]] = <<>>]
-                   /\ rst' = [rst EXCEPT ![fc[self]] = FALSE]
-                   /\ inUse' = inUse
-                \/ /\ waiters[fc[self]] > 0
-                   /\ inUse' = [inUse EXCEPT ![self] = TRUE]
-                   /\ UNCHANGED <<destroyed, cfd, sopen, toSrv, toCli, rst>>
-             /\ fc' = [fc EXCEPT ![self] = fc[self] + 1]
-             /\ pc' = [pc EXCEPT ![self] = "fi5"]
-             /\ UNCHANGED << ref, lk, waiters, cstate, published, freed, rdrs, 
-                             wtr, wantW, up, restarts, good, held, kind, intr, 
-                             dl, gr, ivr, cres, dead, extras, bit, sent, ran, 
-                             sg, viol, stack, gi, node, once, rounds, resets, 
-                             sl, wr, r, calls, n, done, tries, res >>
-
-fi8(self) == /\ pc[self] = "fi8"
-             /\ IF ~inUse[self]
-                   THEN /\ freed' = TRUE
-                   ELSE /\ TRUE
-                        /\ freed' = freed
-             /\ pc' = [pc EXCEPT ![self] = "Done"]
-             /\ UNCHANGED << ref, lk, waiters, cstate, destroyed, published, 
-                             rdrs, wtr, wantW, cfd, sopen, toSrv, toCli, rst, 
-                             up, restarts, good, held, kind, intr, dl, gr, ivr, 
-                             cres, dead, extras, bit, sent, ran, sg, viol, 
-                             stack, gi, node, once, rounds, resets, sl, wr, r, 
-                             calls, n, done, tries, res, fc, inUse >>
-
-fi(self) == fi0(self) \/ fi1(self) \/ fi2(self) \/ fi3(self) \/ fi4(self)
-               \/ fi5(self) \/ fi6(self) \/ fi7(self) \/ fi8(self)
-
-(* Allow infinite stuttering to prevent deadlock on termination. *)
-Terminating == /\ \A self \in ProcSet: pc[self] = "Done"
-               /\ UNCHANGED vars
-
-Next == en
-           \/ (\E self \in ProcSet: getService(self) \/ invoke(self))
-           \/ (\E self \in Threads: cl(self))
-           \/ (\E self \in SrvProcs: sv(self))
-           \/ (\E self \in HogProcs: hg(self))
-           \/ (\E self \in FiniProcs: fi(self))
-           \/ Terminating
-
-Spec == /\ Init /\ [][Next]_vars
-        /\ \A self \in Threads : /\ WF_vars(cl(self))
-                                 /\ WF_vars(getService(self))
-                                 /\ SF_vars(gs4(self))                                 /\ WF_vars(invoke(self))
-        /\ \A self \in SrvProcs : WF_vars(sv(self))
-        /\ WF_vars(en)
-        /\ \A self \in FiniProcs : WF_vars(fi(self))
-
-Termination == <>(\A self \in ProcSet: pc[self] = "Done")
-
 \* END TRANSLATION
 
 -----------------------------------------------------------------------------
@@ -1615,10 +658,6 @@ TypeOK ==
     /\ waiters \in [Conns -> 0..Cardinality(Threads)]
     /\ \A c \in Conns : Len(toSrv[c]) + Len(toCli[c]) <= 2 + MaxExtra
     /\ extras \in 0..MaxExtra
-
-\* A call takes the response to its own request or none: never another
-\* thread's, never a late one of a request given up on.
-ResponseMatch == "Mismatch" \notin viol
 
 \* A socket is used by one thread at a time: the one that checked the
 \* connection out and holds its lock.

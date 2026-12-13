@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "binhexbin.h"
@@ -97,9 +98,11 @@ static void esdm_proc_drop_privileges(void)
  * thread could drop back to "nobody" mid-operation of another). Mirror the CUSE
  * design: privileged operations take the write lock, unprivileged operations
  * take the read lock, so the elevated-credential window is never concurrent
- * with another request.
+ * with another request. Writer-preferring: opens in a loop would otherwise
+ * keep a reader in the lock and a privileged write out of it for good. No
+ * read lock nests.
  */
-static mutex_t esdm_proc_priv = MUTEX_UNLOCKED;
+static mutex_t esdm_proc_priv = MUTEX_UNLOCKED_PREFER_WRITER;
 
 static bool esdm_proc_client_privileged(void)
 {
@@ -139,6 +142,21 @@ static void esdm_proc_empty_file(struct esdm_proc_content *file)
 	file->vallen = 0;
 }
 
+/*
+ * Wait for the next attempt of a fill_data that returned -EAGAIN. False after
+ * some four seconds: a server that does not take connections answers the same.
+ */
+static bool esdm_proc_poll_wait(unsigned int *polls)
+{
+	struct timespec ts = { .tv_nsec = (1L << (*polls < 4 ? *polls : 4)) *
+					  1000000L };
+
+	if (++(*polls) > 256)
+		return false;
+	nanosleep(&ts, NULL);
+	return true;
+}
+
 /******************************************************************************
  * Data access functions
  ******************************************************************************/
@@ -176,19 +194,12 @@ static int esdm_proc_uuid(struct esdm_proc_content *file)
 	 */
 	esdm_invoke(esdm_rpcc_get_random_bytes(uuid, sizeof(uuid)));
 	/*
-	 * Short or -EAGAIN: operational, every DRNG awaiting its reseed, which
-	 * the waiting getter waits for.
+	 * Short or -EAGAIN: operational, every DRNG awaiting its reseed. No
+	 * waiting getter: the caller holds esdm_proc_priv, waits without it
+	 * and asks again.
 	 */
-	if (ret == -EAGAIN)
-		ret = 0;
-	if (ret >= 0 && ret < (ssize_t)sizeof(uuid)) {
-		size_t done = (size_t)ret;
-
-		esdm_invoke(esdm_rpcc_get_random_bytes_full(
-			uuid + done, sizeof(uuid) - done));
-		if (ret >= 0)
-			ret += (ssize_t)done;
-	}
+	if (ret == -EAGAIN || (ret >= 0 && ret < (ssize_t)sizeof(uuid)))
+		return -EAGAIN;
 	if (ret < 0) {
 		esdm_proc_empty_file(file);
 		return 0;
@@ -388,6 +399,7 @@ static int esdm_proc_pre_init(void)
 	struct esdm_proc_content *file = &esdm_proc_boot_id;
 	char buf[ESDM_RPC_MAX_DATA];
 	size_t data_read = 0;
+	unsigned int polls = 0;
 	ssize_t rc;
 	int fd, ret;
 
@@ -397,7 +409,12 @@ static int esdm_proc_pre_init(void)
 			LOGGER_ERR, LOGGER_C_CUSE,
 			"Cannot read boot_id (%s) - generating a new boot_id\n",
 			strerror(errno));
-		esdm_proc_uuid(file);
+		while (esdm_proc_uuid(file) == -EAGAIN) {
+			if (!esdm_proc_poll_wait(&polls)) {
+				esdm_proc_empty_file(file);
+				break;
+			}
+		}
 	} else {
 		do {
 			rc = read(fd, file->valdata + data_read,
@@ -525,6 +542,7 @@ static int esdm_proc_content_get(struct esdm_proc_file *file,
 				 struct fuse_file_info *fi)
 {
 	struct esdm_proc_content *content = calloc(1, sizeof(*content));
+	unsigned int polls = 0;
 	int ret = 0;
 
 	if (!content)
@@ -536,11 +554,17 @@ static int esdm_proc_content_get(struct esdm_proc_file *file,
 		/*
 		 * fill_data issues unprivileged RPCs; take the read lock so it
 		 * never overlaps a privileged (write-locked) raise/drop window
-		 * in another thread.
+		 * in another thread. No wait under the lock: a privileged write
+		 * waiting for it would queue every later open behind that wait
+		 * (writer preference). -EAGAIN asks for another attempt.
 		 */
-		mutex_reader_lock(&esdm_proc_priv);
-		ret = file->fill_data(content);
-		mutex_reader_unlock(&esdm_proc_priv);
+		for (;;) {
+			mutex_reader_lock(&esdm_proc_priv);
+			ret = file->fill_data(content);
+			mutex_reader_unlock(&esdm_proc_priv);
+			if (ret != -EAGAIN || !esdm_proc_poll_wait(&polls))
+				break;
+		}
 		if (ret < 0) {
 			free(content);
 			return ret;

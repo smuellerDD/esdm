@@ -107,6 +107,18 @@ if get_option('esdm-server').enabled()
 		test('RPC client robustness', rpc_client_robustness_test,
 			timeout: 120, suite: 'rpc_client')
 
+		rpc_client_conn_test = executable(
+				'rpc_client_conn_test',
+				[ files('../test_ipc_ns.c'),
+				  'rpc_client_conn_test.c' ],
+				include_directories: include_dirs_client,
+				dependencies: [ dependencies_client ],
+				link_with: [ esdm_common_static_lib,
+					     esdm_rpc_client_lib ]
+			)
+		test('RPC client connection choice', rpc_client_conn_test,
+			suite: 'rpc_client')
+
 		rpc_server_robustness_test = executable(
 				'rpc_server_robustness_test',
 				[ files('../test_ipc_ns.c'),

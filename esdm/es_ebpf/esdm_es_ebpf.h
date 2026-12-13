@@ -84,6 +84,12 @@ struct esdm_ebpf_es {
 	uint64_t pending_events;
 	/* Events the programs deposited over that lifetime, as last read */
 	uint64_t submitted_events;
+	/*
+	 * Deposited events up to this count carry no credit: a health test
+	 * failure or a reset invalidated them while they were still in the
+	 * ring buffer. They are fetched as stirring input and never pending.
+	 */
+	uint64_t voided_events;
 
 	/* CPUs whose SP800-90B startup test has completed */
 	unsigned int startup_done_cpus;

@@ -60,6 +60,9 @@
 /* Large enough for esdm_get_seed(), which answers -EMSGSIZE otherwise */
 #define TEST_SEED_WORDS 1024
 
+/* The default reseed interval, put back after the interval of zero */
+#define TEST_RESEED_SECONDS 600
+
 static atomic_bool seed_held;
 static atomic_bool seed_release;
 
@@ -161,6 +164,21 @@ static int test_noblock(void)
 	start = test_now_ms();
 	rc = esdm_get_seed(seed, sizeof(seed), ESDM_GET_SEED_NONBLOCK);
 	ret |= test_noblock_one("esdm_get_seed", rc > 0 ? 1 : rc, 1, start);
+
+	/*
+	 * A reseed interval of zero seconds promises a reseed before every
+	 * request: one that cannot have it gets no output of the old seed.
+	 */
+	esdm_set_reseed_max_time(0);
+	start = test_now_ms();
+	rc = esdm_get_random_bytes_full_noblock(buf, sizeof(buf));
+	ret |= test_noblock_one("esdm_get_random_bytes_full_noblock, interval 0",
+				rc, -EAGAIN, start);
+	start = test_now_ms();
+	rc = esdm_get_random_bytes(buf, sizeof(buf));
+	ret |= test_noblock_one("esdm_get_random_bytes, interval 0", rc,
+				-EAGAIN, start);
+	esdm_set_reseed_max_time(TEST_RESEED_SECONDS);
 
 	atomic_store(&seed_release, true);
 	pthread_join(holder, NULL);

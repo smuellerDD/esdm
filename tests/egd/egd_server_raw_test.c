@@ -397,11 +397,10 @@ static int test_esdm_seed(void)
 	uint8_t seed[64];
 	unsigned int i, round;
 
-#ifdef ESDM_AIS2031_NTG1_SEEDING_STRATEGY
+#ifdef ESDM_JENT_NTG1
 	/*
-	 * The NTG.1 seeding strategy wants two entropy sources with 240 bits
-	 * each: the auxiliary pool alone is one. The Jitter RNG, taken out of
-	 * the picture by test_esdm_disable_es(), is the second.
+	 * NTG.1 wants 240 bits of the Jitter RNG, which test_esdm_disable_es()
+	 * took out of the picture: the auxiliary pool alone does not seed.
 	 */
 	esdm_config_es_jent_entropy_rate_set(256);
 #endif
@@ -443,7 +442,7 @@ static void test_esdm_refill(void)
  * While a DRNG still wants its seed - the DRNG of a node no request used yet -
  * entropy added to the auxiliary pool is handed to it as soon as the entropy
  * sources together hold a seed, see esdm_es_add_entropy(). A build with the
- * NTG.1 seeding strategy keeps the Jitter RNG credited, see test_esdm_seed(),
+ * NTG.1 mode keeps the Jitter RNG credited, see test_esdm_seed(),
  * which holds a seed by itself: every credit, however small, then goes into
  * the seed of the next DRNG and is not found in the pool. One DRNG is seeded
  * per pass, from a pool filled before it.
@@ -1712,6 +1711,7 @@ static void test_esdm_priv(void)
 	uint32_t orig[ESDM_EGD_STATE_NUM_FIELDS];
 	uint32_t fields[ESDM_EGD_STATE_NUM_FIELDS];
 	uint32_t wakeup, secs, credited, credits, max_credits;
+	uint8_t data[64] = { 0 };
 	uint8_t count = 0;
 	int32_t status = 1;
 	int fd, wstatus;
@@ -1748,6 +1748,11 @@ static void test_esdm_priv(void)
 		      fields[ESDM_EGD_STATE_ENT_CNT] == 0,
 	      "the pool holds %u bits after clearing it",
 	      fields[ESDM_EGD_STATE_ENT_CNT]);
+
+	/* The preceding seeding may have consumed all uncredited input. */
+	CHECK(test_cmd_bulk_insert(fd, data, sizeof(data), &status,
+				   TEST_RESPONSE_MS) == 0 && status == 0,
+	      "inserting data for the two credits failed: %d", status);
 
 	CHECK(test_cmd_priv(fd, ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT, 64, &status,
 			    TEST_RESPONSE_MS) == 0 &&
@@ -1786,6 +1791,11 @@ static void test_esdm_priv(void)
 	 */
 	max_credits = esdm_config_online_nodes() + 3;
 	for (credits = 0; credits < max_credits; credits++) {
+		/* Closing a block consumes the data as well as the credit. */
+		CHECK(test_cmd_bulk_insert(fd, data, sizeof(data), &status,
+					   TEST_RESPONSE_MS) == 0 && status == 0,
+		      "inserting data for the largest credit failed: %d",
+		      status);
 		CHECK(test_cmd_priv(fd, ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT,
 				    UINT32_MAX, &status,
 				    TEST_RESPONSE_MS) == 0 &&

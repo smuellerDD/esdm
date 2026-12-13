@@ -49,13 +49,8 @@ typedef uint64_t u64;
 /* <linux/slab.h>: only for ESDM_KCAPI_ALIGN, which the file does not use */
 #define ARCH_KMALLOC_MINALIGN __alignof__(unsigned long long)
 
-/* <linux/minmax.h>, <linux/math64.h> */
+/* <linux/minmax.h> */
 #define min_t(type, a, b) ((type)(a) < (type)(b) ? (type)(a) : (type)(b))
-
-static inline u64 div_u64(u64 dividend, u32 divisor)
-{
-	return dividend / divisor;
-}
 
 /* <linux/compiler.h> */
 #define READ_ONCE(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)

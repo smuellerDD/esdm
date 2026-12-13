@@ -55,6 +55,7 @@ struct egd_peer {
 	pthread_mutex_t lock;
 	unsigned int connections;
 	unsigned int requests;
+	unsigned int requests_of[UINT8_MAX + 1];
 	unsigned int nconn;
 	int conn_fds[EGD_PEER_MAX_CONN];
 	pthread_t conn_threads[EGD_PEER_MAX_CONN];
@@ -74,6 +75,10 @@ struct egd_peer {
 	size_t insert_len;
 	uint32_t insert_sum;
 
+	unsigned int credits;
+	size_t credit_len;
+	uint32_t credit_sum;
+
 	char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 };
 
@@ -82,6 +87,9 @@ struct egd_peer_conn {
 	int fd;
 	/* Bytes delivered on this connection, the read answers count from it. */
 	size_t sent;
+	/* The bulk inserts of this connection, see egd_peer_credited() */
+	size_t insert_len;
+	uint32_t insert_sum;
 };
 
 /****************************
@@ -242,6 +250,7 @@ static int peer_cmd_read_nonblock(struct egd_peer_conn *conn)
 	case EGD_PEER_SHUT_RD:
 	case EGD_PEER_UNPRIVILEGED:
 	case EGD_PEER_LEGACY:
+	case EGD_PEER_RESTART:
 		delivered = requested;
 		break;
 	}
@@ -389,6 +398,11 @@ static int peer_cmd_priv(struct egd_peer_conn *conn, uint8_t cmd, int has_arg)
 		peer->write_wakeup = peer->priv_arg;
 	if (!status && cmd == ESDM_EGD_CMD_ESDM_SET_MIN_RESEED_SECS)
 		peer->min_reseed_secs = peer->priv_arg;
+	if (cmd == ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT && peer->priv_arg) {
+		peer->credits++;
+		peer->credit_len = conn->insert_len;
+		peer->credit_sum = conn->insert_sum;
+	}
 	pthread_mutex_unlock(&peer->lock);
 
 	peer_be32(response, (uint32_t)status);
@@ -403,7 +417,7 @@ static int peer_cmd_bulk_insert(struct egd_peer_conn *conn)
 	uint8_t header[4], buf[256], response[4] = { 0 };
 	uint32_t sum = 0;
 	size_t len, left, chunk, i;
-	int ret;
+	int ret, restart;
 
 	ret = peer_read_all(conn->fd, header, sizeof(header));
 	if (ret)
@@ -423,13 +437,30 @@ static int peer_cmd_bulk_insert(struct egd_peer_conn *conn)
 			sum += buf[i];
 	}
 
+	conn->insert_len += len;
+	conn->insert_sum += sum;
+
 	pthread_mutex_lock(&peer->lock);
 	peer->inserts++;
 	peer->insert_len += len;
 	peer->insert_sum += sum;
+	restart = peer->mode == EGD_PEER_RESTART && peer->inserts == 1;
 	pthread_mutex_unlock(&peer->lock);
 
-	return peer_write_all(conn->fd, response, sizeof(response));
+	/*
+	 * Shut down before the answer: the client cannot send its next command
+	 * between the two, which would leave open whether it was received.
+	 */
+	if (restart)
+		shutdown(conn->fd, SHUT_RD);
+
+	ret = peer_write_all(conn->fd, response, sizeof(response));
+	if (restart) {
+		shutdown(conn->fd, SHUT_RDWR);
+		return -EPIPE;
+	}
+
+	return ret;
 }
 
 /****************************
@@ -498,6 +529,7 @@ static void *peer_conn_thread(void *arg)
 		 */
 		pthread_mutex_lock(&peer->lock);
 		peer->requests++;
+		peer->requests_of[cmd]++;
 		pthread_mutex_unlock(&peer->lock);
 
 		/* Not a command of EGD: unknown to a peer that is no ESDM */
@@ -768,6 +800,17 @@ unsigned int egd_peer_requests(struct egd_peer *peer)
 	return requests;
 }
 
+unsigned int egd_peer_requests_of(struct egd_peer *peer, uint8_t cmd)
+{
+	unsigned int requests;
+
+	pthread_mutex_lock(&peer->lock);
+	requests = peer->requests_of[cmd];
+	pthread_mutex_unlock(&peer->lock);
+
+	return requests;
+}
+
 unsigned int egd_peer_last_write(struct egd_peer *peer, uint8_t *buf,
 				 size_t buflen, size_t *len,
 				 uint32_t *entropy_bits)
@@ -818,4 +861,20 @@ unsigned int egd_peer_inserted(struct egd_peer *peer, size_t *len,
 	pthread_mutex_unlock(&peer->lock);
 
 	return inserts;
+}
+
+unsigned int egd_peer_credited(struct egd_peer *peer, size_t *len,
+			       uint32_t *sum)
+{
+	unsigned int credits;
+
+	pthread_mutex_lock(&peer->lock);
+	credits = peer->credits;
+	if (len)
+		*len = peer->credit_len;
+	if (sum)
+		*sum = peer->credit_sum;
+	pthread_mutex_unlock(&peer->lock);
+
+	return credits;
 }

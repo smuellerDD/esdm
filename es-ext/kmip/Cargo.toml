@@ -1,0 +1,81 @@
+[package]
+name = "esdm-es-kmip"
+version = "1.2.4"
+edition = "2024"
+license = "GPL-2.0 OR BSD-3-Clause"
+description = "ESDM external entropy source: RNG Retrieve of a KMIP server"
+publish = false
+rust-version = "1.85"
+
+[lib]
+name = "esdm_es_kmip"
+path = "src/lib.rs"
+
+[[bin]]
+name = "esdm-es-kmip"
+path = "src/main.rs"
+# Glue to libesdm_es_ext only; what can be tested is in the library
+test = false
+
+[dependencies]
+# The options --kmip_*
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+libc = "0.2"
+# The status as JSON
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# TLS in Rust. aws-lc-rs is the provider rustls recommends: ring is
+# deprecated there for its lack of post-quantum key exchange
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# The trust store of the system, used without --kmip_ca
+rustls-native-certs = "0.8"
+# Buffers of random bytes are wiped when dropped
+zeroize = "1"
+
+[build-dependencies]
+# The declarations of esdm_es_ext.h; needs libclang at build time
+bindgen = "0.72"
+
+[profile.release]
+# No unwinding into the C code of libesdm_es_ext
+panic = "abort"
+overflow-checks = true
+
+[profile.dev]
+panic = "abort"
+
+# Checked with "cargo clippy --all-targets -- -D warnings", see meson.build
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# No panic outside of the tests: the callbacks run below C code
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+arithmetic_side_effects = "deny"
+# No silent change of a value
+as_conversions = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+# Every unsafe block states why it is sound, one operation each
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+dbg_macro = "deny"
+# Of pedantic, not followed: the tags are written as the specification
+# prints them, and the callers of this crate are its own program
+unreadable_literal = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+# The comments name C identifiers and arguments as the C code does
+doc_markdown = "allow"
+# argc, argv and args are the names of C
+similar_names = "allow"

@@ -7,11 +7,11 @@ This chapter addresses integrators. Applications draw random numbers from the
 and through the protocol of the #ac("EGD")\; #ac("HSM", pl: true) and
 smart cards feed the #ac("ESDM") in the other direction. Figure
 @fig:integrations shows how the libraries reach the #ac("ESDM") server; section
-@sec:using-languages shows Rust and Python.
+@sec:using-languages covers Rust and Python.
 
 #figure(
   image("../figures/integrations.svg", width: 85%),
-  caption: [How the libraries reach the #ac("ESDM"), and the one gate all their
+  caption: [How the libraries reach the #ac("ESDM") and the one gate all their
     output passes],
 ) <fig:integrations>
 
@@ -22,10 +22,10 @@ None of the integrations returns a byte of the #ac("ESDM") before the
 back to the kernel by design are named below.
 
 #paragraph[One gate in the server][Every random number a #ac("DRNG") of the
-#ac("ESDM") generates comes
-from `esdm_drng_get()` (`esdm/esdm_drng_mgr.c`), which refuses to produce
-one while the #ac("ESDM") is not operational – its initial #ac("DRNG") not fully
-seeded – or its self tests have not passed:]
+#ac("ESDM") generates originates from `esdm_drng_get()`
+(`esdm/esdm_drng_mgr.c`), which refuses to produce one while the #ac("ESDM")
+is not operational – its initial #ac("DRNG") not fully seeded – or its self
+tests have not passed:]
 
 ```c
 	if (!esdm_get_available() || !esdm_state_operational())
@@ -44,9 +44,9 @@ It checks the verdict of the self tests again after each generation and
 wipes the chunk it generated if they failed in the meantime.
 
 #paragraph[No generator of their own][The integrations run no #ac("DRNG") that
-could produce output in the meantime: the instantiate and reseed operations
+could produce output in the meantime. The instantiate and reseed operations
 of the OpenSSL providers do nothing and every generate operation is one
-request to the #ac("ESDM"), Botan's `ESDM_RNG` forwards every request, and
+request to the #ac("ESDM"). Botan's `ESDM_RNG` forwards every request.
 libgcrypt's pool fills from the socket only. The one exception, the seed
 source provider of OpenSSL, feeds OpenSSL's own #ac("DRBG"), which produces
 nothing before its seed source has delivered.]
@@ -60,8 +60,8 @@ whole request or an error, never a short or zeroed buffer; on an error, the
 OpenSSL providers and the #ac("EGD") client wipe the buffer.]
 
 #paragraph[No fallback][A provider or `ESDM_RNG` that cannot reach the
-#ac("ESDM") fails the request instead of falling back to another generator –
-otherwise pinning a library to the #ac("ESDM") would be advisory, not binding.
+#ac("ESDM") fails the request instead of falling back to another generator;
+otherwise, binding a library to the #ac("ESDM") would be advisory only.
 Only the `getrandom` shim and the #ac("CUSE") devices fall back to the kernel,
 by design (table @tab:interfaces).]
 
@@ -84,20 +84,20 @@ by design (table @tab:interfaces).]
     `O_NONBLOCK`: `EAGAIN`],
       [`random` waits, `urandom` fails],
   ),
-  caption: [What the integrations do while the #ac("ESDM") is not operational or
-    cannot be reached],
+  caption: [Behavior of the integrations while the #ac("ESDM") is not
+    operational or cannot be reached],
 ) <tab:integration-gate>
 
 #paragraph[Status queries][`RAND_status()` of OpenSSL returns 1 if the
 generator has been seeded with enough data and 0 otherwise (`RAND_add`(3)
 @openssl-src). The OpenSSL providers report the state of the
 #ac("ESDM") to it: ready while it is fully seeded – operational for
-the #ac("EGD") providers –, not ready before, and an error while it cannot be
-reached. Botan's `is_seeded()` of `ESDM_RNG` returns true regardless. The gate
-is the request, not the status query; a program that must not block on its
-first request, or that gives up when `RAND_status()` reports not ready, is
-started after the #ac("ESDM") is seeded, with `esdm-tool --wait-until-seeded` or the
-boot gate of section @sec:usage-boot-gate.]
+the #ac("EGD") providers –, not ready before and an error while it cannot be
+reached. Botan's `is_seeded()` of `ESDM_RNG` returns true unconditionally. The
+gate is the request, not the status query; a program that must not block on
+its first request, or that fails when `RAND_status()` reports not ready, is
+started after the #ac("ESDM") is seeded, with `esdm-tool --wait-until-seeded`
+or the boot gate of section @sec:usage-boot-gate.]
 
 == OpenSSL <sec:integration-openssl>
 
@@ -122,7 +122,7 @@ the #ac("ESDM"):
       refuses requests for prediction resistance],
     [`libesdm-egd-provider-pr.so`],
     [#ac("EGD", cap: true)
-      prediction resistance socket],
+      socket; always the prediction resistance read 0xe1],
   ),
   caption: [The OpenSSL providers of the #ac("ESDM")],
 ) <tab:openssl-providers>
@@ -132,8 +132,8 @@ name, the property and the algorithms of each module.]
 
 The two #ac("RPC") providers for random numbers and the #ac("EGD") providers
 register the four RAND algorithms of
-OpenSSL – #ac("CTR")-, HASH- and #acs("HMAC")-#acs("DRBG") and SEED-SRC – and
-route all of them to the #ac("ESDM"): the name an application asks for selects
+OpenSSL – #acs("CTR")-, HASH- and #acs("HMAC")-#acs("DRBG") and SEED-SRC – and
+route all of them to the #ac("ESDM"): the name an application requests selects
 no construction, as the data comes from the #ac("ESDM") in every case. The
 seed source provider registers SEED-SRC only. The
 configuration of section @sec:usage-reading replaces OpenSSL's #ac("DRBG")
@@ -148,7 +148,8 @@ OpenSSL's error stack, wipes the buffer and returns 0, which makes
 `RAND_bytes()` fail.
 
 The seed source provider keeps OpenSSL's own #ac("DRBG") running and only seeds
-and reseeds it from the #ac("ESDM"):
+and reseeds it from the #ac("ESDM"). The following fragment replaces the two
+sections of these names in the configuration of section @sec:usage-reading:
 
 ```ini
 [esdm_sect]
@@ -163,18 +164,18 @@ seed_properties = provider=esdm
 OpenSSL creates its primary #ac("DRBG") with the seed source that the key
 `seed` names as its parent (`rand_get0_primary` in `crypto/rand/rand_lib.c`
 @openssl-src). The primary #ac("DRBG") then blocks in its instantiation until
-the #ac("ESDM") is operational, and generates nothing before it is
+the #ac("ESDM") is operational and generates nothing before it is
 instantiated.
-Many small requests then do not each cost a request to the #ac("ESDM"), but
-the output is that of OpenSSL's #ac("DRBG"): its claims apply, and the #ac("ESDM") only
-provides its seed, from the full path or, when OpenSSL asks for prediction
-resistance, from the prediction resistance path.
+Many small requests then do not each incur a request to the #ac("ESDM"), but
+OpenSSL's #ac("DRBG") produces the output: its claims apply, and the
+#ac("ESDM") only provides its seed, from the full path or, when OpenSSL
+requests prediction resistance, from the prediction resistance path.
 
 The #ac("EGD") providers need a single stream socket and no #ac("RPC") client,
-which suits a chroot or a seccomp sandbox; section @sec:usage-egd-sandbox shows OpenSSH
-on them. Every provider survives a `fork()`: the client libraries
-reconnect in the child. The following commands show whether OpenSSL uses the
-provider:
+which suits a chroot or a seccomp sandbox; section @sec:usage-egd-sandbox
+shows OpenSSH using them. Every provider survives a `fork()`: the client
+libraries reconnect in the child. The following commands show whether OpenSSL
+uses the provider:
 
 ```sh
 openssl list -random-generators
@@ -183,13 +184,13 @@ openssl rand -hex 32
 
 == Botan <sec:integration-botan>
 
-Botan 3.7.0 and later contain `Botan::ESDM_RNG` (`news.rst` @botan-src), a
+Botan 3.7.0 and later contain `Botan::ESDM_RNG` @botan-src, a
 `RandomNumberGenerator` drawing every request from the #ac("ESDM") over the
-#ac("RPC") client library. It is a module of its own, `esdm_rng`, which is
+#ac("RPC") client library. It is a separate module, `esdm_rng`, which is
 not built by default and is enabled with `./configure.py --with-esdm_rng`
-(`configure.py` @botan-src), and can be used wherever Botan takes
+(`configure.py` @botan-src); it can be used wherever Botan takes
 a `RandomNumberGenerator&` – key generation, #ac("TLS"), padding. The
-statements of this section about `ESDM_RNG` are those of
+statements of this section about `ESDM_RNG` refer to
 `src/lib/rng/esdm_rng/` in Botan 3.14.1 @botan-src:
 
 ```cpp
@@ -229,7 +230,7 @@ reports as an error.
 
 == libgcrypt and GnuPG <sec:integration-libgcrypt>
 
-The statements of this section about libgcrypt are those of its version
+The statements of this section about libgcrypt refer to its version
 1.12.4 @libgcrypt-src. Where the C library has `getentropy`, libgcrypt is
 configured with its gatherer `rndgetentropy`, which calls `getrandom(2)` or
 `getentropy(3)` (`configure.ac`, `random/rndgetentropy.c`);
@@ -242,12 +243,13 @@ configured with its gatherer `rndgetentropy`, which calls `getrandom(2)` or
 gpg --gen-random 2 32 | xxd      # GnuPG built against this libgcrypt
 ```
 
-libgcrypt's gatherer `random/rndegd.c` asks with command 0x01 for what is
-available, at most 255 bytes, and with command 0x02 for the rest, in chunks
-of 255 bytes, until it has what it needs. It reads without a timeout; after
-a failed read it connects again, and it aborts the process when it cannot
-connect or cannot write its request. Before the #ac("ESDM") is operational, 0x01 comes back empty and 0x02 is
-held back, so libgcrypt blocks: its pool cannot fill, and it hands out
+libgcrypt's gatherer `random/rndegd.c` requests the available data with
+command 0x01, at most 255 bytes, and the remainder with command 0x02, in
+chunks of 255 bytes, until its demand is met. It reads without a timeout;
+after a failed read it connects again, and it aborts the process when it
+cannot connect or cannot write its request. Before the #ac("ESDM") is
+operational, 0x01 returns an empty answer and 0x02 is held back, so libgcrypt
+blocks: its pool cannot fill, and it outputs
 nothing. An #ac("ESDM") that becomes unreachable causes the process to abort
 instead of letting libgcrypt continue with less. Only libgcrypt's standard
 generator (`random/random-csprng.c`) has an #ac("EGD") path; its #ac("DRBG"),
@@ -259,7 +261,7 @@ interface.
 == OpenSSH <sec:integration-openssh>
 
 OpenSSH, here in version 10.6p2 @openssh-src, draws random numbers from two
-sources: OpenSSL for what it does
+sources: OpenSSL for the operations it performs
 with libcrypto – the generation of #ac("RSA") and #ac("ECDSA") keys,
 #ac("ECDH") over the #ac("NIST") curves, Diffie-Hellman – and
 `arc4random_buf()` for its own primitives – ML-KEM, sntrup761, Curve25519 and
@@ -267,13 +269,13 @@ Ed25519 keys. The key exchange `mlkem768x25519-sha256`, the first of the
 default list of `sshd_config`(5) and used by default since OpenSSH 10.0
 @openssh-release-10-0, belongs to the second group.
 
-#paragraph[Through OpenSSL][An OpenSSL provider serves the former, set with
-`OPENSSL_CONF` for `sshd` and `sshd-keygen`; `sshd` confines its children
-with seccomp, so it needs the #ac("EGD") provider (section
+#paragraph[Through OpenSSL][An OpenSSL provider serves the former, configured
+with `OPENSSL_CONF` for `sshd` and `sshd-keygen`; `sshd` confines its children
+with seccomp and therefore requires the #ac("EGD") provider (section
 @sec:usage-egd-sandbox). `sshd`, `ssh` and `ssh-keygen` check
 `RAND_status()` when they start and exit unless it reports ready (`seed_rng`
-in `entropy.c`), which the
-providers do only once the #ac("ESDM") is seeded: start them after it (section
+in `entropy.c`), which the providers do only once the #ac("ESDM") is seeded:
+start these programs after the #ac("ESDM") is seeded (section
 @sec:usage-boot-gate):]
 
 ```ini
@@ -288,43 +290,48 @@ Environment=OPENSSL_CONF=/etc/ssl/openssl-esdm-egd.cnf
 
 #paragraph[`arc4random_buf()`][glibc provides it from version 2.36 on and
 obtains the bytes from the kernel with an internal call of `getrandom`
-(`NEWS`, `stdlib/arc4random.c` @glibc-news), where neither a provider nor the
-shim nor the #ac("CUSE") devices reach; only when built against a C library
-without the function does OpenSSH use its own implementation, which obtains
-its seed with `RAND_bytes()` of OpenSSL (`openbsd-compat/arc4random.c`,
-`openbsd-compat/bsd-getentropy.c`). A preloaded library could
-replace glibc's function, but the key exchange runs in `sshd-auth`, whose
-seccomp filter kills it on `socket(2)` and `connect(2)` (section
-@sec:usage-egd-sandbox), which an #ac("RPC") client calls. On glibc, either let `esdm-kernel-seeder` seed the kernel
-from the #ac("ESDM"), or restrict the key exchange to algorithms of OpenSSL:]
+(`NEWS`, `stdlib/arc4random.c` @glibc-news). Neither a provider nor the
+shim nor the #ac("CUSE") devices reach this call. Only when built against a C
+library without the function does OpenSSH use its own implementation, which
+obtains its seed with `RAND_bytes()` of OpenSSL
+(`openbsd-compat/arc4random.c`, `openbsd-compat/bsd-getentropy.c`). A
+preloaded library could replace glibc's function, but the key exchange runs
+in `sshd-auth`, whose seccomp filter kills it on `socket(2)` and `connect(2)`
+(section @sec:usage-egd-sandbox), which an #ac("RPC") client calls. On glibc,
+either let `esdm-kernel-seeder` seed the kernel from the #ac("ESDM") or
+restrict the key exchange to algorithms of OpenSSL:]
 
 ```sshd_config
 # /etc/ssh/sshd_config.d/esdm.conf: ephemeral keys from OpenSSL's RAND
 KexAlgorithms ecdh-sha2-nistp384,ecdh-sha2-nistp256
 ```
 
+The list removes the hybrid post-quantum key exchanges, the default
+`mlkem768x25519-sha256` among them. It covers the key exchange only: Ed25519
+keys, host keys included, are still generated with `arc4random_buf()`.
+
 == strongSwan <sec:integration-strongswan>
 
-The statements of this section about strongSwan are those of its version
-6.1.0 @strongswan-src. charon asks its plugins for random numbers of three
-qualities: weak for
+The statements of this section about strongSwan refer to its version
+6.1.0 @strongswan-src. charon requests random numbers of three qualities
+from its plugins: weak for
 nonces and #ac("IV", pl: true), strong for session keys, true for key material
 (`rng.h`).
-Of the generators registered with at least the quality asked for, it takes
+Of the generators registered with at least the requested quality, it takes
 one of the lowest quality and, among those, the first registered
 (`crypto_factory.c`), that is, the first loaded – by default in the order
 `rdrand`, `random`, `openssl`, `botan` (`configure.ac`). With
 `charon.load_modular = yes`,
-the option `load` of a plugin switches it off (`no`) or sets its priority
+the option `load` of a plugin disables it (`no`) or sets its priority
 (a number). Three plugins can take their random numbers from the #ac("ESDM")\;
 `rdrand`, which offers all three qualities, loads before all of them and must
 therefore not be loaded.
 
 #paragraph[`random`][It offers strong and true random numbers from two
 files, which can be the devices of `esdm_cdev`: they wait until the #ac("ESDM")
-is operational and never fall back to the kernel. It offers no weak ones; these
-come from the next plugin, `openssl` or `botan`, which then needs the
-#ac("ESDM") as well:]
+is operational and never fall back to the kernel. It offers no weak random
+numbers; the next plugin, `openssl` or `botan`, provides them and then
+requires the #ac("ESDM") as well:]
 
 ```strongswan
 # /etc/strongswan.d/charon/esdm.conf
@@ -344,9 +351,12 @@ charon {
 
 #paragraph[OpenSSL][The plugin `openssl` loads `openssl.cnf`, so the
 provider configuration of section @sec:integration-openssl serves its weak
-and strong random numbers and the key exchanges OpenSSL computes. It offers
-no true ones; these come from `random` or `botan`. The configuration is set
-for the unit:]
+and strong random numbers and the key exchanges OpenSSL computes. `random`
+offers strong random numbers as well and loads before `openssl`: by the rule
+above, charon takes the strong ones from `random`. That plugin is therefore
+disabled with `load = no` or reads the devices of `esdm_cdev` as shown above.
+`openssl` offers no true random numbers; `random` or `botan` provides them.
+The configuration is set for the unit:]
 
 ```ini
 # systemctl edit strongswan.service
@@ -362,8 +372,8 @@ the generator of Botan that the plugin `botan` uses (`conf/plugins/botan.opt`,
 the prediction resistance path (`botan_rng_init` in
 `src/lib/ffi/ffi_rng.cpp` @botan-src). The plugin then serves all three
 qualities from the
-#ac("ESDM"), and the key exchanges Botan computes; as it loads after the
-other three, these are switched off:]
+#ac("ESDM") and the key exchanges Botan computes; as it loads after the
+other three, these are disabled:]
 
 ```strongswan
 # /etc/strongswan.d/charon/esdm.conf
@@ -425,7 +435,7 @@ connection, which processes no further command until it is answered, so
 the answers keep their order, while the single #ac("EGD") worker serves the
 other clients. A read that finds the #ac("ESDM") operational but its
 #ac("DRNG", pl: true) waiting for a reseed is held back for at most a second
-rather than answered empty, so that an
+instead of receiving an empty answer, so that an
 empty answer means "not operational". An unknown or malformed command
 closes the connection. Clients are, besides libgcrypt and the OpenSSL
 providers, `esdm_cdev` (section @sec:host-guest) and the backend `rng-egd`
@@ -437,7 +447,7 @@ device (`qemu-options.hx` @qemu-options).
 `libesdm-getrandom.so`, preloaded with `LD_PRELOAD`, serves `getrandom(2)`
 and `getentropy(3)`, and the #ac("CUSE") daemons serve `/dev/random` and
 `/dev/urandom`. Table @tab:interfaces gives the path each flag of these
-interfaces selects, table @tab:integration-gate what they do while the
+interfaces selects, table @tab:integration-gate their behavior while the
 #ac("ESDM") is not operational. Of them, only the #ac("CUSE") `/dev/urandom`
 and `getrandom(2)` with `GRND_INSECURE` serve the kernel #ac("RNG") before the
 #ac("ESDM") is operational, as they promise output without waiting (table
@@ -448,17 +458,18 @@ credits entropy to the kernel.
 
 The #ac("EGD") server tests (`tests/egd`) check the behavior before the
 #ac("ESDM") is
-operational with a server of their own: the state reads "not operational",
-0xe2, 0xe0 and every bulk read come back empty, a blocking read stays
+operational with their own server: the state reads "not operational",
+0xe2, 0xe0 and every bulk read return empty answers, a blocking read remains
 unanswered, does not overtake a pipelined command and arrives once the
 #ac("ESDM") is seeded, while other clients are served.
 `tests/openssl-rand-provider` exercises `libesdm-rng-provider.so`,
 `libesdm-seed-src-provider.so` and `libesdm-egd-provider.so` through
 `RAND_bytes()` and `EVP_RAND`, with and without prediction resistance, and
-the #ac("EGD") provider against a test peer, also with the peer gone; the two
-prediction resistance providers are covered only by the replay of their fuzz
-harnesses (section @sec:fuzzing). The machines `egd_gnupg`
-and `egd_openssh` run GnuPG and OpenSSH on the #ac("ESDM"), and stop and restart
+both #ac("EGD") providers against a test peer that records their read
+commands, the ordinary one also with the peer absent. Only the replay of its
+fuzz harness covers `libesdm-rng-provider-pr.so` (section @sec:fuzzing). The
+machines `egd_gnupg`
+and `egd_openssh` run GnuPG and OpenSSH on the #ac("ESDM") and stop and restart
 it: the consumers fail while it is stopped and recover once it runs again
 (section
 @sec:vm-tests). These tests start once the #ac("ESDM") is seeded; Botan's
@@ -468,7 +479,7 @@ it: the consumers fail while it is stopped and recover once it runs again
 
 An #ac("HSM"), a smart card or the random number generator of a key management
 system feeds the #ac("ESDM") as an external entropy source (section
-@sec:ext-es): a provider process of its own reads the device and serves its data
+@sec:ext-es): a separate provider process reads the device and serves its data
 on a Unix domain socket, which `esdm-server --es_ext` reads. The vendor code
 runs in the provider, with the privileges the device needs, never in the
 #ac("ESDM")\; a crash of a provider affects only the provider itself. The
@@ -486,20 +497,20 @@ shows the providers that can take this role.
 #paragraph[PKCS\#11][`esdm-es-pkcs11` serves any #acs("PKCS")\#11 token – an
 #ac("HSM"), a #ac("USB") token, a smart card, SoftHSM – through
 `C_GenerateRandom`, which "generates random or pseudo-random data" (section
-5.19.2 @pkcs11-base): the interface does not tell a physical generator from
-a deterministic one, which is why the rate is the operator's to set. It
+5.19.2 @pkcs11-base): the interface does not distinguish a physical
+generator from a deterministic one; the operator therefore sets the rate. It
 tests the token it binds, on binding and on every
 self test of the #ac("ESDM"): two reads must differ. Section
 @sec:tool-esdm-es-pkcs11 describes how it selects the token, obtains the
-#ac("PIN") and looks for a missing token again, and shows the configuration
-of its systemd unit:]
+#ac("PIN") and searches for a missing token again, and shows the
+configuration of its systemd unit:]
 
 ```sh
 meson setup build -Des_pkcs11=enabled -Des_pkcs11_entropy_rate=256
-esdm-es-pkcs11 --module /usr/lib/pkcs11/vendor-hsm.so \
-  --token_label RNG --pin_file /etc/esdm/hsm.pin \
-  --socket /run/esdm-es-ext.socket --entropy_rate 256
-esdm-server --es_ext /run/esdm-es-ext.socket
+esdm-es-pkcs11 --module /usr/lib/pkcs11/vendor-hsm.so --token_label RNG \
+  --pin_file /etc/esdm/hsm.pin --socket /run/esdm-es-ext.socket \
+  --entropy_rate 256 --group "$(id -gn nobody)"
+esdm-server --es_ext /run/esdm-es-ext.socket   # in a second terminal
 ```
 
 #paragraph[Smart cards, YubiKey, Nitrokey][Two providers cover these
@@ -509,7 +520,7 @@ answers, before the #ac("ESDM") is configured:]
 
 - Devices with a #acs("PKCS")\#11 module use `esdm-es-pkcs11`, for example a
   YubiKey with `libykcs11.so` of yubico-piv-tool @yubico-ykcs11. The provider
-  logs in only if the token asks for it; whether `C_GenerateRandom` needs a
+  logs in only if the token requests it; whether `C_GenerateRandom` needs a
   login is left to the token, which may answer `CKR_USER_NOT_LOGGED_IN`
   @pkcs11-base.
 
@@ -519,11 +530,11 @@ answers, before the #ac("ESDM") is configured:]
 
 - Cards answering the command GET CHALLENGE of ISO/IEC 7816-4 through
   `pcscd` use `esdm-es-pcsc`, without an application or a #ac("PIN"). The
-  standard itself was not at hand; the OpenPGP card specification, which
+  standard itself was not available; the OpenPGP card specification, which
   builds on it, gives the command as CLA 00, INS 84, P1 00, P2 00 with the
   length in Le, optional for a card and always permitted (sections 4.4.1 and
-  7.2.15 @openpgp-card). Whether a card answers it is found out with the
-  command below.
+  7.2.15 @openpgp-card). The command below determines whether a card answers
+  it.
 
   ```sh
   opensc-tool --send-apdu 00:84:00:00:10   # GET CHALLENGE, 16 bytes
@@ -539,19 +550,20 @@ to a card unless its option `pcsc-shared` is set @gnupg-scdaemon. A chip certifi
 a PTG.2 or PTG.3 generator is a source that the DRG.4 and PTG.3
 configuration of section @sec:drg4-ptg3 admits (DRG.4.1 @ais2031).]
 
-#paragraph[KMIP and REST][No provider is shipped for a key management system
-over #ac("KMIP") or for a proprietary #ac("REST") interface; a small provider
-built on `libesdm_es_ext` connects them (section @sec:writing-es-ext). Its
-`get_entropy` must not block for long – a #ac("DRNG") waits for it – so the
-provider fetches in the background, over the network, and answers from a
-buffer: with #ac("KMIP") the operation #ac("RNG") Retrieve (section 4.35
-@kmip-spec), with #ac("REST") the
-vendor's call, both over mutually authenticated #ac("TLS"). An empty buffer
+#paragraph[KMIP and REST][A key management system that speaks #ac("KMIP")
+is served by `esdm-es-kmip`, with the operation #ac("RNG") Retrieve (section
+4.35 @kmip-spec) over #ac("TLS") and a client certificate (section
+@sec:tool-esdm-es-kmip). It requests the bytes when the #ac("ESDM") asks for
+them; `--kmip_timeout` bounds each step, and a server that cannot be reached
+delivers no entropy. No provider is shipped for a proprietary #ac("REST")
+interface; a small provider built on `libesdm_es_ext` connects it (section
+@sec:writing-es-ext). Its `get_entropy` must not block for long, as a
+#ac("DRNG") waits for it: such a provider can fetch in the background, over
+mutually authenticated #ac("TLS"), and answer from a buffer. An empty buffer
 answers with an error, which the #ac("ESDM") credits with nothing:]
 
 ```c
-/* get_entropy of a provider for a key management system: the data comes
- * from a buffer that a thread of the provider refills over KMIP or REST. */
+/* get_entropy: from a buffer that a thread refills over REST */
 static int kms_get_entropy(void *ctx, uint8_t *buf, size_t buflen,
 			   uint32_t *entropy_bits)
 {
@@ -571,22 +583,20 @@ provider, at most at the rate it declares and capped by
 `es_ext_entropy_rate`; `es_ext_peer_uid` names the only user besides root a
 provider may run as, so that no other user can feed data credited as
 entropy. Credit an #ac("HSM") or a key management system at the rate its
-certification gives. Whether such a device counts for DRG.4 is decided by
-that certification and not by the #ac("ESDM"): requirement DRG.4.1 of
-#ac("AIS") 20/31 version 3.0 @ais2031 asks for seed material of a PTG.2 or
-PTG.3 generator, or of a physical true #ac("RNG") with a stated entropy per
-bit, so that an `ais2031_drg4` build claims DRG.4 with an #ac("HSM") only
+certification gives. That certification also decides whether the device
+counts for DRG.4. Requirement DRG.4.1 of
+#ac("AIS") 20/31 version 3.0 @ais2031 requires seed material of a PTG.2 or
+PTG.3 generator or of a physical true #ac("RNG") with a stated entropy per
+bit. An `ais2031_drg4` build therefore claims DRG.4 with an #ac("HSM") only
 when its certificate states such a generator and every other source is
 credited with nothing (section @sec:physical-es). A credited external
-entropy source is part of the randomness source that the #ac("ESDM") forms.
-Requirement DRT.1.2 asks for the initial randomness source and all
-#ac("DRNG", pl: true) of a tree to be implemented and operated inside the
-same security boundary @ais2031: a key management system reached over the
-network has to lie inside that boundary for a DRT.1 claim (section
+entropy source is part of the randomness source of the #ac("ESDM").
+Requirement DRT.1.2 places this source and all #ac("DRNG", pl: true) of a
+tree inside one security boundary @ais2031. A key management system reached
+over the network has to lie inside it for a DRT.1 claim (section
 @sec:drt1), which the evaluation decides.]
 
 #paragraph[Without a provider][A daemon can also write the data into the
-auxiliary pool: with the privileged #ac("RPC") call `esdm_rpcc_rnd_add_entropy`
-or the #ac("IOCTL") `RNDADDENTROPY`, credited only for a caller with root
-rights. The data then has no slot, no self test and no status of its own in the
+auxiliary pool with `esdm_rpcc_rnd_add_entropy` or `RNDADDENTROPY`, credited
+only for root. Such data has no slot, self test or status in the
 #ac("ESDM")\; a provider is therefore preferable.]

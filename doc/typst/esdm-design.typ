@@ -7,7 +7,7 @@
   kind: [Design Document],
   title: esdm-title,
   authors: esdm-authors,
-  date: esdm-date,
+  release: esdm-release,
   abstract: [
     Almost all parts of cryptography rest on a random number generator
     which produces data that are indistinguishable from a perfect generator.
@@ -36,9 +36,9 @@
 #show: appendix
 #include "chapters/appendix-project.typ"
 #include "chapters/measurements.typ"
+#include "chapters/ais2031-requirements.typ"
 #include "chapters/glossary.typ"
 #include "chapters/acronyms-list.typ"
 #include "chapters/symbols.typ"
 #include "chapters/references-license.typ"
 #include "chapters/changelog.typ"
-#include "chapters/ais2031-requirements.typ"

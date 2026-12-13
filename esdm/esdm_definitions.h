@@ -86,7 +86,7 @@
  */
 #define ESDM_FULL_SEED_ENTROPY_BITS ESDM_DRNG_SECURITY_STRENGTH_BITS
 
-/* AIS20/31: NTG.1.4 minimum entropy rate for one entropy source*/
+/* AIS20/31: NTG.1.4 minimum entropy of the initial seed from the Jitter RNG */
 #define ESDM_AIS2031_NPTRNG_MIN_ENTROPY 240
 
 /*

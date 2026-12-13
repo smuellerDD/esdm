@@ -36,11 +36,9 @@ int esdm_init(void);
 /**
  * @brief esdm_reinit() - reinitialize the ESDM library
  *
- * The reinitialization implies that all parts re-initialized like the entropy
- * sources or the configuration but without loosing any state or entropy.
- *
- * It is intended to re-initialize the ESDM after configuration changes or
- * entropy source changes, i.e. after esdm_init() was run.
+ * Reinitialize the configuration, DRNG manager and entropy sources.
+ * The auxiliary pool loses its input hash, blocks, XDRBG state and all
+ * entropy credit.
  *
  * It MUST NOT be run concurrently with esdm_init().
  *
@@ -51,15 +49,13 @@ int esdm_reinit(void);
 /**
  * @brief esdm_init_monitor() - initialize ES monitor
  *
- * This call is intended to be invoked from a thread to monitor the ES
- * for arrival of new entropy when not yet all DRNGs are initialized.
- * Yet, it is also permissible to call it in the current thread if one
- * wants to synchronously wait until all DRNGs are initialized.
+ * Run the monitor in a dedicated thread if the caller needs to continue.
+ * It remains active after all DRNGs are seeded and returns on shutdown
+ * (esdm_fini()) only.
  *
- * The monitor also publishes the need for entropy of the auxiliary pool
- * in every round: writers thus learn of entropy that reached its maximum
- * age without an operation on the pool. Without the monitor, the next
- * operation on the pool publishes it.
+ * The monitor also publishes the need for entropy of the auxiliary pool in
+ * every round: writers thus learn of entropy that reached its maximum age.
+ * Without the monitor, the next operation on the pool publishes it.
  *
  * @param [in] priv_init_completion Optional function pointer that is called
  *				    when privileged initialization is complete
@@ -77,12 +73,12 @@ int esdm_init_monitor(void (*priv_init_completion)(void));
 void esdm_fini(void);
 
 /**
- * @brief esdm_get_random_bytes() - Provider of cryptographic strong random
- * numbers without a guarantee of the ESDM being properly seeded
+ * @brief esdm_get_random_bytes() - Request random bytes without waiting
+ * for seeding.
  *
- * It provides access to the full functionality of ESDM including the
- * switchable DRNG support, that may support other DRNGs such as the SP800-90A
- * DRBG.
+ * A nonempty request returns -EOPNOTSUPP while the ESDM is not operational.
+ * If all DRNGs await a reseed, it returns the number of bytes already
+ * generated or -EAGAIN if there are none.
  *
  * @buf: buffer to store the random bytes
  * @nbytes: size of the buffer
@@ -139,10 +135,14 @@ ssize_t esdm_get_random_bytes_pr(uint8_t *buf, size_t nbytes);
  */
 ssize_t esdm_get_random_bytes_pr_noblock(uint8_t *buf, size_t nbytes);
 
+/* Shared by esdm.h and esdm_rpc_client.h. */
+#ifndef ESDM_GET_SEED_FLAGS_DEFINED
+#define ESDM_GET_SEED_FLAGS_DEFINED
 enum esdm_get_seed_flags {
 	ESDM_GET_SEED_NONBLOCK = 0x0001, /**< Do not block the call */
 	ESDM_GET_SEED_FULLY_SEEDED = 0x0002, /**< DRNG is fully seeded */
 };
+#endif
 
 /**
  * @brief esdm_get_seed() - Fill buffer with data from entropy sources
@@ -151,31 +151,17 @@ enum esdm_get_seed_flags {
  * with data from all available entropy sources. This filled buffer is
  * identical to the temporary seed buffer used by the ESDM to seed its DRNGs.
  *
- * The call is to allows users to seed their DRNG directly from the entropy
- * sources in case the caller does not want to use the ESDM's DRNGs. This
- * buffer can be directly used to seed the caller's DRNG from.
+ * A caller seeding its own DRNG must check the credited entropy in buf[1]
+ * against its seeding requirement before using the seed. A positive return
+ * value gives the length in bytes. It guarantees no minimum entropy.
  *
- * The call blocks as long as one ESDM DRNG is not yet fully seeded. If
- * ESDM_GET_SEED_NONBLOCK is specified, it does not block in this case, but
- * returns with an error.
+ * The call waits until all ESDM DRNGs are fully seeded. With
+ * ESDM_GET_SEED_NONBLOCK it returns -EAGAIN if they are not ready.
+ * Once they are ready, a nonblocking collection can return a seed buffer
+ * with zero credited bits.
  *
- * Considering SP800-90C, there is a differentiation between the seeding
- * requirements during instantiating a DRNG and at runtime of the DRNG. When
- * specifying ESDM_GET_SEED_FULLY_SEEDED the caller indicates the DRNG was
- * already fully seeded and the regular amount of entropy is requested.
- * Otherwise, the ESDM will obtain the entropy rate required for initial
- * seeding. The following minimum entropy rates will be obtained:
- *
- * * FIPS mode:
- *	* Initial seeding: 384 bits of entropy
- *	* Runtime seeding: 256 bits of entropy
- * * Non-FIPS mode:
- *	* 128 bits of entropy in any case
- *
- * Albeit these are minimum entropy rates, the ESDM tries to request the
- * given amount of entropy from each entropy source individually. If the
- * minimum amount of entropy cannot be obtained collectively by all entropy
- * sources, the ESDM will not fill the buffer.
+ * ESDM_GET_SEED_FULLY_SEEDED requests the amount for a reseed of the
+ * caller's DRNG. Otherwise the request is for its initial seeding.
  *
  * Hint: if you do not want to use the ESDM's DRNGs in general, you may want
  * to consider to reduce the number of DRNGs to only one to reduce the pressure
@@ -214,8 +200,7 @@ enum esdm_get_seed_flags {
  *	   the call would block, but NONBLOCK is specified, when another call
  *	   is in flight or when a DRNG needs the entropy for its own seeding,
  *	   -EOPNOTSUPP after a failed self test, after esdm_fini() or in a
- *	   forked process, > 0 the
- *	   size of the filled buffer (seedlen).
+ *	   forked process, > 0 the size of the filled buffer (seedlen).
  */
 ssize_t esdm_get_seed(uint64_t *buf, size_t nbytes,
 		      enum esdm_get_seed_flags flags);
@@ -357,17 +342,15 @@ void esdm_pool_set_entropy(uint32_t entropy_bits);
 /**
  * @brief Credit entropy to the data in the auxiliary pool
  *
- * Credits data that were inserted without entropy before - what
- * RNDADDTOENTCNT of the kernel's random devices does. Such data wait in the
- * input hash of the pool, and the credit takes the way of data inserted with
- * entropy: with the SP800-90C oversampling in effect, esdm_get_aux_ent()
- * reports 64 bits less. All credits given since the last insert of data
- * without entropy add up to esdm_get_digestsize() bits at most; beyond that,
- * and without such data, no entropy is credited.
+ * Credits data inserted without entropy before, as RNDADDTOENTCNT of the
+ * kernel's random devices does. With oversampling active, the input
+ * hash contributes its credit less 64 bits, down to zero, unless
+ * aux-has-full-entropy is enabled. All credits given since the last
+ * insert of data without entropy add up to esdm_get_digestsize() bits at most;
+ * beyond that, and without such data, no entropy is credited.
  *
- * The preferred way is to insert data together with their entropy,
- * esdm_pool_insert_aux(): the entropy is then stated for the data it belongs
- * to.
+ * Preferred is esdm_pool_insert_aux(), which states the entropy for the data it
+ * belongs to.
  *
  * @param [in] entropy_bits Entropy in bits to add
  */
@@ -395,8 +378,8 @@ int esdm_state_operational(void);
 /**
  * @brief Indicator whether ESDM operates SP800-90C compliant
  *
- * A build to one of the AIS 20/31 DRG classes is not claiming SP800-90C and
- * answers 0 here even where it applies the same entropy source oversampling.
+ * A DRG.3 build reports 0 even with oversampling active. A DRG.4 build
+ * includes the reseeding limits and reports the oversampling state.
  * Whether that oversampling is in effect is esdm_es_oversampling().
  *
  * @return 1 if SP800-90C compliant, 0 if not SP800-90C compliant
@@ -426,6 +409,10 @@ int esdm_ntg1_compliant(void);
  * @brief Indicator whether ESDM operates NTG.1 compliant according to
  * AIS 20/31 from 2024
  *
+ * This is the case with the Jitter RNG in its NTG.1 mode (build option
+ * es_jent_ntg1) and only then: the initial seeding of a DRNG then requires
+ * 240 bits of entropy from it.
+ *
  * @return 1 if NTG.1 compliant, 0 if not NTG.1 compliant
  */
 int esdm_ntg1_2024_compliant(void);
@@ -437,12 +424,8 @@ int esdm_ntg1_2024_compliant(void);
  * DRG.4 is the stronger class and satisfies DRG.3 with it, so a build to either
  * class answers here.
  *
- * A build to DRG.3 applies the entropy source oversampling without the request
- * size based reseeding limits, and so answers esdm_sp80090c_compliant() too.
- * The status reports the class rather than SP800-90C for it. A DRG.4 build
- * applies no oversampling of its own, so there esdm_sp80090c_compliant()
- * answers only where SP800-90C was configured separately, and both are
- * reported.
+ * Both build options enable entropy source oversampling. See
+ * esdm_sp80090c_compliant() for the distinction in status reporting.
  *
  * @return 1 if DRG.3 is satisfied, 0 if not
  */
@@ -452,9 +435,8 @@ int esdm_drg3_compliant(void);
  * @brief Indicator whether ESDM is built to the DRG.4 class of AIS 20/31
  *	  from 2024
  *
- * The class adds the request size based reseeding limits of DRG.4.10, and
- * nothing else - the entropy source oversampling is configured on its own, so a
- * build may report both.
+ * The DRG.4 option enables both entropy source oversampling and the
+ * request size based reseeding limits.
  *
  * @return 1 if DRG.4, 0 if not DRG.4
  */
@@ -494,8 +476,9 @@ uint32_t esdm_get_reseed_max_time(void);
  *
  * A value of zero seconds asks for a reseed before every request rather than
  * for none: the reseed is then part of the request that runs into it and is
- * neither performed ahead of it nor deferred past it. Values above one hour
- * are capped to one hour.
+ * neither performed ahead of it nor deferred past it. A request without its
+ * reseed gets no output: -EAGAIN if it does not wait, -EFAULT if the seed
+ * operation failed. Values above one hour are capped to one hour.
  */
 void esdm_set_reseed_max_time(uint32_t seconds);
 

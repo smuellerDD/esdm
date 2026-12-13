@@ -369,22 +369,17 @@ static struct esdm_cdev_conn *esdm_cdev_conn_get(void)
 
 	/*
 	 * finish_wait(), and a wakeup for the next waiter in two cases, so
-	 * that no waiter is left asleep next to a free connection with nobody
-	 * on the way to it.
+	 * that no waiter is left asleep next to a free connection.
 	 *
 	 * A wakeup taken since the last prepare may be for another freed
 	 * connection than the one taken, if any: it is passed on.
 	 *
-	 * A waiter that leaves with a connection wakes the next one. The scan
-	 * of esdm_cdev_conn_try() is not atomic: a connection may be freed
-	 * behind the scan of a waiter, and the wakeup for it go to another
-	 * waiter, which takes the connection the first one is about to look
-	 * at. The first one would then sleep next to the freed connection
-	 * until the next release or its timeout. The waiter woken here looks
-	 * again; if it finds nothing, it sleeps again, at the end of the
-	 * queue, and wakes nobody: a release costs two wakeups at most while
-	 * requests wait, and no wakeup begets another without a connection
-	 * taken.
+	 * A waiter that leaves with a connection wakes the next one: the scan
+	 * of esdm_cdev_conn_try() is not atomic, so a connection freed behind
+	 * a waiter's scan may have its wakeup go to another waiter, which
+	 * takes the connection the first one is about to look at. The waiter
+	 * woken here looks again and, finding nothing, sleeps at the end of
+	 * the queue and wakes nobody: a release costs two wakeups at most.
 	 */
 	__set_current_state(TASK_RUNNING);
 	spin_lock_irq(&esdm_cdev_conn_wait.lock);
@@ -414,6 +409,11 @@ struct esdm_cdev_xfer {
 	struct socket *sock;
 	/* Its end, in jiffies */
 	unsigned long end;
+	/*
+	 * The request changes something in the ESDM. An op whose request turns
+	 * into such a one on the way sets it, and clears @sent with it.
+	 */
+	bool changes;
 	/* Whether any of the request went out */
 	bool sent;
 };
@@ -559,7 +559,8 @@ static int esdm_cdev_recv_committed(struct esdm_cdev_xfer *x, void *buf,
  *
  * @changes: the request changes something in the ESDM, which carries it out
  * once it has it. One that went out is therefore not restarted, nor made
- * again, whatever happens to its answer.
+ * again, whatever happens to its answer. An op may send what changes nothing
+ * first and set x->changes for the rest, see esdm_cdev_insert_op().
  *
  * Returns 0, -ERESTARTSYS when the caller was interrupted, -ENOTCONN when the
  * ESDM cannot be reached, -ETIMEDOUT when no connection was free in time, or
@@ -585,6 +586,7 @@ static int esdm_cdev_invoke(int (*op)(struct esdm_cdev_xfer *x, void *arg),
 
 		x.sock = conn->sock;
 		x.end = jiffies + msecs_to_jiffies(esdm_cdev_timeout_ms());
+		x.changes = changes;
 		ret = op(&x, arg);
 		if (!ret) {
 			esdm_cdev_backoff(false);
@@ -592,7 +594,7 @@ static int esdm_cdev_invoke(int (*op)(struct esdm_cdev_xfer *x, void *arg),
 		}
 
 		/* Gone out: its error, or -EINTR for a fatal signal */
-		if (changes && x.sent) {
+		if (x.changes && x.sent) {
 			intr = esdm_cdev_interrupted(ret);
 			esdm_cdev_conn_drop(conn, !intr);
 			if (intr)
@@ -680,25 +682,52 @@ struct esdm_cdev_insert_op {
 	/* The command, its length and the data, @len bytes */
 	u8 *req;
 	size_t len;
+	/* Entropy to credit once the data is in, in bits */
+	u32 bits;
+	/* The data is in: a failure from then on is that of the credit */
+	bool inserted;
 	int status;
 };
 
 static int esdm_cdev_insert_op(struct esdm_cdev_xfer *x, void *arg)
 {
 	struct esdm_cdev_insert_op *op = arg;
-	u8 val[4];
+	u8 cred[5] = { ESDM_EGD_CMD_ESDM_ADD_TO_ENT_CNT }, val[4];
 	int ret;
 
+	/* Made again, see below: the data is to go in once more */
+	op->inserted = false;
 	ret = esdm_cdev_send(x, op->req, op->len);
 	if (!ret)
 		ret = esdm_cdev_recv(x, val, sizeof(val));
+	if (!ret)
+		ret = esdm_cdev_status(val, &op->status);
+	if (ret || op->status || !op->bits)
+		return ret;
+
+	/*
+	 * The credit, on the connection that took the data: sent as a request
+	 * of its own, it may reach an ESDM restarted in between, which would
+	 * credit data it never got. As the commands of esdm_cdev_priv_op(), it
+	 * is not made again once any of it went out; before that, all of the
+	 * op may be: data inserted twice is credited once.
+	 */
+	op->inserted = true;
+	put_unaligned_be32(op->bits, cred + 1);
+	x->sent = false;
+	x->changes = true;
+
+	ret = esdm_cdev_send(x, cred, sizeof(cred));
+	if (!ret)
+		ret = esdm_cdev_recv_committed(x, val, sizeof(val));
 	if (!ret)
 		ret = esdm_cdev_status(val, &op->status);
 
 	return ret;
 }
 
-ssize_t esdm_cdev_egd_insert_user(const char __user *ubuf, size_t len)
+ssize_t esdm_cdev_egd_insert_user(const char __user *ubuf, size_t len,
+				  u32 bits)
 {
 	struct esdm_cdev_insert_op op = { 0 };
 	size_t done = 0, room = 5 + min_t(size_t, len, ESDM_EGD_MAX_BULK);
@@ -716,6 +745,14 @@ ssize_t esdm_cdev_egd_insert_user(const char __user *ubuf, size_t len)
 		size_t got;
 
 		/*
+		 * With a credit, what is short of a full request goes first:
+		 * the last one, the only one the credit is bound to, then has
+		 * as much of the data as a request holds.
+		 */
+		if (bits)
+			want = (len - done - 1) % ESDM_EGD_MAX_BULK + 1;
+
+		/*
 		 * User memory is copied before a connection is taken: reading
 		 * it may take as long as somebody else wants - a page of a
 		 * file of a FUSE daemon that does not answer - and the
@@ -731,6 +768,8 @@ ssize_t esdm_cdev_egd_insert_user(const char __user *ubuf, size_t len)
 		op.req[0] = ESDM_EGD_CMD_ESDM_BULK_INSERT;
 		put_unaligned_be32((u32)got, op.req + 1);
 		op.len = 5 + got;
+		/* Credited with the last of the data: once all of it is in */
+		op.bits = done + got == len ? bits : 0;
 
 		ret = esdm_cdev_invoke(esdm_cdev_insert_op, &op, false);
 		if (!ret)
@@ -751,6 +790,10 @@ ssize_t esdm_cdev_egd_insert_user(const char __user *ubuf, size_t len)
 	}
 
 	kvfree_sensitive(op.req, room);
+
+	/* All of the data is in, but its credit failed */
+	if (ret && op.inserted)
+		return ret;
 
 	/* What was written is returned, an error only without any */
 	return done ? (ssize_t)done : ret;

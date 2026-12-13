@@ -15,7 +15,7 @@ digraph states {
                fillcolor="#DBEAFE"];
 
   start -> unseeded;
-  unseeded -> seeded [label="  seed ≥ 256 bits  \n  384 with oversampling,  \n  2 × 240 with NTG.1  "];
+  unseeded -> seeded [label="  seed entropy ≥ 256 bits  \n  384 with oversampling,  \n  240 of the Jitter RNG with NTG.1  "];
   seeded -> seeded [label="  reseed: 2²⁰ generates,  \n  600 s, reseed threshold,  \n  on demand  "];
   seeded -> unseeded [label="  2³⁰ generates or  \n  drng_max_reseed_bits  \n  without a full reseed  ", style=dashed,
                       color="#B91C1C", fontcolor="#B91C1C"];

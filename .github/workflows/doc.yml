@@ -8,17 +8,7 @@ name: Documentation
 on:
   push:
     branches: [ master ]
-    paths:
-      - 'doc/**'
-      - flake.nix
-      - flake.lock
-      - .github/workflows/doc.yml
   pull_request:
-    paths:
-      - 'doc/**'
-      - flake.nix
-      - flake.lock
-      - .github/workflows/doc.yml
   workflow_dispatch:
 
 permissions:
@@ -50,15 +40,10 @@ jobs:
         run: |
           nix develop .#doc -c python3 -m unittest discover -s doc/tools -v
 
-      # Needs the whole tree, which the nix build of the documentation
-      # does not get.
-      - name: Check the identifiers the documentation names
+      # Fail early on stale names or options, before rendering the figures.
+      - name: Check documentation against the source tree
         run: |
-          nix develop .#doc -c python3 doc/tools/check_identifiers.py
-
-      - name: Check that the option reference is current
-        run: |
-          nix develop .#doc -c python3 doc/tools/gen_meson_options.py --check
+          nix develop .#doc -c make -C doc/typst check-identifiers check-options
 
       - name: Build the documentation
         if: ${{ !cancelled() }}

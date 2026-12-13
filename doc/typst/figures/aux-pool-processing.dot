@@ -35,7 +35,7 @@ digraph auxpool {
   xdrbg -> out [label="  chunk  "];
   wnone -> xdrbg [label="  data  "];
   wnone -> hash [label="  data,  \n  no credit  "];
-  wcred -> xdrbg [label="  data without room:  \n  no credit  "];
+  wcred -> xdrbg [label="  data without input hash:  \n  no credit  "];
 
   hash -> gone [label="  maximum age  ", style=dashed, color="#B91C1C",
                 fontcolor="#B91C1C"];

@@ -12,10 +12,6 @@
  * Reseeds are forced, not waited for: the reseed interval stays far longer
  * than the test runs.
  *
- * NTG.1 seeding needs a second source unless the Jitter RNG runs in its own
- * NTG.1 mode, so the auxiliary pool is then credited with one seed, which the
- * initial seeding spends.
- *
  * Copyright (C) 2026, Markus Theil <theil.markus@gmail.com>
  *
  * License: see LICENSE file in root directory
@@ -34,6 +30,7 @@
  * DAMAGE.
  */
 
+#include <inttypes.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -122,26 +119,18 @@ static int esdm_jent_only_security_test(void)
 		goto out;
 	}
 
-	if (esdm_sec_needs_second_source()) {
-		TEST_RUNUNTIL(
-			"credit the auxiliary pool with 256 bits plus the oversampling of the conditioning whenever it is empty and wait 100 ms until the ESDM is fully seeded, at most 900 times");
-	} else {
-		TEST_RUNUNTIL(
-			"wait 100 ms until the ESDM is fully seeded, at most 900 times");
-	}
+	TEST_RUNUNTIL(
+		"wait 100 ms until the ESDM is fully seeded, at most 900 times");
 	for (i = 0; i < ESDM_SEC_SEED_SLICES && !esdm_state_fully_seeded();
-	     i++) {
-		if (esdm_sec_needs_second_source())
-			esdm_sec_feed_aux();
+	     i++)
 		esdm_sec_sleep(0, 100 * 1000 * 1000);
-	}
 
 	TEST_REQUIRE("the ESDM is fully seeded with the Jitter RNG credited");
 	if (!TEST_CHECK(esdm_state_fully_seeded(), "%d",
 			esdm_state_fully_seeded()))
 		goto err;
 
-	/* That would be a second source once the Jitter RNG is gone */
+	/* That would be a source once the Jitter RNG is gone */
 	TEST_REQUIRE("no entropy is left in the auxiliary pool");
 	if (!TEST_CHECK(!esdm_avail_entropy_aux(), "%u",
 			esdm_avail_entropy_aux()))
@@ -217,7 +206,7 @@ static int esdm_jent_only_security_test(void)
 	TEST_REQUIRE("exactly one DRNG instance serves ordinary requests");
 	if (!TEST_CHECK(counters.instances == 1, "%u", counters.instances))
 		goto err;
-	budget = counters.requests_since_fully_seeded + 1;
+	budget = (uint32_t)counters.requests_since_fully_seeded + 1;
 	TEST_STEP(
 		"limit the generate operations without a full reseed to those spent plus one");
 	esdm_config_drng_max_wo_reseed_set(budget);
@@ -274,11 +263,12 @@ static int esdm_jent_only_security_test(void)
 		"exactly one DRNG instance serves ordinary requests and has spent all generate operations of its limit");
 	if (!TEST_CHECK(counters.instances == 1, "%u", counters.instances) ||
 	    !TEST_CHECK(counters.requests_since_fully_seeded >= budget,
-			"%u of %u", counters.requests_since_fully_seeded,
-			budget))
+			"%" PRIu64 " of %u",
+			counters.requests_since_fully_seeded, budget))
 		goto err;
 
-	printf("no output %u request(s) after reseeds that collected nothing (%zd), %u of %u spent\n",
+	printf("no output %u request(s) after reseeds that collected nothing (%zd), %" PRIu64
+	       " of %u spent\n",
 	       i + 1, rc, counters.requests_since_fully_seeded, budget);
 
 	/* And it stays that way, on every interface */

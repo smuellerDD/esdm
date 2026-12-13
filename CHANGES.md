@@ -47,7 +47,9 @@ tests/es_ebpf_testing (build option es_ebpf_testing)
 (esdm_es_ext.h) serve them over a Unix domain socket in protobuf, and the
 ESDM reads one with esdm-server --es_ext (build options es_ext, es_ext_path,
 es_ext_entropy_rate, es_ext_peer_uid). The providers esdm-es-pkcs11
-(es_pkcs11) and esdm-es-pcsc (es_pcsc, PC/SC smart cards) come with the ESDM.
+(es_pkcs11), esdm-es-pcsc (es_pcsc, PC/SC smart cards) and esdm-es-kmip
+(es_kmip, RNG Retrieve of a KMIP server, written in Rust with rustls) come
+with the ESDM.
 A provider program creates its socket with the mode 0660 (--mode). Note for
 integrators: esdm-server connects again after its privilege drop and has to
 be in the group of the socket then - start it with --groupname and the group
@@ -61,8 +63,7 @@ post-processes with the XDRBG-256 over the SHAKE256 of the kernel where the
 kernel has its SHA-3 library, which Linux 7.2 and later require. Changes of
 its interface and behaviour:
   - The requested entropy and the entropy rate belong to the descriptor of
-    /dev/esdm_es they are set on; a requested size that is no seed size is
-    refused
+    /dev/esdm_es they are set on
   - The state is reported as JSON; ESDM_IRQ_STATUS and ESDM_SCHED_STATUS are
     gone. The new IOCTLs ESDM_IRQ_HEALTH and ESDM_SCHED_HEALTH report the
     state of the SP800-90B health tests and the number of failures; the ESDM
@@ -82,19 +83,21 @@ its interface and behaviour:
     esdm_panic_on_permanent_health_failure keeps its meaning, the panic
   - fix: the RCT and the APT fail at their cutoffs, one sample earlier, and
     APT windows start with their base sample; a failing health test resets
-    the source once per window, and a request credits no events that this
-    reset discards; the ioctls do not hold the global lock while they access
-    user memory
+    the source once per window
   - Raw entropy interface (BUILD_TESTING=1): a read delivers runs of up to
     1024 consecutive deltas instead of 128, so that the 1000 values
     esdm-getrawentropy reads are the consecutive samples of SP800-90B section
     3.1.1; only the debugfs files of the built sources are created
+  - fix: when its interrupt entropy source starts, the ESDM caps the entropy
+    rate of the kernel RNG at 4 bits instead of setting it to 4 bits: a rate
+    of 0 stays 0
 
 * Auxiliary pool: new structure in place of the pools of the ESDM hash. Data
 inserted with entropy go into an input hash, the hash of the ESDM, which
 counts their credit. Once it holds 512 bits and the oversampling, its digest
 becomes a block of 512 bits with full entropy; the pool keeps the blocks and
-uses the oldest first. One XDRBG-256 generates the output in chunks of at
+uses the oldest first, and with all blocks in use a new block replaces the
+oldest one. One XDRBG-256 generates the output in chunks of at
 most 256 bits, each after a reseed with as many bits of the blocks; it also
 absorbs all data without credit. What changes for users:
   - The build option num-aux-pools is replaced by num-aux-blocks, the number
@@ -121,14 +124,14 @@ absorbs all data without credit. What changes for users:
     crypto backend must provide SHAKE256 (nettle >= 3.6 for the GnuTLS
     backend, Botan >= 3.2); esdm_get_digestsize() always reports 512 bits
 
-* Split the build option ais2031 into ais2031_ntg1 (NTG.1 seeding strategy)
-and ais2031_drg4 (DRG.4.10 reseeding limits), which are selected
-independently; the new ais2031_drg3 applies the oversampling of the entropy
-sources without the reseeding limits. In the NTG.1 seeding strategy the 240
-bits of an entropy source add up over the collections of one seeding, an
-entropy rate of 0 keeps a source out of the strategy, and the Jitter RNG in
-its own NTG.1 mode (es_jent_ntg1 with jitterentropy >= 3.7.0) seeds a DRNG
-alone
+* Replaced the build option ais2031 by ais2031_drg4 (DRG.4.10 reseeding
+limits); the new ais2031_drg3 applies the oversampling of the entropy
+sources without the reseeding limits. The NTG.1 seeding strategy with two
+entropy sources is removed, as a DRG.3 can only be seeded from an NTG.1:
+NTG.1 is reached only through the Jitter RNG in its own NTG.1 mode
+(es_jent_ntg1 with jitterentropy >= 3.7.0), which has to deliver 240 bits
+of entropy, added up over the collections of one seeding, to the initial
+seeding of a DRNG. es_jent_ntg1 requires es_jent_entropy_rate=256
 
 * Entropy sources: no entropy is buffered ahead of a request, the auxiliary
 pool aside. The block buffer of the Jitter RNG is gone with
@@ -139,7 +142,9 @@ collectors (build option, esdm-server --es_jent_instances 1 to 64; by default
 otherwise) serve the seedings of the DRNGs side by side. With jitterentropy
 >= 3.8.0 the known-answer tests of its conditioning component run for every
 collector. A seeding reads the entropy sources in parallel on a system with
-more than one CPU (build option es_parallel_fetch, enabled by default)
+more than one CPU (build option es_parallel_fetch, enabled by default). The
+build option es_jent_osr accepts 3 to 20, the range of jitterentropy, instead
+of 3 to 256
 
 * Kernel Jitter RNG entropy source: the kernel crypto API RNG it reads is
 configurable (build option es_jent_kernel_name, esdm-server
@@ -155,6 +160,8 @@ device busy with another seeding is skipped
 "additional info" or "personalization string" (compliance to section 2.6)
 
 * DRNG manager:
+  - Fix: a read of 4 GiB or more no longer stalls, ends early or returns a
+    spurious -EAGAIN when the remaining length is converted to a chunk size
   - A worker reseeds the DRNGs proactively: a DRNG whose interval elapsed,
     whether or not data was requested from it, and instances that never
     reached the fully seeded level; the seed times are spread by a random
@@ -181,7 +188,6 @@ device busy with another seeding is skipped
     collecting on from the entropy sources
   - fix: esdm_get_seed() returns -EAGAIN when a DRNG lost its seed level
     during the call, and a blocking call waits again, instead of returning 0
-  - Timeouts, ages and reseed intervals use CLOCK_MONOTONIC_COARSE
 
 * Self tests: the self tests of the hash and of the DRNG implementation, and a
 new self test of every entropy source, run at start up, every 10 minutes and
@@ -212,6 +218,17 @@ value
 * esdm-tool: new --max-reseed-secs SECS, --set-es-rate ES=BITS (honored by a
 server built in test mode or with buildtype=debug only), --benchmark-mode and
 --stress-init-fini; --cleanup is gone
+  - Fix: --wait-until-seeded checks the state after a successful final read.
+    --get-random and --get-seed report errors writing hexadecimal output
+  - Fix: the delay, thread and process stress tests count only complete
+    reads and finish even with standard input closed or a failed worker
+
+* Fix: esdm-tool, esdm-kernel-seeder and esdm-server-signal-helper reject
+unknown options, missing option values and unexpected positional arguments
+before executing the requested operation
+
+* libesdm exports esdm_es_oversampling(), esdm_drg3_compliant() and
+esdm_drg4_compliant()
 
 * esdm-server:
   - New --keep_ipc (the RPC sockets, the status segment and the semaphores
@@ -226,7 +243,7 @@ server built in test mode or with buildtype=debug only), --benchmark-mode and
     kernel Jitter RNG source is built; a failing start-up of the RPC server
     exits with an error instead of hanging
 
-* Status shared memory segment, version 3. Server and CUSE daemons have to be
+* Status shared memory segment, version 2. Server and CUSE daemons have to be
 updated together:
   - The suspend trigger is a generation counter that only the server writes,
     so that both CUSE daemons see a suspend
@@ -238,10 +255,17 @@ updated together:
     esdm_aux_init_wait_for_need_entropy() returns -EPERM
   - fix: the need for entropy is published under a lock and after a change
     of the write wakeup threshold, the semaphores stay binary, the version
-    is published after the state and before the semaphores are posted;
-    esdm-server ignores SIGUSR1 until its handler is installed
+    is published after the state; esdm-server ignores SIGUSR1 until its
+    handler is installed
+  - fix: the server creates the segment exclusively and uses an existing one
+    only if root or its own user created it and it is large enough. One it
+    can neither use nor remove fails the start instead of being attached.
+    The CUSE daemons and libesdm_aux_client apply the same check and end or
+    return -EPERM. An empty directory at the name of a semaphore is removed
 
 * libesdm:
+  - Fix: esdm.h and esdm_rpc_client.h can be included together without
+    declaring the seed flags twice
   - A process forked from one that runs the ESDM gets no output: every call
     for random data or a seed fails with -EOPNOTSUPP in the child, which
     initializes the ESDM itself if it needs it
@@ -252,9 +276,8 @@ updated together:
     wait, instead of failing with -EOPNOTSUPP
   - Without esdm_init_monitor(), a blocking call that waits for the ESDM to
     be seeded seeds again itself, about twice a second, instead of once
-  - fix: failed self tests of the CPU, kernel RNG, kernel Jitter RNG and TPM
-    2.0 sources are sticky; a source credited with nothing after a failed
-    read is read again by the next seedings; the Jitter RNG claims no
+  - fix: the CPU, /dev/hwrng and TPM 2.0 sources are read again after a
+    failed read instead of staying disabled; the Jitter RNG claims no
     entropy while it fails; RISC-V: the seed CSR is probed instead of
     raising SIGILL
 
@@ -272,14 +295,21 @@ updated together:
   - A request without answer fails with -ETIMEDOUT after a few seconds, and a
     lost connection is connected again. Requests whose effect adds up
     (rnd_add_entropy, rnd_add_to_ent_cnt, rnd_clear_pool, rnd_reseed_crng,
-    selftest, write_data) are not sent again when their answer is missing
+    write_data) are not sent again when their answer is missing
   - fix, client: a response whose header was rejected is not decoded; an
     interrupted call does not leave its answer for the next call; waiting
-    for the seeding neither pins a connection nor blocks fork(), and a forked
-    child does not shut down the connections of its parent;
-    esdm_rpcc_get_random_bytes_full_timeout() keeps its deadline; the
-    scratch buffers are per-thread heap memory instead of 130 KB of static
-    TLS; esdm_rpc_client.pc requires libprotobuf-c
+    for the seeding does not pin a connection; a forked child does not shut
+    down the connections of its parent;
+    esdm_rpcc_get_random_bytes_full_timeout() keeps its deadline
+  - The server spreads the connections over its workers: the worker that
+    accepts a connection hands it to the worker with the fewest connections,
+    if another one has fewer. Before, the first worker the kernel woke kept
+    the connection, and few workers served most clients
+  - A thread of a client keeps the connection it used last instead of taking
+    the one of the CPU of each call: a process with one thread has one
+    connection to the server, where it had up to one per CPU, and its
+    requests stay with one worker. A thread does not take a connection that
+    another thread waits for while another one is free
   - fix, server: the namespace jail covers every thread; a worker that fails
     ends the server instead of leaving its interface with fewer workers; a
     reply that cannot be sent closes the connection; the idle timer answers
@@ -288,7 +318,7 @@ updated together:
     signal during the start of the workers does not deadlock the shutdown
   - fix: RpcRndAddEntropy refuses a claim of more entropy than the data has
     bits with -EINVAL; RpcGetRandomBytesPr answers a request above its limit
-    with -EINVAL; the status calls answer a missing request with -EFAULT
+    with -EINVAL
 
 * CUSE:
   - Privileged ioctls require CAP_SYS_ADMIN of the caller instead of the user
@@ -299,13 +329,13 @@ updated together:
   - fix: O_DSYNC does not select prediction resistance; reads honor
     O_NONBLOCK; poll follows the kernel device the reads fall back to, a
     poll without notification handle keeps the registration of a waiting
-    poller, and a suspend notification reaches a poll in flight; a
-    /dev/urandom read stops waiting once the ESDM is not operational
+    poller, and a suspend notification reaches a poll in flight
   - fix: RNDADDTOENTCNT refuses a negative count with EINVAL; it and
-    RNDADDENTROPY report the error when the request reached neither the ESDM
-    nor the device of the kernel, and do not credit the kernel after a
-    request whose outcome in the ESDM is unknown
-  - fix: the content of /proc is generated per open; uuid was always empty
+    RNDADDENTROPY do not credit the kernel after a request whose outcome in
+    the ESDM is unknown
+  - fix: RNDADDENTROPY without data succeeds as with the kernel instead of
+    failing with EFAULT; it credits nothing
+  - fix: the content of /proc is generated per open
 
 * getrandom library: GRND_NONBLOCK returns EAGAIN before the full seeding,
 refused flags set errno, PID 1 and processes that embed libesdm use the
@@ -328,19 +358,18 @@ lock of the context
 * Crypto backends: with Botan 3.14.0 or later, the ChaCha20 DRNG
 (botan_drng_type=chacha20) runs with fast key erasure, which gives its state
 backtracking resistance (AIS 20/31 DRG.3). The leancrypto backend requires
-leancrypto >= 1.6.0, reports failed leancrypto self tests, refuses unseeded
-output and absorbs the full additional input. The OpenSSL backend passes the
-additional input on every reseed and keeps no copy of a seed. The GnuTLS
+leancrypto >= 1.6.0, reports failed leancrypto self tests and refuses
+unseeded output. The OpenSSL backend keeps no copy of a seed. The GnuTLS
 backend requires GnuTLS >= 3.6.7. SHA-3 init wipes absorbed data
+
+* 64 bit only: the build refuses a 32 bit target, the kernel modules esdm_es
+and esdm_cdev a 32 bit kernel. The code for 32 bits is removed, with it RDSEED
+and RDRAND on i386 and the ioctls of esdm_es for 32 bit tasks
 
 * Logging: the severities are colored only on a terminal and without NO_COLOR
 set
 
-* Tests: fuzz harnesses (build option fuzzing, see tests/fuzz/README.md) for
-the RPC requests, responses and wire codec, the EGD interface, the library
-API, the OpenSSL RAND providers and the external entropy source protocol,
-with their seeds replayed by the test suite; a stress test of the RPC request
-path; TLA+ models of the concurrent parts (tests/tla)
+* Tests: the test coverage is extended
 
 * Documentation: the design document, the formal verification report and the
 manual are built from Typst sources (doc/typst), each as PDF/A in A4 and US

@@ -45,7 +45,7 @@
 #include "es_ext_test_plugin.h"
 #include "es_ext_test_util.h"
 
-#define GET ESDM_ES_EXT_PROTO_GET_ENTROPY
+#define GET ES_EXT_TEST_CALL_GET_ENTROPY
 
 static char test_dir[] = "/tmp/esdm-es-ext-provider-test-XXXXXX";
 static char test_socket[sizeof(test_dir) + 32];
@@ -115,7 +115,7 @@ static void test_serve(const char *serve)
 	CHECK_EQ(es_ext_test_client_open(&c, test_socket), 0);
 	CHECK(!es_ext_test_client_ask(&c, GET, 32) && c.bits == 256,
 	      "the source is not served");
-	CHECK_EQ(es_ext_test_client_ask(&c, ESDM_ES_EXT_PROTO_SELFTEST, 0), 0);
+	CHECK_EQ(es_ext_test_client_ask(&c, ES_EXT_TEST_CALL_SELFTEST, 0), 0);
 	es_ext_test_client_close(&c);
 
 	CHECK_EQ(kill(pid, SIGTERM), 0);
@@ -131,7 +131,7 @@ static void test_serve(const char *serve)
 static void test_stuck(const char *serve)
 {
 	uint8_t req[ESDM_ES_EXT_PROTO_REQ_MAX];
-	size_t reqlen = esdm_es_ext_proto_req_pack(req, sizeof(req), GET, 32);
+	size_t reqlen = es_ext_test_client_pack(req, sizeof(req), GET, 32);
 	struct es_ext_test_client c;
 	struct timespec start, end;
 	unsigned int second;
@@ -421,7 +421,7 @@ static void test_example(const char *example)
 	CHECK(!es_ext_test_client_info(&c, name, sizeof(name), &rate) &&
 		      !strcmp(name, "example (/dev/urandom)") && rate == 32,
 	      "the example declares another name or rate");
-	CHECK_EQ(es_ext_test_client_ask(&c, ESDM_ES_EXT_PROTO_SELFTEST, 0), 0);
+	CHECK_EQ(es_ext_test_client_ask(&c, ES_EXT_TEST_CALL_SELFTEST, 0), 0);
 	CHECK(!es_ext_test_client_ask(&c, GET, 32) && c.bits == 32,
 	      "the example does not deliver one bit per byte");
 

@@ -2,35 +2,35 @@
 
 = Compliant Configurations <sec:configurations>
 
-This chapter is for auditors and for those who configure the #ac("ESDM") for a
+This chapter addresses auditors and those who configure the #ac("ESDM") for a
 regulated environment. It states which interface meets which class of
 #ac("SP") 800-90C, #ac("FIPS") 140-3 and #ac("AIS") 20/31 under which build
-options (section @sec:interface-classes), gives each compliant configuration
-with its compile-time settings, its runtime settings and how to verify it, shows
-them as worked examples (section @sec:examples), and states what the #ac("ESDM")
-does not claim (section @sec:limits).
+options (section @sec:interface-classes). It gives each compliant
+configuration with its compile-time settings, its runtime settings and its
+verification. It presents worked examples (section @sec:examples) and states
+what the #ac("ESDM") does not claim (section @sec:limits).
 
 == Interfaces and Classes <sec:interface-classes>
 
 The #ac("ESDM") serves random numbers along four paths (figure @fig:paths).
-Which class an interface meets follows from its path, from the build options and
-from the output actually coming from the #ac("ESDM"): some interfaces fall back to
-the kernel #ac("RNG").
+The class an interface meets follows from its path, from the build options and
+from whether the output actually originates from the #ac("ESDM"): some
+interfaces fall back to the kernel #ac("RNG").
 
 / Full: a node #ac("DRNG") or the initial #ac("DRNG") (section @sec:numa). The
   caller waits until the #ac("ESDM") is operational, i.e. until its initial
   #ac("DRNG") is fully seeded.
 
-/ Plain: the same #ac("DRNG", pl: true), without waiting: before the #ac("ESDM")
+/ Plain: the same #ac("DRNG", pl: true), without waiting; before the #ac("ESDM")
   is operational, the request fails.
 
-/ Prediction resistance: a #ac("DRNG") instance of its own, reseeded before
-  every chunk of output. A chunk holds no more bits than fresh entropy went
-  into the reseed (section @sec:components gives the bound). The caller waits
+/ Prediction resistance: a dedicated #ac("DRNG") instance, reseeded before
+  every chunk of output. A chunk holds no more bits than the fresh entropy of
+  its reseed (section @sec:components gives the bound). The caller waits
   until the #ac("ESDM") is operational.
 
 / Seed: the conditioned data of the entropy sources, for the #ac("DRNG") of the
-  caller. The answer states the bits of entropy it carries, which may be
+  caller. The response states the bits of entropy it carries, which may be
   fewer than requested.
 
 #figure(
@@ -62,35 +62,42 @@ the kernel #ac("RNG").
   #ac("ESDM") implement DRG.3 (section @sec:ais2031); the options add the
   oversampling of the initial seed (section @sec:drg3-drg4).
 
-+ Built with `ais2031_drg4`, and only physical entropy sources credited
++ Built with `ais2031_drg4` and only physical entropy sources credited
   (section @sec:physical-es).
 
 + Built with `sp80090c`, `fips140` or `ais2031_drg4` – not `ais2031_drg3` –
   and with the entropy sources of section @sec:90c-config credited.
 
-+ Only for output the #ac("ESDM") served: before the #ac("ESDM") is operational,
-  the #ac("CUSE") `/dev/urandom` and `getrandom(2)` with `GRND_INSECURE` serve
-  the kernel #ac("RNG") instead (table @tab:interfaces).
++ Only for output that the #ac("ESDM") served: before the #ac("ESDM") is
+  operational, the #ac("CUSE") `/dev/urandom` and `getrandom(2)` with
+  `GRND_INSECURE` serve the kernel #ac("RNG") instead (table
+  @tab:interfaces).
 
-+ Built with `ais2031_ntg1`, where the #ac("ESDM") becomes operational only
-  after two entropy sources have delivered 240 bits each, or with `es_jent_ntg1`,
-  where the Jitter #acs("RNG") applies that rule internally (section
-  @sec:ntg1-2022). No chunk carries more bits than entropy went into it.
++ Built with `es_jent_ntg1` and no other entropy source credited, where the
+  #ac("ESDM") becomes operational only after the Jitter #acs("RNG") in its
+  NTG.1 mode has delivered 240 bits of entropy (section @sec:ntg1-2022). No
+  chunk carries more bits than the entropy of its reseed.
 
 + The output may seed another #ac("DRBG"): as the initial randomness source of
   the root RBGC construction of #ac("SP") 800-90C section 7.1.2.1 (section
   @sec:rbgc), which #ac("FIPS") 140-3 #ac("IG") D.U resolution RBGC.2
-  @fips1403ig takes over for a module in #ac("FIPS") mode, and as the initial
+  @fips1403ig adopts for a module in #ac("FIPS") mode, and as the initial
   randomness source of a DRT.1 tree (section @sec:drt1).
 
-+ Entropy for the #ac("DRNG") of the caller, no output of an #ac("RNG") class
-  itself: check the bits of entropy the answer states.
++ Entropy for the #ac("DRNG") of the caller, not itself output of an
+  #ac("RNG") class: check the bits of entropy that the response states.
 ]
+
+#par(first-line-indent: 0pt)[The columns are alternatives, not one
+configuration: each holds in a build with its option and its credited entropy
+sources. Conditions (b) and (e) exclude each other, as the Jitter #acs("RNG")
+is non-physical (section @sec:physical-es): NTG.1 combines with DRG.3, not
+with DRG.4.]
 
 #par(first-line-indent: 0pt)[Table @tab:interfaces assigns every interface
 to its path and states what it serves while the #ac("ESDM") server cannot be
-reached. Its output carries a claim of this chapter only when the #ac("ESDM")
-served it.]
+reached. The output of an interface carries a claim of this chapter only when
+the #ac("ESDM") served it.]
 
 #figure(
   table(columns: (2fr, 1.1fr, 1.6fr),
@@ -110,10 +117,11 @@ served it.]
       [kernel `getrandom(2)`],
     [`getrandom(2)` with `GRND_SEED`], [Seed], [fails],
     [`esdm_cdev` `/dev/esdm_random`], [Full], [waits],
-    [`esdm_cdev` `/dev/esdm_urandom`], [Plain], [fails],
+    [`esdm_cdev` `/dev/esdm_urandom`],
+      [Plain, waits before the #ac("ESDM") is operational], [fails],
     [`esdm_cdev` devices with `O_SYNC`, `/dev/esdm_pr`],
-      [Prediction resistance], [waits; `/dev/esdm_pr` with `O_NONBLOCK`:
-      `EAGAIN`],
+      [Prediction resistance], [waits; `/dev/esdm_urandom`: fails;
+      `/dev/esdm_pr` with `O_NONBLOCK`: `EAGAIN`],
     [`esdm_rpcc_get_random_bytes_full`, `_noblock`, `_timeout`], [Full],
       [fails],
     [`esdm_rpcc_get_random_bytes`], [Plain], [fails],
@@ -126,7 +134,7 @@ served it.]
     [#ac("EGD", cap: true) 0xe2],
       [Plain, empty before the #ac("ESDM") is operational], [fails],
     [OpenSSL `libesdm-rng-provider.so`, `libesdm-seed-src-provider.so`],
-      [Full; prediction resistance when OpenSSL asks for it],
+      [Full; prediction resistance when OpenSSL requests it],
       [OpenSSL error],
     [OpenSSL `libesdm-rng-provider-pr.so`, `libesdm-egd-provider-pr.so`],
       [Prediction resistance], [OpenSSL error],
@@ -136,20 +144,21 @@ served it.]
   caption: [The path of each interface],
 ) <tab:interfaces>
 
-#par(first-line-indent: 0pt)[The status of the #ac("ESDM") lists the classes the
-build provides in the line "Standards compliance" of `esdm-tool --status`,
+#par(first-line-indent: 0pt)[The status of the #ac("ESDM") lists one flag per
+class in the line "Standards compliance" of `esdm-tool --status`,
 `esdm_rpcc_status`, `/proc/sys/kernel/random/esdm_type` and
 `/proc/esdm/status`, and in the array
 `standards_compliance` of their #ac("JSON") form; section @sec:examples shows
-the line for each configuration. The interfaces that deliver a class are those
-of table @tab:path-classes.]
+the line for each configuration. A flag reports the build and the mode, not
+the class (table @tab:status-flags). The interfaces that deliver a class are
+those of table @tab:path-classes.]
 
 == SP 800-90C Compliance <sec:sp80090c>
 
 #ac("SP", cap: true) 800-90C @sp80090c defines construction methods for
 non-deterministic and deterministic #ac("RNG", pl: true). This section follows
 its final version of September 2025. Its types of #ac("RNG", pl: true) map to
-the #ac("ESDM") in these ways:
+the #ac("ESDM") as follows:
 
 - The #ac("ESDM") follows the RBG2(NP) construction. It concatenates the outputs
   of these entropy sources:
@@ -169,20 +178,21 @@ the #ac("ESDM") in these ways:
     credited with entropy into the auxiliary pool. The #ac("ESDM") does not
     enforce this rule: it is the duty of the administrator. The input hash
     is a vetted conditioning function of #ac("SP") 800-90B section
-    3.1.5.1.1. The XDRBG-256 is not in that list; the #ac("ESDM") handles it
-    like a vetted one on the ground section @sec:90b-3151 states, and every
-    statement of this chapter on full entropy of the output of an XDRBG-256
-    is conditional on it. For the output of the auxiliary pool, the
-    statement rests in addition on the assumption AS-AUX-FE (section
-    @sec:aux-pool).
+    3.1.5.1.1. The XDRBG-256 is not in that list; the #ac("ESDM") treats it
+    as a vetted one on the ground that section @sec:90b-3151 states, and
+    every statement of this chapter that the output of an XDRBG-256 has full
+    entropy is conditional on that ground. For the output of the auxiliary
+    pool, the statement additionally rests on the assumption AS-AUX-FE
+    (section @sec:aux-pool).
 
   - The interrupt and the scheduler entropy sources of the kernel module
     `esdm_es` are fully maintained as part of the #ac("ESDM"). They share one
     full entropy analysis following section @sec:sp80090b, and this document
     claims both to be compliant with #ac("SP") 800-90B, given the measurements
     of section @sec:90b-reuse on the target system. By default, the #ac("ESDM")
-    credits the interrupt entropy source; the scheduler entropy source is
-    neither built nor credited unless configured.
+    credits the interrupt entropy source and not the scheduler entropy
+    source, which the kernel module does not build unless configured
+    (`BUILD_ES_SCHED`).
 
   - The #acs("eBPF")-based interrupt and scheduler entropy sources are fully
     maintained as part of the #ac("ESDM"). The administrator must determine
@@ -249,19 +259,19 @@ the #ac("ESDM") in these ways:
   credited with zero bits of entropy is not part of the seed: the #ac("ESDM")
   inserts it into the #ac("DRBG") as additional input, as #ac("SP") 800-90C
   section 2.6 item 2 allows for non-validated entropy sources. The #ac("ESDM")
-  fetches this data into a buffer of its own, separate from the seed, as
+  fetches this data into a dedicated buffer, separate from the seed, as
   #ac("SP") 800-90C section 3.1 item 1 requires. #ac("SP", cap: true) 800-90C
   section 3.1 item 2 requires every credited entropy source to be independent
-  of all other entropy sources; section 2.6 item 1 takes entropy sources with
-  security boundaries that do not overlap as independent. The #ac("ESDM")
+  of all other entropy sources; section 2.6 item 1 regards entropy sources
+  with non-overlapping security boundaries as independent. The #ac("ESDM")
   enforces this for the four interrupt and scheduler entropy sources only;
-  for every other combination of credited entropy sources it is the duty of
-  the administrator (section @sec:limits).
+  for every other combination of credited entropy sources, independence is
+  the duty of the administrator (section @sec:limits).
 
-- When instantiating the #ac("DRBG"), the #ac("ESDM") tries to seed it with at
-  least (#ac("DRBG") security strength) + 128 bits = 384 bits of entropy. Only
-  after the #ac("DRBG") has obtained this amount of entropy does the #ac("ESDM")
-  consider it fully seeded and let it produce output.
+- When instantiating the #ac("DRBG"), the #ac("ESDM") attempts to seed it with
+  at least (#ac("DRBG") security strength) + 128 bits = 384 bits of entropy.
+  Only after the #ac("DRBG") has obtained this amount of entropy does the
+  #ac("ESDM") consider it fully seeded and permit it to produce output.
 
   The #ac("DRNG") instance of the prediction resistance path is reseeded before
   every chunk of output. Section @sec:90c-constructions gives the
@@ -273,17 +283,17 @@ the #ac("ESDM") in these ways:
   #ac("DRBG"). A reseed requires at least $s$ bits of entropy, 256 bits for the
   #ac("ESDM") (#ac("SP") 800-90C section 5.3 item 8; #ac("SP") 800-90A
   @sp80090a section 10.1 table 2 for the Hash #ac("DRBG")). The #ac("ESDM")
-  meets this in two steps. It does not start a reseed that is not forced
-  while the entropy sources report fewer than 256 bits available, unless an
-  entropy source failed its last read (`esdm_get_seed_buffers`, section
-  @sec:seeding-collection); it attempts the reseed again with the next
-  generate operation. And an injection counts as a reseed, i.e. resets the
-  counters of the limits below, only when it carried at least 256 bits
-  (`esdm_drng_inject`); while a #ac("DRNG") is brought up or has used up its
-  output, it generates nothing and consecutive collections are added up to
-  that amount (`esdm_drng_seed_es`). Data injected with less entropy stays in
-  the #ac("DRBG") but is not counted. This document calls a reseed that
-  counts a successful reseed.
+  meets this requirement in two steps. First, it does not start an unforced
+  reseed while the entropy sources report fewer than 256 bits available,
+  unless an entropy source failed its last read (`esdm_get_seed_buffers`,
+  section @sec:seeding-collection); it attempts the reseed again with the
+  next generate operation. Second, an injection counts as a reseed, i.e.
+  resets the counters of the limits below, only when it carried at least 256
+  bits (`esdm_drng_inject`); while a #ac("DRNG") is brought up or has
+  exhausted its output, it generates nothing, and consecutive collections
+  accumulate up to that amount (`esdm_drng_seed_es`). Data injected with less
+  entropy remains in the #ac("DRBG") but is not counted. This document terms
+  a counted reseed a successful reseed.
 
   Section @sec:architecture states when a reseed is due, by generate
   operations, by time and by the reseed worker. In addition, an #ac("SP")
@@ -294,9 +304,9 @@ the #ac("ESDM") in these ways:
 
 #par(first-line-indent: 0pt)[#ac("SP", cap: true) 800-90C section 5.3 sets
 twelve requirements for an RBG2 construction. The #ac("ESDM") meets them as
-follows; the numbers are those of the items of that section. Where a
+follows; the numbering follows the items of that section. Where a
 requirement is the duty of the administrator or is not shown by this
-document, the item says so.]
+document, the item states this.]
 
 + _Approved and validated #ac("SP") 800-90A #ac("DRBG") of the targeted
   security strength._ The Hash #ac("DRBG") with SHA-512 of the default
@@ -307,8 +317,8 @@ document, the item says so.]
   administrator must select an #ac("SP") 800-90A #ac("DRBG"): a build with a
   #ac("DRNG") that #ac("SP") 800-90A does not specify, such as the ChaCha20
   #ac("DRNG") or the #ac("XDRBG") as #ac("DRNG"), is not an RBG2 construction.
-  The validation of the #ac("DRBG") implementation is the duty of whoever
-  claims compliance; the #ac("DRBG") can be tested with #ac("ACVTS").
+  The validation of the #ac("DRBG") implementation is the duty of the party
+  claiming compliance; the #ac("DRBG") can be tested with #ac("ACVTS").
 
 + _Validation of the #ac("RBG") and its components._ Not shown by this
   document: the #ac("ESDM") as distributed holds no validation. The entropy
@@ -317,8 +327,8 @@ document, the item says so.]
 
 + _Only validated entropy sources instantiate and reseed the #ac("DRBG")._
   The entropy estimate of an entropy source that is not validated must be set
-  to zero, as the list above outlines: the duty of the administrator. Its
-  data is then not part of the seed but additional input.
+  to zero, as the list above outlines; this is the duty of the administrator.
+  Its data is then not part of the seed but additional input.
 
 + _Instantiation before first use._ The #ac("DRBG") provides output only once
   it is fully seeded (section @sec:output-gate).
@@ -330,9 +340,12 @@ document, the item says so.]
 + _Reseed before generating output once $2^17$ bits were produced._ An
   #ac("SP") 800-90C compliant build starts no generate request of a
   #ac("DRNG") after it has generated $2^17$ bits without a successful reseed (see
-  the reseeding limits above). The #ac("ESDM") does not use the exceedance of
-  this limit that #ac("FIPS") 140-3 #ac("IG") D.T resolution RBG.2 permits
-  under conditions: a #ac("DRNG") at the limit generates nothing.
+  the reseeding limits above): a #ac("DRNG") at the limit generates nothing.
+  A node #ac("DRNG") completes a generate request started below the limit,
+  with at most $2^19$ bits, and the reseed precedes the next one; the
+  initial #ac("DRNG") stops at the limit. This document does not
+  show that this exceedance meets the conditions under which #ac("FIPS")
+  140-3 #ac("IG") D.T resolution RBG.2 permits one.
 
 + _#ac("CTR") #ac("DRBG") without a derivation function._ Not applicable: the
   #ac("ESDM") does not use a #ac("CTR") #ac("DRBG") without
@@ -360,37 +373,37 @@ document, the item says so.]
   immediately after using it to (re)seed the #ac("DRBG") (`memset_secure` in
   `esdm_drng_seed_es`), which #ac("FIPS") 140-3 #ac("IG") D.T resolution
   RBG.3 counts among the intermediate values to destroy. Resolution ENT.2 of
-  the same guidance asks in addition that a buffer of an entropy source
-  cannot be read twice; this document does not assess the buffers of the
-  entropy sources against it.
+  the same guidance additionally stipulates that a buffer of an entropy
+  source cannot be read twice; this document does not assess the buffers of
+  the entropy sources against it.
 
 + _Failures of an entropy source handled as in section 2.6 item 10._ An
   entropy source that detects a failure delivers no data and is credited
-  with no entropy until it delivers again: an error in the interrupt entropy
+  with no entropy until it delivers again. An error in the interrupt entropy
   source triggers a reset of that entropy source (section
-  @sec:health-tests), and for the other entropy sources #ac("SP") 800-90B
+  @sec:health-tests). For the other entropy sources, #ac("SP") 800-90B
   section 4.3 requirement 2 mandates that they produce no output after a
   persistent failure. The #ac("ESDM") continues with the remaining entropy
   sources, as #ac("SP") 800-90C section 3.1 item 4 permits. When no credited
   entropy source delivers, no reseed is successful: the prediction resistance
   path stops at once, the other #ac("DRNG", pl: true) at the limits above. Two
-  parts of section 3.1 item 4 are not met in the form the standard words
-  them: the #ac("ESDM") reports the failure of an entropy source in its log
-  and, for a failed self test, in its status, not through the interfaces
-  that deliver random numbers, and it does not terminate at the moment the
-  last credited entropy source fails but at the limits. A consuming application that has to react to the
-  failure reads the status.
+  parts of section 3.1 item 4 are not met in the form in which the standard
+  states them. First, the #ac("ESDM") reports the failure of an entropy
+  source in its log and, for a failed self test, in its status, not through
+  the interfaces that deliver random numbers. Second, it does not terminate
+  at the moment the last credited entropy source fails but at the limits. A
+  consuming application that has to react to the failure reads the status.
 
 #par(first-line-indent: 0pt)[Three requirements of #ac("SP") 800-90C outside
 of section 5.3 apply to every construction:]
 
 - Section 2.7: the #ac("ESDM") wipes intermediate values before the function
   using them returns (section @sec:secrets); a generate request is completed
-  before its output is handed to the caller; the security strength is 256
+  before its output is delivered to the caller; the security strength is 256
   bits.
 
 - Section 3.1 item 5: no output unless the bitstring holds sufficient
-  entropy. The fully seeded level decides whether a #ac("DRBG") is seeded at
+  entropy. The fully seeded level determines whether a #ac("DRBG") is seeded at
   all, and the seeding is atomic for the #ac("DRBG"), which produces no
   output while it is brought up.
 
@@ -405,22 +418,22 @@ of section 5.3 apply to every construction:]
 === Constructions of the Paths <sec:90c-constructions>
 
 Figure @fig:90c-constructions shows the #ac("ESDM") in the terms of #ac("SP")
-800-90C. Every entropy source is an #ac("SP") 800-90B entropy source with a
-security boundary of its own: a noise source, its health tests and, where it has
+800-90C. Every entropy source is an #ac("SP") 800-90B entropy source with
+its own security boundary: a noise source, its health tests and, where it has
 one, a conditioning component (#ac("SP") 800-90B section 2.2.2), such as the
 XDRBG-256 of the kernel module `esdm_es` or the SHAKE256 of the Jitter
-#acs("RNG"). The #ac("ESDM") concatenates the
-output of the entropy sources in the temporary seed buffer $T_n$ (equation
-@eq:t), the Get_entropy_bitstring process of #ac("SP") 800-90C section 3.1, and
-seeds a #ac("DRBG") with it. The #ac("ESDM") places no external conditioning
+#acs("RNG"). The #ac("ESDM") concatenates the output of the entropy sources
+in the temporary seed buffer $T_n$ (equation @eq:t), the
+Get_entropy_bitstring process of #ac("SP") 800-90C section 3.1, and seeds a
+#ac("DRBG") with it. The #ac("ESDM") places no external conditioning
 function of #ac("SP") 800-90C section 3.2 between the seed buffer and the
 #ac("DRBG"): the standard permits seed material obtained directly from the
 entropy sources (section 5.3 item 8, section 6.3 item 6), and its external
 conditioning function would have to be one of the vetted functions of
 section 3.2.1. The (re)seed function of the #ac("DRBG") distributes the
-entropy of $T_n$ over the state. #ac("DRBG", cap: true) output holds full entropy when,
-immediately before, at least 64 bits more fresh entropy went into the
-#ac("DRBG") than it outputs (#ac("SP") 800-90C section 2.6 item 11).
+entropy of $T_n$ over the state. #ac("DRBG", cap: true) output holds full
+entropy when, immediately before, the #ac("DRBG") received at least 64 bits
+more fresh entropy than it outputs (#ac("SP") 800-90C section 2.6 item 11).
 
 #figure(
   image("../figures/sp80090c-constructions.svg", width: 85%),
@@ -429,7 +442,7 @@ immediately before, at least 64 bits more fresh entropy went into the
     RBGC tree it seeds],
 ) <fig:90c-constructions>
 
-#par(first-line-indent: 0pt)[Which construction a path meets depends on
+#par(first-line-indent: 0pt)[The construction a path meets depends on
 the kind of the credited entropy sources (section @sec:physical-es):]
 
 #figure(
@@ -445,43 +458,44 @@ the kind of the credited entropy sources (section @sec:physical-es):]
 ) <tab:90c-constructions>
 
 Among the constructions with entropy sources, #ac("SP") 800-90C provides
-full-entropy output only with RBG3 constructions,
-which count the entropy of physical entropy sources alone (#ac("SP") 800-90C
-section 6.3 item 1). With the default rates, the #ac("ESDM") credits
-mostly non-physical sources: its prediction resistance path is then an RBG2(NP)
-construction whose output has prediction resistance – the #ac("DRBG") is
-reseeded with at least $s$ bits of entropy immediately before the output is
-generated (#ac("SP") 800-90C section 2.4.2), which holds for every chunk,
-as no chunk follows a reseed that injected fewer than 256 bits (see below) –
-and claims no full entropy under #ac("SP") 800-90C. #ac("AIS", cap: true)
-20/31 has no such restriction: section @sec:ntg1-pr shows the same path as
-an NTG.1 #ac("RNG").
+full-entropy output only with RBG3 constructions, which count the entropy of
+physical entropy sources alone (#ac("SP") 800-90C section 6.3 item 1). With
+the default rates, the #ac("ESDM") credits mostly non-physical sources: its
+prediction resistance path is then an RBG2(NP) construction whose output has
+prediction resistance and claims no full entropy under #ac("SP") 800-90C. The
+#ac("DRBG") is reseeded with at least $s$ bits of entropy immediately before
+the output is generated (#ac("SP") 800-90C section 2.4.2); this holds for
+every chunk, as no chunk follows a reseed that injected fewer than 256 bits
+(see below). #ac("AIS", cap: true) 20/31 has no such restriction: section
+@sec:ntg1-pr shows the same path as an NTG.1 #ac("RNG").
 
 With only physical sources credited, the #ac("DRNG") instance of the prediction
 resistance path meets the requirements of an RBG3(RS) construction of
 #ac("SP") 800-90C sections 6.3 and 6.5.2 as table @tab:rbg3rs states, with two
-reservations. The validation that section 6.3 items 2 and 3 require is not
-shown by this document. And the reseed of a chunk differs in form from step
-3.1 of the function `RBG3(RS)_Generate` of section 6.5.1.2, which reseeds with
-at least $s + 64$ bits and then generates $s$ bits: the #ac("ESDM")
-requests $s + 64 = 320$ bits and, when the entropy sources
-deliver fewer, shortens the chunk to the delivered entropy less 64 bits
-instead of repeating the reseed (`esdm_drng_get`). Such a chunk keeps the
-64 bits of section 2.6 item 11. The entropy sources deliver fewer in two
+reservations. First, the validation that section 6.3 items 2 and 3 require
+is not shown by this document. Second, the reseed of a chunk differs in form
+from step 3.1 of the function `RBG3(RS)_Generate` of section 6.5.1.2, which
+reseeds with at least $s + 64$ bits of entropy and then generates $s$ bits.
+The #ac("ESDM") requests $s + 64 = 320$ bits. When the entropy sources
+deliver fewer, it shortens the chunk to the delivered entropy less 64 bits
+instead of repeating the reseed (`esdm_drng_get`). Such a chunk retains the
+64 bits of section 2.6 item 11.
+
+The entropy sources deliver fewer bits in two
 cases (section @sec:components). When they hold 256 to 319 bits, the reseed
 injects these, which meets the amount of $s$ bits that section 6.3 item 6
-sets for a reseed, and the chunk has 24 to 31 bytes. When the reseed
-collects although they hold fewer than $s = 256$ bits – it is forced after
+sets for a reseed, and the chunk has 24 to 31 bytes. With fewer than
+$s = 256$ bits, the reseed collects in three cases only: it is forced after
 a failed seed operation of the #ac("DRBG"), the initial #ac("DRNG") is not
-fully seeded, or an entropy source failed its last read (section
-@sec:seeding-collection) – it injects what there is, and no chunk follows:
-a reseed that injected fewer than 256 bits does not meet the amount of
-section 6.3 item 6, and `esdm_drng_get` ends the request after it the way it
-does after a reseed that collected nothing (section @sec:components). Every
+fully seeded or an entropy source failed its last read (section
+@sec:seeding-collection). It then injects the available entropy, and no
+chunk follows. A reseed that injected fewer than 256 bits does not meet the
+amount of section 6.3 item 6, and `esdm_drng_get` ends the request after it,
+as after a reseed that collected nothing (section @sec:components). Every
 chunk thus follows a reseed of at least $s$ bits. The tests "ESDM PR request
 with a reseed below the seed size" and "ESDM PR request with a forced reseed
 below the seed size" show the three cases, reseeds of up to 255 bits
-without output; the property `PRReseed` of the model of section
+without output. The property `PRReseed` of the model of section
 @sec:fv-reseed states the rule.
 
 #figure(
@@ -497,8 +511,8 @@ without output; the property `PRReseed` of the model of section
     [6.3 item 4],
       [#ac("DRBG", cap: true) at its highest security strength before first
       use],
-      [256 bits, instantiated with $3s \/ 2 = 384$ bits before its first
-      output],
+      [256 bits, instantiated with $3s \/ 2 = 384$ bits of entropy before
+      its first output],
     [6.3 item 5], [#ac("CTR") #ac("DRBG") without derivation function],
       [Not applicable, as for RBG2],
     [6.3 item 6], [$3s \/ 2$ bits to instantiate, $s$ bits to reseed],
@@ -517,7 +531,7 @@ without output; the property `PRReseed` of the model of section
     [6.5.2 item 1], [$s + 64$ bits of fresh entropy for $s$ bits of
       output], [The bound of a chunk (section @sec:components)],
     [6.5.2 item 2], [A request completes before the next starts],
-      [One request at a time; a concurrent one gets `-EAGAIN`],
+      [One request at a time; a concurrent one receives `-EAGAIN`],
     [6.5.2 item 3], [Reseed before direct access to the #ac("DRBG")],
       [Not applicable: the #ac("DRBG") instance serves only this path],
     [6.5.2 item 4], [Reseeding as section 6.4.1.4 specifies: on request or
@@ -532,13 +546,12 @@ without output; the property `PRReseed` of the model of section
 #ac("SP", cap: true) 800-90C section 7 specifies trees of #ac("DRBG", pl: true)
 on one computing platform, the RBGC construction; the functionality class
 DRT.1 of #ac("AIS") 20/31 covers such trees as well (section @sec:drt1). The
-#ac("ESDM") serves as the initial randomness
-source of the root RBGC construction, for which #ac("SP") 800-90C section
-7.1.2.1 accepts a validated full-entropy source or a validated RBG2(P),
-RBG2(NP), RBG3(#ac("XOR")) or RBG3(RS) construction
-(figure @fig:90c-constructions). A tree may consist of the root alone
-(#ac("FIPS") 140-3 #ac("IG") D.T resolution RBG.1 @fips1403ig). Roots are, for
-example:
+#ac("ESDM") serves as the initial randomness source of the root RBGC
+construction, for which #ac("SP") 800-90C section 7.1.2.1 accepts a validated
+full-entropy source or a validated RBG2(P), RBG2(NP), RBG3(#ac("XOR")) or
+RBG3(RS) construction (figure @fig:90c-constructions). A tree may consist of
+the root alone (#ac("FIPS") 140-3 #ac("IG") D.T resolution RBG.1
+@fips1403ig). Roots are, for example:
 
 - the #ac("DRNG") of a caller seeded with `esdm_rpcc_get_random_bytes_pr` or
   with `getrandom(2)` and `GRND_RANDOM`;
@@ -548,22 +561,21 @@ example:
   non-root RBGC constructions.
 
 #par(first-line-indent: 0pt)[The root and the #ac("ESDM") meet the requirements
-of #ac("SP") 800-90C section 7.3 this way:]
+of #ac("SP") 800-90C section 7.3 as follows:]
 
 - Seed the root from the prediction resistance path. It reseeds before every
   chunk, as section 7.3.2 requirement 3 recommends for an RBG2 construction
   serving as initial randomness source, and one #ac("DRBG") instance serves
-  it. The full
-  path is served by whichever #ac("DRNG") instance is free (section @sec:numa)
-  and reseeds on its own schedule; OpenSSL's primary #ac("DRBG") reads it unless
-  OpenSSL asks for prediction resistance.
+  it. The full path is served by any free #ac("DRNG") instance (section
+  @sec:numa), which reseeds on its own schedule; OpenSSL's primary
+  #ac("DRBG") reads it unless OpenSSL requests prediction resistance.
 
 - Instantiate the root with $3s \/ 2 = 384$ bits and reseed it with
   $s = 256$ bits (section 7.3.2 requirement 1), at a security strength of
   at most 256 bits, that of the #ac("ESDM") (requirement 6). A chunk of the
   prediction resistance path holds at most 256 bits (section
-  @sec:components): the caller repeats the request until it holds the bits
-  it needs.
+  @sec:components): the caller repeats the request until it has obtained the
+  required bits.
 
 - Keep the tree on one computing platform (section 7.3.1 requirements 8
   to 11): the root reads the #ac("ESDM") over its local sockets and devices,
@@ -578,7 +590,7 @@ of #ac("SP") 800-90C section 7.3 this way:]
   requirement 6) and use it for nothing but the seeding of the root
   (requirement 15). The #ac("ESDM") delivers it over a local socket or device
   to the calling process alone and wipes its own copy (section @sec:secrets);
-  what the caller does with it is the duty of the caller.
+  its further use is the duty of the caller.
 
 - Have the initial randomness source validated (section 7.3.2 requirement
   4). This document does not show a validation of the #ac("ESDM") (section
@@ -617,8 +629,8 @@ must apply these settings:
   - Interrupt entropy source: `es_irq_entropy_rate=0`; disabled without
     `es_irq`.
 
-  - Scheduler entropy source: `es_sched_entropy_rate=0`; disabled without
-    `es_sched`.
+  - Scheduler entropy source: `es_sched_entropy_rate=0`, the default;
+    disabled without `es_sched`.
 
   - #acs("eBPF")-based interrupt and scheduler entropy sources:
     `es_irq_ebpf_entropy_rate=0` and `es_sched_ebpf_entropy_rate=0`, the
@@ -663,7 +675,7 @@ must apply these settings:
 
 - If other hardware entropy sources are considered to deliver entropy, they
   may inject data into the #ac("ESDM") via the #ac("IOCTL") `RNDADDENTROPY`, the
-  #ac("RPC") #ac("API") call `esdm_rpcc_rnd_add_entropy`, or as an external
+  #ac("RPC") #ac("API") call `esdm_rpcc_rnd_add_entropy` or as an external
   entropy source. Only data of physical entropy sources may be credited with
   entropy. Any other data fed into the #ac("ESDM") via those interfaces must not
   be credited with entropy.
@@ -690,7 +702,7 @@ the reservations section @sec:90c-constructions states.
 #par(first-line-indent: 0pt)[To verify the RBG2(P) configuration, check in
 addition to the verification of section @sec:90c-config that the status
 reports an entropy rate other than 0 for physical entropy sources only: no
-status flag tells RBG2(P) from RBG2(NP) (table @tab:status-flags).]
+status flag distinguishes RBG2(P) from RBG2(NP) (table @tab:status-flags).]
 
 === SP 800-90C Compliant Configuration <sec:90c-config>
 
@@ -707,7 +719,9 @@ These compile-time settings must be observed:
     block of 512 bits, at its input hash. The kernel module
     `esdm_es` requires 65 bits for the interrupt and scheduler entropy
     sources in a kernel booted with `fips=1`, one more for the update of its
-    #ac("DRBG") (`kernel/esdm_es/esdm_definitions.h`). The requirement is
+    #ac("DRBG") (`kernel/esdm_es/esdm_definitions.h`).
+
+    The requirement is
     #ac("FIPS") 140-3 #ac("IG") D.K resolution 19 @fips1403ig: a conditioning
     component delivers full entropy when it is vetted, receives at least
     $n_"out" + 64$ bits of entropy and outputs no more bits than its
@@ -715,19 +729,21 @@ These compile-time settings must be observed:
     section 3.2.2.2 state the same 64 bits for a #ac("DRBG") and for an
     external conditioning function. The oversampling establishes the
     second of the three conditions. The first holds for the XDRBG-256 on the
-    ground section @sec:90b-3151 states. The third holds for the kernel
+    ground that section @sec:90b-3151 states. The third holds for the kernel
     module (section @sec:igdj-c3). It holds for the pools of the #ac("eBPF")
-    entropy sources as well: they generate a request of 320 or 384 bits,
-    which the oversampling issues, in two blocks, so that no generate
-    operation emits more than the security strength of 256 bits of the
-    XDRBG-256, and each block is credited with 64 bits less than collected
-    for it (section @sec:ebpf-igdj). The auxiliary pool differs: it
-    spends the 64 bits once per block of 512 bits at its input hash, a
-    vetted function, and not a second time at its XDRBG-256, which generates
-    chunks of at most 256 bits, each after a reseed with as many bits of a
-    block and credited with their entropy. That such a chunk has full entropy is the assumption
-    AS-AUX-FE of the authors; section @sec:aux-pool states its ground and,
-    in table @tab:aux-standards, which text of #ac("SP") 800-90C and of
+    entropy sources as well. They serve a request of 320 or 384 bits, which
+    the oversampling issues, in two blocks, so that no generate operation
+    emits more than the security strength of 256 bits of the XDRBG-256. Each
+    block is credited with 64 bits less than collected for it (section
+    @sec:ebpf-igdj).
+
+    The auxiliary pool differs: it spends the 64 bits once
+    per block of 512 bits at its input hash, a vetted function, and not a
+    second time at its XDRBG-256. The XDRBG-256 generates chunks of at most
+    256 bits, each after a reseed with as many bits of a block and credited
+    with their entropy. That such a chunk has full entropy is the assumption
+    AS-AUX-FE of the authors. Section @sec:aux-pool states its ground. Table
+    @tab:aux-standards states which text of #ac("SP") 800-90C and of
     #ac("IG") D.K resolutions 5 and 19 the auxiliary pool meets literally
     and which by the assumption. This chapter claims full entropy of a
     conditioning component only where all three conditions hold, and for
@@ -736,11 +752,10 @@ These compile-time settings must be observed:
   - The #ac("ESDM") attempts to seed the #ac("DRNG") initially with at least 384
     bits of entropy, the $3s \/ 2$ bits that requirement 8 of #ac("SP")
     800-90C section 5.3 requires for the initial seeding. The #ac("ESDM")
-    applies no stepwise seeding during initialization:
-    it pulls at least 384 bits of entropy collectively from all entropy sources
-    before it considers the #ac("DRNG") fully seeded. Only then is the
-    #ac("ESDM") operational and does it serve the interfaces of table
-    @tab:path-classes.
+    applies no stepwise seeding during initialization: it obtains at least
+    384 bits of entropy collectively from all entropy sources before it
+    considers the #ac("DRNG") fully seeded. The #ac("ESDM") is operational
+    and serves the interfaces of table @tab:path-classes only from then on.
 
   - The #ac("ESDM") applies the request size based reseeding limits of
     section @sec:sp80090c.
@@ -782,12 +797,12 @@ These compile-time settings must be observed:
   setting at runtime, table @tab:physical-es the defaults.
 
 Two requirements apply to the runtime configuration. A user space rngd may
-fill the #ac("ESDM") with entropy via the #ac("IOCTL") `RNDADDENTROPY` or the
-#ac("RPC") #ac("API") call `esdm_rpcc_rnd_add_entropy`. The caller may claim entropy for the data,
-and thus increase the
-entropy estimate of the #ac("ESDM"), only if the entropy source complies with
-#ac("SP") 800-90B with an entropy assessment of its own, and only one such
-source may do so (section @sec:sp80090c).
+supply the #ac("ESDM") with entropy via the #ac("IOCTL") `RNDADDENTROPY` or the
+#ac("RPC") #ac("API") call `esdm_rpcc_rnd_add_entropy`. The caller may claim
+entropy for the data, and thus increase the entropy estimate of the
+#ac("ESDM"), only if the entropy source complies with #ac("SP") 800-90B with
+its own entropy assessment, and only one such source may do so (section
+@sec:sp80090c).
 
 Where the interrupt or the scheduler entropy source of the kernel module
 `esdm_es` is credited, the runtime settings of section @sec:90b-config apply
@@ -795,7 +810,7 @@ in addition: the kernel is booted with `fips=1`. After a permanent health
 test failure, the entropy source delivers no entropy until the kernel module
 is loaded again, as #ac("SP") 800-90B section 4.3 requirement 2 demands
 (section @sec:90b-43-2); the module parameter
-`esdm_panic_on_permanent_health_failure=1` panics the kernel in addition.
+`esdm_panic_on_permanent_health_failure=1` additionally panics the kernel.
 
 #par(first-line-indent: 0pt)[To verify the #ac("SP") 800-90C compliance, check
 that the status lists "SP800-90C" (section @sec:examples). Table @tab:path-classes
@@ -809,21 +824,22 @@ The configuration for #ac("FIPS") 140-3 with its implementation guidance
 @fips1403ig requires all settings of this section. It makes the #ac("ESDM")
 usable as the #ac("RBG") of a cryptographic module; this document does not
 claim that the #ac("ESDM") is a validated module. Two resolutions of the
-implementation guidance decide how a module uses it. #ac("IG", cap: true) D.U
-resolution RBG2/3.1 requires the cryptographic boundary of a module to hold
-the entire RBG2 or RBG3 construction – the #ac("DRBG"), the entropy sources
-and the health tests: such a module includes the #ac("ESDM") and its credited
-entropy sources. Alternatively, a module holds the root RBGC construction and
-refers to the #ac("ESDM") as its randomness source outside of its boundary
+implementation guidance determine how a module uses it. #ac("IG", cap: true)
+D.U resolution RBG2/3.1 requires the cryptographic boundary of a module to
+contain the entire RBG2 or RBG3 construction – the #ac("DRBG"), the entropy
+sources and the health tests: such a module includes the #ac("ESDM") and its
+credited entropy sources. Alternatively, a module contains the root RBGC
+construction and refers to the #ac("ESDM") as its randomness source outside
+of its boundary
 (#ac("IG") D.U resolutions RBG2/3.1 and RBGC.2, section @sec:rbgc).
 #ac("IG", cap: true) D.U resolution GenRBG.5 requires a module to enter its
 error state when the #ac("RBG") terminates after entropy source failures or
 when another health test of the #ac("RBG") fails; section @sec:sp80090c,
-item 12, states how far the #ac("ESDM") reports these conditions.
+item 12, states to what extent the #ac("ESDM") reports these conditions.
 
 One compile-time setting must be observed: the meson configuration option
-`fips140` is set and `ais2031_drg3` is not,
-as the latter removes the reseeding limits. `fips140` enables the option
+`fips140` is set and `ais2031_drg3` is not, as the latter removes the
+reseeding limits. `fips140` enables the option
 `sp80090c` together with its request size based reseeding limits: the
 #ac("ESDM") server applies the oversampling for the conditioning and the
 initial seeding of the #ac("DRNG") in every mode.
@@ -831,18 +847,20 @@ initial seeding of the #ac("DRNG") in every mode.
 One requirement applies to the runtime configuration. The #ac("ESDM") must
 be operated in #ac("FIPS") mode: set the kernel command line option
 `fips=1` or, for the #ac("ESDM") server alone, the environment variable
-`ESDM_SERVER_FORCE_FIPS` when starting it. The
-kernel module `esdm_es` follows the kernel alone: with the variable and
-without `fips=1`, its entropy sources run without their oversampling. In
-#ac("FIPS") mode, and only then:
+`ESDM_SERVER_FORCE_FIPS` when starting it. The kernel module `esdm_es`
+follows the kernel alone: with the variable and without `fips=1`, its
+entropy sources operate without their oversampling. In #ac("FIPS") mode, and
+only then:
 
 - The #ac("ESDM") performs an #acs("HMAC")-SHA256 known-answer test before it
   starts, in addition to the self tests of section @sec:self-tests, which run
   in every mode.
 
-- The #ac("ESDM") verifies the integrity of the `esdm-server` executable and
-  of the #ac("ESDM") library with #ac("HMAC") reference values. A missing
-  reference value is a failed integrity test, and the server refuses to start.
+- A constructor of the #ac("ESDM") library verifies the integrity of the
+  executable of every process that loads the library, `esdm-server` among
+  them, and of the library itself with #ac("HMAC") reference values
+  (`fips_post` in `esdm/fips.c`). A missing reference value is a failed
+  integrity test, and the process exits: the server does not start.
   The #ac("ESDM") does not attest the Jitter #acs("RNG") and the crypto library
   of the backend. Write the reference values when installing the files as
   built, next to each file, under the name the loader resolves – the SONAME
@@ -856,8 +874,8 @@ without `fips=1`, its entropy sources run without their oversampling. In
   ```
 
   `esdm-tool` never overwrites a reference value: remove the old one when
-  updating a file. For a library in a read-only location, whoever installs
-  that location provides it.
+  updating a file. For a library in a read-only location, the party
+  installing that location provides the reference value.
 
 - The kernel module `esdm_es` applies the oversampling for the
   conditioning of the scheduler and interrupt entropy sources and performs
@@ -876,20 +894,18 @@ the entropy rates configured (table @tab:status-flags).]
 
 == AIS 20/31 <sec:ais2031>
 
-The German #ac("BSI") defines functionality classes of #ac("RNG", pl: true) with
+The German #ac("BSI") defines functionality classes of #ac("RNG", pl: true) in
 #ac("AIS") 20/31 version 3.0 from 2024 @ais2031. The #ac("ESDM") provides
-configurations for the NTG.1 seeding strategy and for the classes DRG.3 and
-DRG.4. Appendix @sec:ais2031-requirements maps every
-requirement of NTG.1, DRG.3, DRG.4 and DRT.1 to the part of the #ac("ESDM") that
-meets it.
+configurations for the classes NTG.1, DRG.3 and DRG.4. Appendix
+@sec:ais2031-requirements maps every requirement of NTG.1, DRG.3, DRG.4 and
+DRT.1 to the part of the #ac("ESDM") that meets it.
 
 All #ac("DRNG", pl: true) of the #ac("ESDM") are characterized as
 algorithmically compliant with DRG.3, since they all provide enhanced
 backward secrecy (DRG.3.7) and use cryptographic primitives for the state
 transition, a one-way function, and for the output generation (DRG.3.9): the
-#ac("SP") 800-90A
-@sp80090a Hash
-#ac("DRBG") with a SHA-512 core of the builtin crypto backend, the ChaCha20
+#ac("SP") 800-90A @sp80090a Hash #ac("DRBG") with a SHA-512 core of the
+builtin crypto backend, the ChaCha20
 #ac("DRNG") documented in section @sec:chacha20, the #ac("SP") 800-90A
 #ac("DRBG", pl: true) of the OpenSSL, Botan and GnuTLS backends, the
 #ac("XDRBG") with SHAKE256 of leancrypto and the ChaCha20 #ac("DRNG") of Botan
@@ -921,52 +937,38 @@ identical to the self test of the #ac("ESDM") in
 
 NTG.1 compliant operation requires the configuration of this section. It
 may be combined with the #ac("SP") 800-90B and #ac("SP") 800-90C configurations.
-With `es_jent_ntg1` and `ais2031_ntg1` combined, however, the Jitter #acs("RNG")
-alone brings a #ac("DRNG") to the fully seeded level once it has delivered 240 bits
-of entropy, without the #ac("ESDM") checking the 384 bits the #ac("SP") 800-90C
+With `es_jent_ntg1`, however, the Jitter #acs("RNG") alone brings a
+#ac("DRNG") to the fully seeded level once it has delivered 240 bits of
+entropy, without the #ac("ESDM") checking the 384 bits the #ac("SP") 800-90C
 configuration requires for the initial seed (`esdm_fully_seeded`). In
 combination with the #ac("SP") 800-90C configuration, the entropy rate of the
-Jitter #acs("RNG") must therefore let it deliver the full seed – its default rate
-does.
+Jitter #acs("RNG") must therefore allow it to deliver the full seed, which
+its default rate does.
 
 For #ac("AIS") 20/31 version 3.0 (2024), these compile-time settings must be
 observed:
 
-- The #ac("ESDM") compile-time option `ais2031_ntg1` or the meson configuration
-  option `es_jent_ntg1` must be enabled.
+- The meson configuration option `es_jent_ntg1` must be enabled. It operates
+  the Jitter #acs("RNG") in its own NTG.1 mode, which requires the Jitter
+  #acs("RNG") library version 3.7.0 or later with support for secure memory.
+  Such a Jitter #acs("RNG") is NTG.1 conformant on its own: it applies the
+  start-up rule of two noise sources with 240 bits of entropy each internally.
+  It is the only way to NTG.1 with the #ac("ESDM"). A DRG.3 can only be seeded from an NTG.1: no
+  entropy source that is not an NTG.1, alone or combined with others,
+  substitutes for one.
 
-- With `ais2031_ntg1`, the #ac("ESDM") must have access to two entropy sources
-  that can deliver 240 bits of entropy each for the initial seeding of a
-  #ac("DRNG") (NTG.1.4) – after it, one entropy source suffices (#ac("AIS")
-  20/31 par. 463). For example, the
-  interrupt entropy source can deliver 256 bits of entropy. The Jitter
-  #acs("RNG") entropy source delivers 240 bits of entropy in one collection
-  when the #ac("ESDM")
-  is compiled with the meson configuration option `es_jent_entropy_rate=240` or
-  a larger value, such as its default of 256; with a smaller value above
-  zero it reaches them over several collections of one seeding, as every
-  entropy source does (section @sec:seed-levels). Section
+- The Jitter #acs("RNG") must deliver 240 bits of entropy for the initial
+  seeding of a #ac("DRNG") (NTG.1.4); afterwards, any entropy source suffices
+  (#ac("AIS") 20/31 par. 463). Its entropy adds up over the collections
+  of that seeding, and one collection suffices: the
+  build requires the meson configuration option `es_jent_entropy_rate` at
+  its default of 256 with `es_jent_ntg1` (section @sec:seed-levels). Section
   @sec:jent-entropy gives the Jitter #acs("RNG") entropy rate.
 
-- Alternatively, `es_jent_ntg1` alone operates the Jitter #acs("RNG") in its own
-  NTG.1 mode, which requires the Jitter #acs("RNG") library version 3.7.0 or
-  later with support for secure memory. Such a Jitter #acs("RNG") is NTG.1
-  conformant on its own: it applies the start-up rule of two noise sources with
-  240 bits each internally, so no second entropy source is needed.
-
-#par(first-line-indent: 0pt)[These requirements apply to the runtime
-configuration:]
-
-- The two entropy sources credited for the start-up employ different
-  principles to provide randomness (NTG.1.4), e.g. interrupt timing and the
-  execution timing of the Jitter #acs("RNG"). The #ac("ESDM") does not check
-  this: it is the duty of the administrator.
-
-- When the interrupt or scheduler entropy source of the kernel module
-  `esdm_es` is credited, boot the kernel with `fips=1`: only then does the
-  module run its #ac("SP") 800-90B health tests (section @sec:health-tests). The
-  #acs("eBPF")-based sources run theirs in an `ais2031_ntg1` build, the Jitter
-  #acs("RNG") also with `es_jent_ntg1`.
+- For an NTG.1 claim that rests on the Jitter #acs("RNG") alone, the entropy
+  rate of every other entropy source must be 0 (section @sec:example-ntg1):
+  the #ac("ESDM") applies the rule above to the initial seeding only and
+  counts every credited entropy source afterwards (section @sec:ntg1-pr).
 
 #par(first-line-indent: 0pt)[To verify the NTG.1 compliance, check that the
 status lists "NTG.1(2024)" (section @sec:examples). Only the interfaces of the
@@ -974,14 +976,14 @@ prediction resistance path deliver NTG.1 output (table @tab:path-classes):
 NTG.1.5 requires an estimated min-entropy per internal random number bit of
 at least a value assigned from 0.98 to $1 - 2^(-32)$ @ais2031, and NTG.1.2
 forbids generating more bits than the entropy counter indicates: only output
-backed by as much fresh entropy meets both. The
-other paths deliver #ac("DRNG") output seeded by the NTG.1 entropy sources.]
+backed by an equal amount of fresh entropy meets both. The other paths
+deliver #ac("DRNG") output seeded by the NTG.1 entropy sources.]
 
 === NTG.1 of the Prediction Resistance Path <sec:ntg1-pr>
 
 With `es_jent_ntg1`, the Jitter #acs("RNG") is an NTG.1 #ac("RNG") by itself. The
 prediction resistance path of the #ac("ESDM") adds a second conditioning stage
-behind it and keeps every NTG.1 property (figure @fig:ntg1-pr):
+behind it and preserves every NTG.1 property (figure @fig:ntg1-pr):
 
 + The NTG.1 mode of the Jitter #acs("RNG") implies its #ac("FIPS") mode. Its two
   noise sources, the timing of memory accesses and of the SHA-3 hash loop, each
@@ -996,9 +998,8 @@ behind it and keeps every NTG.1 property (figure @fig:ntg1-pr):
 + The #ac("ESDM") credits the Jitter #acs("RNG") at `es_jent_entropy_rate`, 256
   bits per 256 bits by default. Before every chunk of the prediction resistance
   path, it reseeds the #ac("DRNG") with fresh entropy and generates no more
-  bits than the reseed brought (section @sec:components gives the bound;
-  NTG.1.2, NTG.1.5). The
-  #ac("DRNG") is a DRG.3 #ac("DRNG") (NTG.1.3).
+  bits than the reseed provided (section @sec:components gives the bound;
+  NTG.1.2, NTG.1.5). The #ac("DRNG") is a DRG.3 #ac("DRNG") (NTG.1.3).
 
 #figure(
   image("../figures/ntg1-jitter-pr.svg", width: 55%),
@@ -1008,17 +1009,17 @@ behind it and keeps every NTG.1 property (figure @fig:ntg1-pr):
 ) <fig:ntg1-pr>
 
 This second stage is a conditioning outside of the entropy source: it
-compresses the entropy of the
-Jitter #acs("RNG") into output that is no longer, and it adds a second
-post-processing stage with memory. It is not the external conditioning
-function of #ac("SP") 800-90C section 3.2, which is a vetted function ahead
-of the #ac("DRBG")\; in the terms of #ac("SP") 800-90C the stage is the
-#ac("DRBG") of the construction, reseeded from the entropy source.
-#ac("AIS", cap: true) 20/31 asks an NTG.1 #ac("RNG") with several entropy
-pools to keep their entropy counters consistent (par. 459 on NTG.1.2): the
-Jitter #acs("RNG") outputs no more bits than its entropy, and the #ac("ESDM")
-no more than it was credited. No NTG.1 requirement rests on the
-#ac("ESDM") alone, and the #ac("ESDM") keeps each of them. The output of the
+compresses the entropy of the Jitter #acs("RNG") into output of no greater
+length, and it adds a second post-processing stage with memory. It is not
+the external conditioning function of #ac("SP") 800-90C section 3.2, which
+is a vetted function ahead of the #ac("DRBG")\; in the terms of #ac("SP")
+800-90C the stage is the #ac("DRBG") of the construction, reseeded from the
+entropy source.
+#ac("AIS", cap: true) 20/31 stipulates that an NTG.1 #ac("RNG") with several
+entropy pools keeps their entropy counters consistent (par. 459 on NTG.1.2):
+the Jitter #acs("RNG") outputs no more bits than its entropy, and the
+#ac("ESDM") no more than it was credited. No NTG.1 requirement rests on the
+#ac("ESDM") alone, and the #ac("ESDM") preserves each of them. The output of the
 prediction resistance path is therefore NTG.1 output; the full and plain paths
 generate more output than entropy and deliver DRG.3 output seeded by the NTG.1
 #ac("RNG") (section @sec:drg3-drg4).
@@ -1033,6 +1034,202 @@ prediction resistance, as the Jitter #acs("RNG") is a non-physical entropy sourc
 (section @sec:90c-constructions): #ac("SP") 800-90C provides full entropy only
 with RBG3 constructions, which count physical sources alone, while NTG.1 is
 the class of non-physical true #ac("RNG", pl: true).]
+
+=== Reaching NTG.1 with the Jitter RNG <sec:ntg1-jent-steps>
+
+An NTG.1 claim with the Jitter #acs("RNG") rests on three parts: a
+configuration, measurements on the platform and conditions of operation.
+The statements about the library refer to its version 3.7.1, the one the
+#ac("ESDM") is tested with, and to its documentation @jent.
+
+#paragraph[Configuration][The build of the #ac("ESDM") sets:]
+
+- `es_jent=enabled` and `es_jent_ntg1=enabled`, with a Jitter #acs("RNG")
+  library of version 3.7.0 or later that reports secure memory
+  (`jent_secure_memory_supported`). The #ac("ESDM") then allocates every
+  collector with `JENT_NTG1` and `JENT_FORCE_FIPS` (`esdm_jent_flags` in
+  `esdm/esdm_es_jent.c`). Without secure memory the mode is not entered,
+  and the status does not list "NTG.1(2024)".
+- `es_jent_entropy_rate` at its default of 256, which the build requires
+  with `es_jent_ntg1`: one collection delivers the 240 bits of entropy of the
+  start-up rule (section @sec:ntg1-2022).
+- `es_jent_osr`: the #ac("OSR") that the measurements below justify; 3 by
+  default, and at most 20, the largest value the library accepts.
+- `es_jent_max_mem` and `es_jent_hash_loop_count`: the memory size and the
+  hash loop count that the measurements justify; by default the library
+  derives the memory size from the cache sizes. The memory must be at least
+  four times the size of the L1 cache.
+
+#par(first-line-indent: 0pt)[The library itself requires for NTG.1 that
+`JENT_NTG1` is set and that neither `JENT_FORCE_INTERNAL_TIMER` nor
+`JENT_DISABLE_MEMORY_ACCESS` is; the #ac("ESDM") passes neither of the two,
+and the library refuses its internal timer – a counting thread in place of a
+high-resolution clock – for a collector with `JENT_NTG1`.]
+
+#paragraph[What the mode changes][Without `JENT_NTG1`, a time delta covers
+the memory access loop and the hash loop together. With it, the first block
+of a collector stems from the memory access loop alone and the second from
+the hash loop alone, each judged by health tests initialized anew
+(`jent_random_data` of the library); later blocks use both loops. These are
+the two noise sources of NTG.1.4 with 240 bits of entropy each. The health
+tests take
+the cutoffs of the NTG.1 mode: the library then expects 8/#ac("OSR") bits of
+entropy per time delta from each loop on its own instead of 1/#ac("OSR")
+from both together, and its #ac("RCT") with memory applies an eightfold
+safety margin.]
+
+#paragraph[Measurements][The entropy rate is a property of the platform
+and not of the #ac("ESDM"): this document contains no measurement of the
+Jitter #acs("RNG"), and its default rate adopts the assessment of the library
+(section @sec:jent-entropy). For an NTG.1 claim, the library demands
+evidence from the target platform, gathered with the tools in
+`tests/raw-entropy` of its source:]
+
++ Record the raw time deltas for the #ac("SP") 800-90B runtime and restart
+  tests (`recording_userspace`), three times: for the hash loop alone, for
+  the memory access loop alone and for the common behavior.
++ Evaluate them with `processdata_ntg1.sh` (`validation-runtime`,
+  `validation-restart`). Each of the three must show a min-entropy per time
+  delta above 8/#ac("OSR"), in the runtime and in the restart tests; for the
+  restart tests the result is the minimum of the row-wise and the
+  column-wise estimate and that bound.
++ If a rate is too low, search for a memory size and a hash loop count that
+  raise it (`invoke_testing_memloop.sh`, `invoke_testing_hashloop.sh` and
+  the corresponding `processdata` tools), or raise the #ac("OSR"), and set
+  the options of the #ac("ESDM") above accordingly. A platform that needs an
+  #ac("OSR") above 20 cannot be used.
++ Repeat the measurements in the environment of operation, in particular
+  in a #ac("VM") (section @sec:90b-reuse): a hypervisor may trap and emulate
+  the time stamp, which lowers the entropy.
+
+#paragraph[Verification and operation][On the running system, check that
+the status of the #ac("ESDM") lists "NTG.1(2024)" (section @sec:examples)
+and that the status of the library, which `esdm-tool --jent-status` prints,
+shows the NTG.1 mode
+enabled, the internal timer disabled and a memory size of at least four
+times the L1 cache. The library must not be used after a permanent health
+test failure: the #ac("ESDM") then credits the Jitter #acs("RNG") with
+nothing (section @sec:jent-entropy), and no further #ac("DRNG") becomes fully
+seeded. A #ac("DRNG") that is fully seeded keeps serving within its reseeding
+limits, and the status
+still lists "NTG.1(2024)": the flag reports the build and not the state of
+the Jitter #acs("RNG"). Only the interfaces of the prediction resistance path
+deliver NTG.1 output, and only when no other entropy source is credited
+(section @sec:ntg1-2022). The conditions of
+operation are those of section @sec:ntg1-jent-431.]
+
+=== Attack Paths and Security Boundary of the Jitter RNG <sec:ntg1-jent-431>
+
+#ac("AIS") 20/31 names risks particular to non-physical true #ac("RNG",
+pl: true) and demands a security boundary for them (par. 431 and 432
+@ais2031). This section states how the Jitter #acs("RNG") inside the
+#ac("ESDM") answers both. The statements on the entropy are those of the
+assessment of the library @jent and of the measurements of section
+@sec:ntg1-jent-steps; the certification body decides whether they suffice.
+
+#requirement(title: [AIS 20/31 par. 431, example 1])[A software
+implementation is not secure against an adversary with full system access,
+in particular with read access to the internal state. An adversary with a
+lower access level can try to monitor the noise sources, e.g. by coarse time
+measurements, or to generate predictable raw random numbers, e.g. by running
+an unprivileged process on the same #ac("CPU") core.]
+
+- Full system access is outside the attacker model: the kernel, the
+  hypervisor, root and the user of the daemons are trusted (AS-PLATFORM and
+  AS-USER of section @sec:attacker-model).
+- Monitoring: the raw random numbers are time deltas that the library
+  measures around its own code and inserts into its hash state at once. They
+  exist only in the process `esdm-server`, in memory that `JENT_NTG1`
+  requires to be secure memory – wiped on release and, where the platform
+  offers it, locked and excluded from core dumps. The #ac("ESDM") has no
+  interface that returns them. An unprivileged process therefore observes at
+  most when and how long the server collects, e.g. through the duration of a
+  request. Such a measurement covers hundreds of time deltas at once and
+  resolves none of them; that the single delta keeps its entropy against
+  this observer is a claim of the assessment of the library, at the worst
+  case rate of 8/#ac("OSR") bits that the measurements must confirm.
+- Influence from the same core: an unprivileged process (AT-LOCAL of table
+  @tab:attackers) can load the core and its caches and thereby shift the
+  execution times, but it cannot set a time stamp. The health tests judge
+  every time delta: the stuck test rejects a delta whose first, second or
+  third difference is zero, and the #ac("RCT"), the #ac("APT") and the
+  #ac("RCT") with memory count such events against cutoffs derived from the
+  claimed rate. A collection that fails them delivers no block, and a
+  permanent failure ends the credit. Load that makes the timing more regular
+  without tripping the tests is the case the measurements have to cover:
+  record them also under the load expected in operation.
+
+#requirement(title: [AIS 20/31 par. 431, example 2])[An adversary may
+connect a malicious device that generates predictable events, e.g. keyboard
+and mouse events or network traffic.]
+
+The Jitter #acs("RNG") uses no events of devices: its only input is the time
+stamp taken around its own memory accesses and hash computations. A device
+that raises interrupts shifts execution times as the process of example 1
+does and is answered in the same way. The entropy sources of the
+#ac("ESDM") that do use events – interrupts, scheduler – are not part of the
+NTG.1 claim.
+
+#requirement(title: [AIS 20/31 par. 431, example 3])[A software
+implementation may be operated in an environment for which it was not
+intended: on a #ac("CPU") where instructions behave differently, in a
+#ac("VM"), or where none or only a subset of the noise sources is present.]
+
+- Another #ac("CPU"): the library tests the platform at every start of the
+  #ac("ESDM") (`jent_entropy_init_ex`). It fails when the clock is missing,
+  too coarse to separate two successive measurements or not monotonic, when
+  the time deltas share a common divisor that leaves too little variation
+  (#ac("GCD") analysis), when more than 90 % of the deltas are stuck or when
+  a health test fails. The #ac("ESDM") then does not use the entropy source,
+  and an NTG.1 build never reaches the fully seeded level. A start-up test shows that the mechanism works, not the
+  rate: a new platform needs the measurements of section
+  @sec:ntg1-jent-steps.
+- #ac("VM"): the same tests run in the guest, and the measurements must be
+  repeated there (sections @sec:90b-reuse and @sec:vm-entropy). A hypervisor
+  that emulates the time stamp is the known cause of a lower rate.
+- Subset of the noise sources: the NTG.1 mode demands both of its noise
+  sources separately (section @sec:ntg1-jent-steps), the #ac("ESDM") never
+  disables the memory access, and the library refuses the internal timer in
+  this mode. A build option cannot silently remove one of them: without
+  `es_jent_ntg1` or without secure memory, the status does not list
+  "NTG.1(2024)".
+
+#requirement(title: [AIS 20/31 par. 432])[The security boundary must be
+specified precisely, in order to determine the attack vectors and to state
+the necessary operational conditions, e.g. the privileges of the adversary.
+Non-physical true #ac("RNG", pl: true) usually have more and stronger
+operational requirements than physical ones, and the attacker should not
+have root privileges.]
+
+#paragraph[Boundary][The Jitter #acs("RNG") is a library linked into
+`esdm-server`. Its state, its raw random numbers and its output exist in the
+address space of that process only, the security domain D-SERVER (section
+@sec:security-domains); the output leaves it only as part of a seed, through
+the conditioning and the #ac("DRNG") of the #ac("ESDM") (figure
+@fig:ntg1-pr). The noise itself originates outside the process, in the
+#ac("CPU"), its caches and memory and its clock, and under a hypervisor in
+the virtual counterparts: these belong to the trusted platform. The measures
+that keep the boundary are those of chapter @sec:hardening: secrets in
+memory (section @sec:secrets), the privilege drop and the namespaces
+(section @sec:isolation) and the systemd sandbox (section
+@sec:systemd-sandbox).]
+
+#paragraph[Operational conditions][The claim holds under these conditions,
+which the operator has to meet:]
+
+- The attacker has neither root privileges nor the user of the daemons; the
+  daemons run as a user that nothing else uses (option `--username`, section
+  @sec:usage-hardening). The default user `nobody` does not meet this.
+- The kernel, the hardware and the hypervisor are trusted and no physical
+  attack takes place (AS-PLATFORM, AS-PHYSICAL).
+- The platform and the environment are those of the measurements: the same
+  #ac("CPU") model, the same clock source, the same hypervisor and its
+  configuration of the time stamp, and the load covered by them.
+- The configuration is the one of section @sec:ntg1-jent-steps, and the
+  status is checked after the installation and after every update of the
+  library or the platform.
+- A permanent health test failure is treated as a failure of the platform:
+  the cause is investigated before the system is used again.
 
 === DRG.3 / DRG.4 (AIS 20/31 3.0 2024) Compliant Configuration <sec:drg3-drg4>
 
@@ -1049,17 +1246,17 @@ combined with the NTG.1 configuration of section @sec:ntg1-2022:
   compliance.
 
 - `ais2031_drg4`: DRG.4 includes the requirements of DRG.3 (#ac("AIS") 20/31
-  par. 224), so the #ac("ESDM") applies the
-  oversampling of the entropy sources of `ais2031_drg3`. In addition, the
-  #ac("ESDM") caps the request size based reseeding limits to the values
-  DRG.4.10 requires: a #ac("DRNG") instance starts no request after it has generated
-  $2^17$ bits without a successful reseed – it completes a request started
-  before, as par. 239 permits, in generate operations of $2^19$ bits at most,
-  the bound of DRG.4.2 – and attempts a reseed
-  after three quarters of that limit. The #ac("ESDM") keeps smaller values
-  configured with the meson configuration options `drng_reseed_threshold_bits`
-  and `drng_max_reseed_bits`. As such a build applies everything the `sp80090c`
-  option does, it also claims #ac("SP") 800-90C compliance.
+  par. 224), so the #ac("ESDM") applies the oversampling of the entropy
+  sources of `ais2031_drg3`. In addition, the #ac("ESDM") caps the request
+  size based reseeding limits to the values DRG.4.10 requires: a #ac("DRNG")
+  instance starts no request after it has generated $2^17$ bits without a
+  successful reseed – it completes a request started before, as par. 239
+  permits, in generate operations of $2^19$ bits at most, the bound of
+  DRG.4.2 – and attempts a reseed after three quarters of that limit. The
+  #ac("ESDM") retains smaller values configured with the meson configuration
+  options `drng_reseed_threshold_bits` and `drng_max_reseed_bits`. As such a
+  build applies everything the `sp80090c` option does, it also claims
+  #ac("SP") 800-90C compliance.
 
 #par(first-line-indent: 0pt)[The #ac("DRNG") provides enhanced backward
 secrecy (section @sec:ais2031). The classes differ in what they
@@ -1069,40 +1266,42 @@ require of the seed material @ais2031:]
   #ac("RNG"), of a physical or non-physical true #ac("RNG") with an assigned
   min-entropy per bit, or of a DRG.4 #ac("DRNG")\; DRG.3.4 requires an initial
   effective internal state of at least 240 bits of min-entropy after the
-  seeding and after every reseeding. Built with `ais2031_ntg1` or
-  `es_jent_ntg1` in addition, the entropy sources of the #ac("ESDM") form
-  an NTG.1 seed source, for which #ac("AIS") 20/31 par. 1006 names conditions
-  that are simple to check. Without these options, the selection is the true
-  #ac("RNG") with an assigned min-entropy per bit: the applicant then gives
-  the evidence for the entropy of every credited entropy source. The initial
-  seed carries 384 bits – with `ais2031_ntg1` 240 bits from each of two
-  entropy sources or from the Jitter #acs("RNG") in its NTG.1 mode (section
-  @sec:ntg1-2022) – and a successful reseed at least 256 bits (section
-  @sec:sp80090c).
+  seeding and after every reseeding. Built with `es_jent_ntg1` in addition,
+  the entropy sources of the #ac("ESDM") form an NTG.1 seed source, for which
+  #ac("AIS") 20/31 par. 1006 names conditions that are simple to check.
+  Without this option, the selection is the true #ac("RNG") with an
+  assigned min-entropy per bit: the applicant then provides the evidence for
+  the entropy of every credited entropy source. The initial seed carries 384
+  bits of entropy – with `es_jent_ntg1` 240 bits from the Jitter #acs("RNG")
+  in its
+  NTG.1 mode (section @sec:ntg1-2022) – and a successful reseed at least 256
+  bits (section @sec:sp80090c).
 
 - DRG.4.1 admits a PTG.2 or PTG.3 #ac("RNG") or another physical true
   #ac("RNG") with an assigned entropy per bit, and neither a non-physical true
   #ac("RNG") nor a #ac("DRNG") (par. 228): an `ais2031_drg4` build claims
   DRG.4 only when no entropy but that of physical sources is credited (section
   @sec:physical-es). DRG.4.4 and DRG.4.10 require the 240 bits of
-  min-entropy of these sources after every seeding and reseeding.
+  min-entropy of these sources after every seeding and reseeding. NTG.1 has
+  nothing to do with DRG.4: `es_jent_ntg1` may be combined with
+  `ais2031_drg4`, if desired, for the reseeding limits, but a DRG.4 cannot be
+  reached with an NTG.1 seed.
 
 #par(first-line-indent: 0pt)[To verify the DRG.3 or DRG.4 compliance,
-check that the status lists DRG.3, and for DRG.4 also DRG.4 (section
-@sec:examples) – the flag DRG.4 says that the reseeding limits are applied,
-not which sources are credited.]
+check that the status lists DRG.3 and for DRG.4 also DRG.4 (section
+@sec:examples) – the flag DRG.4 indicates that the reseeding limits are
+applied, not which sources are credited.]
 
 === DRG.4 / PTG.3 Compliant Configuration <sec:drg4-ptg3>
 
 The #ac("ESDM") allows a configuration for the requirements of DRG.4 and,
 on its prediction resistance path, of PTG.3 of #ac("AIS") 20/31 version 3.0
-@ais2031. This configuration credits no
-entropy source except one that provides the data of a PTG.2 entropy
-source. For example, an rngd can access a smart card that provides a PTG.2
-entropy source, or the external entropy source providers `esdm-es-pkcs11`
-or `esdm-es-pcsc` can serve such a smart card. All other entropy sources
-are then credited with no entropy by the compile-time configuration below;
-they may stay enabled.
+@ais2031. This configuration credits no entropy source except one that
+provides the data of a PTG.2 entropy source. For example, an rngd can access
+a smart card that provides a PTG.2 entropy source, or the external entropy
+source providers `esdm-es-pkcs11` or `esdm-es-pcsc` can serve such a smart
+card. All other entropy sources are then credited with no entropy by the
+compile-time configuration below; they may remain enabled.
 
 PTG.3 is the class of hybrid physical #ac("RNG", pl: true): intermediate
 random numbers of a PTG.2 #ac("RNG") (PTG.3.3) enter a cryptographic
@@ -1126,8 +1325,9 @@ applied:
   entropy source with no entropy:
 
   - interrupt and scheduler entropy sources and #acs("eBPF")-based interrupt
-    and scheduler entropy sources: `es_irq_entropy_rate=0`, `es_sched_entropy_rate=0`,
-    `es_irq_ebpf_entropy_rate=0` and `es_sched_ebpf_entropy_rate=0`;
+    and scheduler entropy sources: `es_irq_entropy_rate=0`,
+    `es_sched_entropy_rate=0`, `es_irq_ebpf_entropy_rate=0` and
+    `es_sched_ebpf_entropy_rate=0`;
 
   - Jitter #acs("RNG") and kernel Jitter #acs("RNG") entropy sources:
     `es_jent_entropy_rate=0` and `es_jent_kernel_entropy_rate=0`;
@@ -1141,7 +1341,7 @@ applied:
 One requirement applies to the runtime configuration. The PTG.2 entropy
 source delivers its entropy to the #ac("ESDM") via the
 `esdm_rpcc_rnd_add_entropy` #ac("RPC") #ac("API") call, the `/dev/random`
-#ac("IOCTL") `RNDADDENTROPY`, or as the external entropy source.
+#ac("IOCTL") `RNDADDENTROPY` or as the external entropy source.
 
 #par(first-line-indent: 0pt)[To verify the configuration, check that the
 status lists DRG.3 and DRG.4 (section @sec:drg3-drg4) and reports an entropy
@@ -1155,9 +1355,9 @@ as a PTG.2 or PTG.3 #ac("RNG")\; a non-physical true #ac("RNG") does not qualify
 (#ac("AIS") 20/31 par. 228 @ais2031). DRG.3.1, NTG.1 and the RBG2(NP)
 construction of #ac("SP") 800-90C accept either kind; the RBG2(P) and RBG3
 constructions count physical entropy sources only (section
-@sec:90c-constructions). The entropy
-sources of the #ac("ESDM") are of the following kinds; the rate is the default
-of the meson option, in bits of entropy per 256 bits of data:
+@sec:90c-constructions). The entropy sources of the #ac("ESDM") are of the
+following kinds; the rate is the default of the meson option, in bits of
+entropy per 256 bits of data:
 
 #figure(
   table(columns: (1.5fr, 1.7fr, 1.1fr, 1fr),
@@ -1187,12 +1387,13 @@ of the meson option, in bits of entropy per 256 bits of data:
 ) <tab:physical-es>
 
 With the default rates, the #ac("ESDM") credits mostly non-physical sources –
-the #ac("CPU") contributes 8 of every 256 bits. An `ais2031_drg4` build claims
+the #ac("CPU") is credited with 8 bits per 256 bits of data.
+An `ais2031_drg4` build claims
 DRG.4 only when the entropy of every seed and reseed is credited to physical
 sources alone: set the rates of all non-physical sources to 0, as section
 @sec:drg4-ptg3 lists, and credit a physical source at the rate its
-assessment gives. The non-physical sources may stay enabled: they add data
-without being relied on.
+assessment gives. The non-physical sources may remain enabled: they
+contribute data without being relied upon.
 
 === DRNG Trees: DRT.1 <sec:drt1>
 
@@ -1218,8 +1419,8 @@ The functionality class DRT.1 defines requirements for trees of
   implemented and operated inside the same security boundary (DRT.1.2).
 
 #par(first-line-indent: 0pt)[The #ac("ESDM") serves as the initial randomness
-source of such trees: built with `ais2031_ntg1` or `es_jent_ntg1`, its
-prediction resistance path delivers NTG.1 output. A #ac("DRNG") seeded from it
+source of such trees: built with `es_jent_ntg1`, its prediction resistance
+path delivers NTG.1 output. A #ac("DRNG") seeded from it
 is the root of its tree and may be reseeded from it again, for example:]
 
 - a #ac("DRNG") of the caller seeded with `getrandom(2)` and `GRND_RANDOM` or
@@ -1234,9 +1435,9 @@ is the root of its tree and may be reseeded from it again, for example:]
 min-entropy in the effective internal state of the root after its seeding.
 Seed a root with at least 256 bits – 32 bytes – of that output, which carry
 at least $256 dot 0.98 > 250$ bits of min-entropy by NTG.1.5, as in this
-sketch of a #ac("DRNG") of the caller; with
-the #ac("RPC") client, nothing falls back to the kernel #ac("RNG") while the
-#ac("ESDM") server cannot be reached:]
+sketch of a #ac("DRNG") of the caller; with the #ac("RPC") client, no request
+falls back to the kernel #ac("RNG") while the #ac("ESDM") server cannot be
+reached:]
 
 ```c
 #include <esdm/esdm_rpc_client.h>
@@ -1262,14 +1463,13 @@ static int seed_root(struct my_drng *drng)
 through `libesdm-getrandom.so` serves the same path, but falls back to the
 kernel #ac("RNG") while the #ac("ESDM") server cannot be reached. Appendix
 @sec:ais2031-requirements maps all requirements of DRT.1.
-`esdm-kernel-seeder` uses this path in an `ais2031_ntg1` or `es_jent_ntg1`
-build as well. The full and plain paths do
-not serve as the seed source of a DRT.1 tree: they are served by whichever
-#ac("DRNG") instance of the #ac("ESDM") is free (section @sec:numa). A
-#ac("DRNG") seeded from them would have one instance as its seed predecessor and
-be reseeded from others, which DRT.1.9 does not admit: they are not
-siblings of the seed predecessor, as each instance
-is seeded by the entropy sources, not by a common #ac("DRNG").]
+`esdm-kernel-seeder` uses this path in an `es_jent_ntg1` build as well. The
+full and plain paths do not serve as the seed source of a DRT.1 tree: they
+are served by any free #ac("DRNG") instance of the #ac("ESDM") (section
+@sec:numa). A #ac("DRNG") seeded from them would have one instance as its
+seed predecessor and be reseeded from others, which DRT.1.9 does not admit:
+they are not siblings of the seed predecessor, as each instance is seeded by
+the entropy sources, not by a common #ac("DRNG").]
 
 == Host and Guest <sec:host-guest>
 
@@ -1304,8 +1504,8 @@ sources does, and it explains what to check in a guest:
   is the case of the #ac("CPU") instructions and of a #ac("TPM").
 
 - A noise source implemented in software that needs support from the
-  hardware is the one most affected. The entropy sources that time events
-  belong here: they need a high-resolution timestamp, and the hypervisor
+  hardware is affected most. The entropy sources that time events belong to
+  this kind: they need a high-resolution timestamp, and the hypervisor
   decides whether the guest reads it from the hardware or receives an emulated
   one. The study finds that the changed timing of a guest does not by itself
   lower the entropy of such a source, as long as the timestamp keeps its
@@ -1316,10 +1516,10 @@ sources does, and it explains what to check in a guest:
   after boot than a system without hypervisor.
 
 - State that a hypervisor duplicates – by a snapshot, a clone, a backup that
-  is restored, or a migration that leaves two copies – is entropy lost: one
+  is restored or a migration that leaves two copies – loses its entropy: one
   copy predicts the other.
 
-#par(first-line-indent: 0pt)[Table @tab:vm-guidance turns this into what the
+#par(first-line-indent: 0pt)[Table @tab:vm-guidance derives from this what the
 operator of a guest with the #ac("ESDM") checks and configures. The appendix
 of the study holds a questionnaire for a hypervisor it does not cover.]
 
@@ -1349,24 +1549,25 @@ of the study holds a questionnaire for a hypervisor it does not cover.]
       @sec:measurement-limits)],
     [Idle and headless guests], [Do not rely on the interrupt or scheduler
       entropy source alone. Keep an entropy source that delivers on request
-      credited: the Jitter #acs("RNG"), or entropy of the host over
+      credited: the Jitter #acs("RNG") or entropy of the host over
       virtio-rng], [An idle guest has few events: the guest of section
       @sec:kvm-measurements received 1.6 device interrupts per second, and
-      256 bits take 768 timestamps with the default oversampling rate],
+      256 bits of entropy take 768 timestamps with the default oversampling
+      rate],
     [Health tests], [Boot the guest with `fips=1` if it credits the interrupt
       or scheduler entropy source of the kernel module], [Without it, only
       the stuck test guards the timestamps, and a timer that the hypervisor
-      degrades at runtime goes unnoticed (section @sec:health-tests)],
+      degrades at runtime remains undetected (section @sec:health-tests)],
     [#ac("CPU") instruction], [Credit it only if the hypervisor passes the
       instruction through to the physical #ac("CPU"), and then at the rate
-      its assessment supports], [The #ac("ESDM") cannot tell a trapped and
-      emulated instruction from the real one],
+      its assessment supports], [The #ac("ESDM") cannot distinguish a trapped
+      and emulated instruction from the real one],
     [Entropy from the host], [Feed virtio-rng from the #ac("ESDM") of the
       host and credit the #ac("HWRAND") entropy source in the guest (below).
       Credit it only when host and guest have the same operator], [The
       hypervisor is trusted in any case (section @sec:attacker-model), so the
-      host is the one place that has entropy for a guest right after its
-      boot],
+      host is the only place that holds entropy for a guest immediately after
+      its boot],
     [Services at boot], [Order the services that need keys after
       `esdm-wait-until-fully-seeded.service` (section @sec:usage-boot-gate)],
       [A guest reaches the fully seeded level later than a system with
@@ -1380,13 +1581,15 @@ of the study holds a questionnaire for a hypervisor it does not cover.]
       state of every #ac("DRNG") instance and pool. Without the notification,
       two guests deliver the same random numbers until their next reseed],
     [Backups and migration], [Protect the image of a running guest like the
-      keys it will generate. After a migration, make sure that only one copy
+      keys it will generate. After a migration, ensure that only one copy
       continues], [The image holds the state from which the output can be
       predicted. A migration moves the state; two running copies are a clone],
   )
 }
 , caption: [Entropy in a virtual machine: what to check and to configure])
 <tab:vm-guidance>
+
+=== Compliance Claims Across Host and Guest <sec:host-guest-claims>
 
 #paragraph[DRT.1 across host and guest][The #ac("ESDM") claims DRT.1 for a tree
 spanning a host and its guests when one operator runs them within one
@@ -1396,7 +1599,7 @@ virtio-rng, which are the roots of the tree; the consumers in the guest are
 their children, seeded as section @sec:drt1 describes (figure
 @fig:drt1-host-guest).]
 
-- Host: build with `ais2031_ntg1` or `es_jent_ntg1` and feed virtio-rng
+- Host: build with `es_jent_ntg1` and feed virtio-rng
   from `/dev/esdm_pr` of `esdm_cdev`, which always serves the prediction
   resistance path and never falls back to the kernel #ac("RNG"). QEMU and Cloud
   Hypervisor read it directly:
@@ -1412,8 +1615,8 @@ their children, seeded as section @sec:drt1 describes (figure
   reported readable, and aborts on any error but `EAGAIN`
   (`backends/rng-random.c` @qemu-rng-random): `/dev/esdm_pr` answers such
   a read with data or `EAGAIN` only, also while the #ac("ESDM") server cannot be
-  reached. QEMU can do without `esdm_cdev` as well: its backend `rng-egd`
-  speaks #ac("EGD") to the prediction resistance socket (section
+  reached. QEMU also operates without `esdm_cdev`: its backend `rng-egd`
+  uses the #ac("EGD") protocol on the prediction resistance socket (section
   @sec:usage-egd-pr).
 
   ```sh
@@ -1424,13 +1627,13 @@ their children, seeded as section @sec:drt1 describes (figure
   ```
 
   `/dev/esdm_random`, `/dev/random` and Cloud Hypervisor's default
-  `/dev/urandom` @cloud-hypervisor-device-model serve the full or plain path, which does not seed a DRT.1
-  tree.
+  `/dev/urandom` @cloud-hypervisor-device-model serve the full or plain path,
+  which does not seed a DRT.1 tree.
 
 - Guest: credit the #ac("HWRAND") entropy source with the entropy the host
   delivers, `es_hwrand_entropy_rate=256`, and no other source, so that only
   data of the host brings a guest #ac("DRNG") to the fully seeded level. The
-  sources of the guest may stay enabled without credit.
+  sources of the guest may remain enabled without credit.
 
 // After the list and not before it: a float that lands inside a list item
 // broken over two pages makes Typst 0.15 fail to close the PDF tags.
@@ -1441,14 +1644,13 @@ their children, seeded as section @sec:drt1 describes (figure
 
 #par(first-line-indent: 0pt)[#ac("SP", cap: true) 800-90C is ambiguous here: its
 appendix A.3.3 accepts seed material that a #ac("DRBG") in a virtual machine
-obtains from the hypervisor or the host of the same physical system, while its
-definition of a computing platform in its glossary
-excludes components that communicate with the operating system through a
-peripheral bus or a network, physical or virtual – and virtio-rng is a
-device on a virtual bus. The
-#ac("ESDM") therefore claims no #ac("SP") 800-90C #ac("DRBG") tree across host
-and guest, and no #ac("FIPS") 140-3 or #ac("SP") 800-90C claim of the host
-carries into the guest.]
+obtains from the hypervisor or the host of the same physical system, while
+the definition of a computing platform in its glossary excludes components
+that communicate with the operating system through a peripheral bus or a
+network, physical or virtual – and virtio-rng is a device on a virtual bus.
+The #ac("ESDM") therefore claims no #ac("SP") 800-90C #ac("DRBG") tree across
+host and guest, and no #ac("FIPS") 140-3 or #ac("SP") 800-90C claim of the
+host extends to the guest.]
 
 #paragraph[DRG.4 in a guest][DRG.4 needs a physical source in the guest: a
 #ac("CPU") instruction the hypervisor passes through, assessed and credited as
@@ -1457,19 +1659,22 @@ section @sec:physical-es describes. virtio-rng and a vTPM do not qualify.]
 == Worked Examples <sec:examples>
 
 Each example gives the build, the runtime settings, the line of
-`esdm-tool --status` that proves the configuration, and the interfaces that
-then deliver the class; figure @fig:options summarizes them. The status
+`esdm-tool --status` that proves the configuration and the interfaces that
+then deliver the class. Figure @fig:options summarizes them. The status
 lists the standards in the order #ac("FIPS") 140, DRG.3, DRG.4, SP800-90C,
-NTG.1(2011), NTG.1(2024); "NTG.1(2011)" appears in every build, and a flag
+NTG.1(2011), NTG.1(2024). "NTG.1(2011)" appears in every build. A flag
 reports the build and the mode, not the class (table @tab:status-flags): the
-entropy rates in the same status are part of the proof. The checks
-`config_*` of the flake build these configurations and run the test suite
-in them. Each check sets the options of its example – for #ac("SP") 800-90C
-and #ac("FIPS") 140-3 in addition the entropy rates of section
-@sec:90c-config – and leaves every other option that selects a #ac("DRNG")
-or credits an entropy source at its default (table @tab:config-checks);
-section @sec:test-gaps states their limits, among them that no check
-compares the status line.
+entropy rates in the same status are part of the proof.
+
+The checks `config_*` of the flake build these configurations and run the
+test suite in them (table @tab:config-checks). A check sets the options of
+its example, the entropy rates included. The checks `config_sp80090c` and
+`config_fips140` set `sp80090c` or `fips140` and in addition the entropy
+rates of section @sec:90c-config. The check `config_drg3` has no example: it
+sets `ais2031_drg3` alone. Every other option that selects a #ac("DRNG") or
+credits an entropy source keeps its default. Section @sec:test-gaps states
+the limits of the checks, among them that no check compares the status
+line.
 
 #figure(
   image("../figures/compliance-options.svg", width: 85%),
@@ -1484,14 +1689,27 @@ $ esdm-tool --status-json | jq -c .standards_compliance   # drg4 + ntg1
 ["DRG.3","DRG.4","SP800-90C","NTG.1(2011)","NTG.1(2024)"]
 ```
 
+The flags follow the build options: this build with `ais2031_drg4` and
+`es_jent_ntg1` applies the reseeding limits of DRG.4 and is no DRG.4, as
+its seed is that of an NTG.1 (section @sec:drg3-drg4).
+
 === NTG.1 <sec:example-ntg1>
 
-Two entropy sources must deliver 240 bits each at start-up. Without the
-kernel module `esdm_es`, the Jitter #acs("RNG") in its NTG.1 mode covers that;
-this mode needs the Jitter #acs("RNG") 3.7.0 or later with secure memory:
+The Jitter #acs("RNG") in its NTG.1 mode must deliver 240 bits of entropy at
+start-up;
+this mode requires the Jitter #acs("RNG") 3.7.0 or later with secure memory.
+Every other entropy source whose default entropy rate is not 0 gets the
+rate 0. The rule of the Jitter #acs("RNG") covers the initial seeding
+only.
+Afterwards the #ac("ESDM") counts every credited entropy source
+(`esdm_fully_seeded` in `esdm/esdm_es_mgr.c`), so the NTG.1 claim
+holds only when no other entropy source is credited:
 
 ```sh
-meson setup build -Dais2031_ntg1=true -Des_jent_ntg1=enabled
+meson setup build -Des_jent_ntg1=enabled \
+  -Des_irq_entropy_rate=0 -Des_kernel_entropy_rate=0 \
+  -Des_cpu_entropy_rate=0 -Des_jent_kernel_entropy_rate=0 \
+  -Des_ext_entropy_rate=0
 ```
 
 ```console
@@ -1503,11 +1721,14 @@ paths deliver #ac("DRNG") output seeded by it.
 
 === DRG.3 <sec:example-drg3>
 
-DRG.3 seeded by an NTG.1 source:
+This example is a DRG.3 seeded by an NTG.1 source, with the entropy rates
+of section @sec:example-ntg1 and for the reason given there:
 
 ```sh
-meson setup build -Dais2031_drg3=true -Dais2031_ntg1=true \
-  -Des_jent_ntg1=enabled
+meson setup build -Dais2031_drg3=true -Des_jent_ntg1=enabled \
+  -Des_irq_entropy_rate=0 -Des_kernel_entropy_rate=0 \
+  -Des_cpu_entropy_rate=0 -Des_jent_kernel_entropy_rate=0 \
+  -Des_ext_entropy_rate=0
 ```
 
 ```console
@@ -1561,27 +1782,31 @@ path may seed another #ac("DRBG").
 
 Build as in section @sec:example-ntg1 and seed the #ac("DRNG", pl: true) of the
 tree from the prediction resistance path (section @sec:drt1); across host and
-guest, as section @sec:host-guest describes. The status shows no flag of its own
+guest, as section @sec:host-guest describes. The status has no dedicated flag
 for DRT.1.
 
 == Limits <sec:limits>
 
-What this chapter does not claim:
+This chapter does not claim the following:
 
 - Output of the kernel #ac("RNG"). The #ac("CUSE") daemons and the
   `getrandom(2)` replacement serve the kernel #ac("RNG") while the #ac("ESDM")
   server cannot be reached, `/dev/urandom` and `GRND_INSECURE` also before the
   #ac("ESDM") is operational; process 1 and processes embedding the #ac("ESDM")
-  library always use the kernel `getrandom(2)`. Where this matters, use
+  library always use the kernel `getrandom(2)`. A local user can provoke
+  the fallback (section @sec:attacker-model). Where this is relevant, use
   `esdm_cdev`, the #ac("RPC") or the #ac("EGD") interface, which do not fall
   back.
 
-- DRG.4 with credited non-physical sources (section @sec:physical-es),
-  although the status lists DRG.4: the status flags report the build and the
-  mode, not the class (table @tab:status-flags).
+- A class by virtue of a status flag. The flags report the build and the
+  mode, not the class (table @tab:status-flags). The status lists DRG.4 also
+  with credited non-physical sources (section @sec:physical-es),
+  "NTG.1(2024)" also for a build with `es_jent_ntg1` that credits another
+  entropy source (section @sec:ntg1-2022) and "NTG.1(2011)" in every build,
+  although #ac("AIS") 20/31 of 2011 is not claimed.
 
-- Anything for the default build. Its entropy rates are a pragmatic choice
-  and not an assessed configuration, it credits the interrupt entropy source
+- Any compliance for the default build. Its entropy rates are not assessed,
+  it credits the interrupt entropy source
   of the kernel module without the #ac("SP") 800-90B health tests unless the
   kernel is booted with `fips=1`, and without the oversampling an output
   block of the kernel module holds one bit less than it is credited with
@@ -1591,22 +1816,15 @@ What this chapter does not claim:
   a configuration that credits two entropy sources sharing a noise source
   counts entropy twice (section @sec:es-overview).
 
-- Distinct output of cloned or restored virtual machines on a system without
-  the kernel module `esdm_es` or without the #ac("VM") generation device,
-  before their first reseed, and in the short time until the #ac("ESDM")
-  has reacted to the #ac("VM") generation change otherwise (section
-  @sec:vm-clone).
-
-- That the drop-in interfaces deliver output of the #ac("ESDM") in the
-  presence of a local user who provokes their fallback (section
-  @sec:attacker-model).
+- Distinct output of cloned or restored virtual machines before their first
+  reseed without the kernel module `esdm_es` or the #ac("VM") generation
+  device, and until the #ac("ESDM") has reacted to the #ac("VM") generation
+  change otherwise (section @sec:vm-clone).
 
 - PTG.3 without a validated PTG.2 source (section @sec:drg4-ptg3).
-
-- #ac("AIS", cap: true) 20/31 of 2011, although the status lists "NTG.1(2011)".
 
 - #ac("FIPS", cap: true) 140-3 or #ac("SP") 800-90C in a guest by virtue of the
   host (section @sec:host-guest).
 
-- Seed data as #ac("RNG") output: the seed path delivers entropy for the
-  #ac("DRNG") of the caller, possibly less than requested.
+- Seed data as #ac("RNG") output: the seed path may deliver less entropy
+  than requested.

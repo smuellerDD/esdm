@@ -27,14 +27,13 @@ extern "C" {
 #endif
 
 /*
- * The system events the kernel module esdm_es reports (ESDM_ES_EVENTS of
+ * System events the kernel module esdm_es reports (ESDM_ES_EVENTS of
  * esdm_es_ioctl.h): a changed VM generation, suspend, resume and shutdown.
  *
- * esdm_es_events_start() opens /dev/esdm_es, which takes CAP_SYS_ADMIN, and
- * starts a thread that waits for the events - call it before the privileges
- * are dropped. Without the module, or with one that does not report events,
- * nothing is started: esdm-server-signal-helper then remains the way to tell
- * the ESDM about suspend and resume. esdm_es_events_stop() ends the thread.
+ * esdm_es_events_start() opens /dev/esdm_es, which takes CAP_SYS_ADMIN: call it
+ * before the privileges are dropped. Without a module that reports events
+ * nothing is started, and esdm-server-signal-helper remains the way to tell the
+ * ESDM about suspend and resume.
  */
 void esdm_es_events_start(void);
 void esdm_es_events_stop(void);

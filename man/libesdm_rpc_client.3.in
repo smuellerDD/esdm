@@ -52,7 +52,8 @@ For process shutdown paths where the other users cannot be reached.
 The same for the privileged endpoint.
 .TP
 .BI "int esdm_rpcc_set_max_online_nodes(uint32_t " nodes ");"
-Limit the number of connection pool nodes the client keeps. Call before
+Limit the number of connections the pool of a service holds, which is the
+number of online CPUs otherwise. The limit can only be lowered. Call before
 initializing a service.
 .PP
 Every RPC call listed below exists in two forms: a plain one, and one suffixed
@@ -67,7 +68,12 @@ form with a NULL
 .SS Obtaining random data
 .TP
 .BI "ssize_t esdm_rpcc_get_random_bytes(uint8_t *" buf ", size_t " buflen ");"
-Random data without a guarantee that the ESDM is fully seeded.
+Request random bytes without waiting for seeding. A nonempty request returns
+.B \-EOPNOTSUPP
+while the ESDM is not operational. If every DRNG awaits a reseed, the
+call returns the number of bytes already generated or
+.B \-EAGAIN
+if there are none.
 .TP
 .BI "ssize_t esdm_rpcc_get_random_bytes_full(uint8_t *" buf ", size_t " buflen ");"
 Random data, blocking until the ESDM is fully seeded.
@@ -208,7 +214,11 @@ caller.
 .SH THREAD SAFETY
 The library maintains a pool of connections. A call takes one out of the pool
 for its duration, so calls from several threads proceed concurrently as long as
-the pool has free entries and block on each other otherwise. Applications that
+the pool has free entries and block on each other otherwise. A thread is
+handed the connection it took last, and at its first call the one of the CPU
+it runs on: a process with one thread has one connection to the daemon. If
+that connection is taken or another thread waits for it, the thread is handed
+another free one and keeps it from then on. Applications that
 manage connection handles themselves with
 .BR esdm_rpcc_get_unpriv_service ()
 must return them with

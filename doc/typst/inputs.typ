@@ -1,6 +1,4 @@
-// Inputs of doc/typst/Makefile shared by all documents: the version of
-// meson.build, and the date of the build, which the Makefile and nix pin to
-// the last commit (SOURCE_DATE_EPOCH) for reproducible output.
+// Input of doc/typst/Makefile shared by all documents: the version of
+// meson.build. The documents belong to it and show no date; the one in the
+// PDF metadata is pinned by the Makefile and nix (SOURCE_DATE_EPOCH).
 #let esdm-version = sys.inputs.at("version", default: "(unversioned)")
-#let doc-date = datetime.today().display(
-  "[month repr:long] [day padding:none], [year]")

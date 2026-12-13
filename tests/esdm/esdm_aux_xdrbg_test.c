@@ -66,13 +66,12 @@
  * The strings that lead data without entropy in the XDRBG and in the input
  * hash, restated here from esdm/esdm_es_aux.c
  */
-static const char esdm_axt_domain_xdrbg[] =
-	"ESDM aux pool, data without entropy, XDRBG";
-static const char esdm_axt_domain_hash[] =
-	"ESDM aux pool, data without entropy, hash";
+static const char esdm_axt_domain_xdrbg[] = "ESDM aux drbg";
+static const char esdm_axt_domain_hash[] = "ESDM aux hash";
 
-/* "ESDM aux pool" and the index 0 as two bytes */
-static const char esdm_axt_alpha[] = "ESDM aux pool\0";
+/* The additional input of the pool, without the terminating zero byte */
+static const char esdm_axt_alpha[] = "ESDM aux pool";
+#define ESDM_AXT_ALPHA_LEN (sizeof(esdm_axt_alpha) - 1)
 
 /* The digest of @in with the hash of the ESDM, its first 64 bytes */
 static int esdm_axt_hash(const uint8_t *in, size_t inlen,
@@ -126,11 +125,11 @@ static int esdm_axt_blocks(struct esdm_xdrbg *xdrbg, const uint8_t *seed,
 
 		ret = esdm_xdrbg_seed(xdrbg, seed, slen,
 				      (const uint8_t *)esdm_axt_alpha,
-				      sizeof(esdm_axt_alpha));
+				      ESDM_AXT_ALPHA_LEN);
 		if (!ret)
 			ret = esdm_xdrbg_generate(
 				xdrbg, (const uint8_t *)esdm_axt_alpha,
-				sizeof(esdm_axt_alpha), out, len);
+				ESDM_AXT_ALPHA_LEN, out, len);
 		if (ret)
 			return ret;
 
@@ -178,35 +177,35 @@ static int esdm_axt_insert(const uint8_t *seed, bool chunked,
  * the hash of the ESDM:
  *
  *	block = sha512(bytes(range(64)))[:(256 - osr) / 8], or sha3_512
- *	V = shake_256(block || alpha || (0 * 85 + 15))[:64]
- *	exp = shake_256(V || alpha || (2 * 85 + 15))[64:96]
+ *	V = shake_256(block || alpha || (0 * 85 + 13))[:64]
+ *	exp = shake_256(V || alpha || (2 * 85 + 13))[64:96]
  */
 static int esdm_axt_kat(struct esdm_es_cb *aux, const uint8_t *seed,
 			bool chunked)
 {
 	static const uint8_t exp_sha3_osr0[] = {
-		0xaf, 0x46, 0x53, 0x34, 0x63, 0x4e, 0x73, 0x98, 0xb5, 0x50,
-		0x67, 0x44, 0x13, 0x54, 0x8f, 0x61, 0xdf, 0xb2, 0xbd, 0xc6,
-		0xc2, 0xb9, 0x50, 0x00, 0xf6, 0x50, 0x12, 0x85, 0xc3, 0x14,
-		0xcd, 0x32,
+		0x27, 0xba, 0xb2, 0x86, 0x2a, 0xf3, 0xee, 0xa1, 0xb1, 0x52,
+		0x2f, 0x06, 0xd8, 0x7b, 0x0b, 0x0f, 0x4c, 0x09, 0x41, 0x19,
+		0x19, 0x7f, 0x90, 0xcc, 0x58, 0x9b, 0x0e, 0x24, 0xa7, 0x4d,
+		0xbb, 0x5c,
 	};
 	static const uint8_t exp_sha3_osr64[] = {
-		0x9d, 0x67, 0x94, 0x81, 0xde, 0xd5, 0x17, 0xf4, 0x10, 0xf7,
-		0xbc, 0xe7, 0xc5, 0xa9, 0x81, 0xac, 0x9d, 0x8b, 0xce, 0x56,
-		0x46, 0xdb, 0xd4, 0x2c, 0xa9, 0x66, 0x1d, 0x5e, 0x8b, 0x2b,
-		0x1b, 0x4e,
+		0xb7, 0x7b, 0x9b, 0x27, 0x25, 0x27, 0x18, 0x92, 0x5f, 0x4e,
+		0xdf, 0xf7, 0xbf, 0x0a, 0x8b, 0x34, 0x3e, 0xcc, 0xa5, 0x4e,
+		0x01, 0xd5, 0x41, 0xfb, 0x81, 0x53, 0x0e, 0x12, 0x92, 0x09,
+		0x69, 0x95,
 	};
 	static const uint8_t exp_sha2_osr0[] = {
-		0x7a, 0xa3, 0x52, 0x18, 0xd9, 0xd9, 0xf1, 0x48, 0xff, 0x7c,
-		0x08, 0x50, 0x22, 0xa2, 0x19, 0xeb, 0xa9, 0x07, 0xb6, 0xc2,
-		0x60, 0x61, 0xd8, 0x1e, 0x9e, 0x2e, 0x9e, 0x55, 0xf0, 0xe1,
-		0xfe, 0xf1,
+		0xeb, 0xf1, 0x10, 0xfa, 0xb7, 0x12, 0x49, 0x1f, 0xb6, 0xca,
+		0xda, 0xd1, 0xfc, 0x1f, 0xdb, 0x97, 0x85, 0xd5, 0x0e, 0xcc,
+		0xb4, 0x6e, 0x96, 0xa0, 0xe0, 0xa8, 0x50, 0x6c, 0x28, 0x36,
+		0x8c, 0x84,
 	};
 	static const uint8_t exp_sha2_osr64[] = {
-		0x35, 0x1f, 0x44, 0x3b, 0x78, 0x0d, 0x70, 0x50, 0x86, 0xcd,
-		0x3d, 0xf2, 0xff, 0xec, 0x39, 0xbd, 0x4a, 0xd4, 0x76, 0xf7,
-		0x30, 0x14, 0x24, 0xb9, 0x81, 0x8f, 0x7c, 0x32, 0xc4, 0xf7,
-		0x8d, 0xe1,
+		0x34, 0x4d, 0x5d, 0xc2, 0xbc, 0x10, 0x62, 0xaf, 0xc3, 0xeb,
+		0xab, 0xf6, 0xee, 0xed, 0x9f, 0x47, 0x3a, 0x9c, 0x27, 0x73,
+		0xba, 0xd3, 0xf3, 0x56, 0xf4, 0xdc, 0xcb, 0xe5, 0xe8, 0x07,
+		0x95, 0xaf,
 	};
 	const char *what = chunked ? "Known answer, chunked" : "Known answer";
 	const char *hash_name = esdm_default_hash_cb->hash_name();
@@ -548,49 +547,73 @@ static int esdm_axt_partial_fill(struct esdm_es_cb *aux, const uint8_t *seed)
 }
 
 /*
- * The oversampling is switched on with entropy in the pool: that entropy was
- * counted without the 64 bits, and its credit is withdrawn. Checked where the
- * build has the oversampling to switch on.
+ * Fresh entropy overwrites the oldest block: with every block in use, one
+ * more message of the input hash becomes a block and the first one is gone.
+ * The pool stays full, and the next request is seeded from the second
+ * message.
  */
-static int esdm_axt_osr_switch(struct esdm_es_cb *aux, const uint8_t *seed)
+static int esdm_axt_overwrite(struct esdm_es_cb *aux, const uint8_t *seed)
 {
+	const uint32_t full = ESDM_NUM_AUX_BLOCKS * ESDM_AXT_BLOCK_BITS;
+	const size_t msglen = (ESDM_AXT_BLOCK_BITS + esdm_axt_osr()) >> 3;
+	struct esdm_xdrbg ref = { 0 };
+	struct entropy_es eb_es;
+	uint8_t msg[ESDM_AXT_BLOCK + 8], second[ESDM_AXT_BLOCK + 8];
+	uint8_t block[ESDM_AXT_BLOCK], exp[ESDM_AXT_OUTLEN];
+	unsigned int i;
+	size_t j;
 	int ret = 0;
 
-	esdm_config_force_fips_set(esdm_config_force_fips_disabled);
-	if (esdm_axt_osr()) {
-		printf("Oversampling switch: always on in this build, not checked\n");
-		return 0;
-	}
-
-	if (aux->init()) {
-		printf("Auxiliary pool initialization failed\n");
+	if (esdm_xdrbg_alloc(&ref)) {
+		printf("Overwrite: no XDRBG-256 for the reference\n");
 		return 1;
 	}
-	if (esdm_pool_insert_aux(seed, ESDM_AXT_SEEDLEN,
-				 ESDM_AXT_SEEDLEN << 3) ||
-	    !esdm_get_aux_ent()) {
-		printf("Oversampling switch: insert was not credited\n");
+	if (aux->init()) {
+		printf("Auxiliary pool initialization failed\n");
+		esdm_xdrbg_zero_free(&ref);
+		return 1;
+	}
+
+	/* One message more than there are blocks, each one different */
+	for (i = 0; i <= ESDM_NUM_AUX_BLOCKS; i++) {
+		for (j = 0; j < msglen; j++)
+			msg[j] = (uint8_t)(seed[j % ESDM_AXT_SEEDLEN] ^
+					   (i + 1));
+		if (i == 1)
+			memcpy(second, msg, msglen);
+		if (esdm_pool_insert_aux(msg, msglen,
+					 (uint32_t)(msglen << 3))) {
+			printf("Overwrite: insert %u failed\n", i);
+			ret = 1;
+			goto out;
+		}
+	}
+	if (esdm_get_aux_ent() != full) {
+		printf("Overwrite: %u bits available, expected %u\n",
+		       esdm_get_aux_ent(), full);
+		ret = 1;
+	}
+
+	memset(&eb_es, 0, sizeof(eb_es));
+	aux->get_ent(&eb_es, ESDM_AXT_OUTLEN << 3);
+	if (esdm_axt_hash(second, msglen, block) ||
+	    esdm_axt_blocks(&ref, block, sizeof(block), exp, sizeof(exp))) {
+		printf("Overwrite: the reference failed\n");
 		ret = 1;
 		goto out;
 	}
-
-	esdm_config_force_fips_set(esdm_config_force_sp80090c_enabled);
-	if (!esdm_axt_osr()) {
-		printf("Oversampling switch: no oversampling in this build, not checked\n");
-		goto out;
-	}
-
-	if (esdm_get_aux_ent()) {
-		printf("Oversampling switch: %u bits kept that were counted without the oversampling\n",
-		       esdm_get_aux_ent());
+	if (eb_es.e_bits != (ESDM_AXT_OUTLEN << 3) ||
+	    memcmp(eb_es.e, exp, sizeof(exp))) {
+		printf("Overwrite: the output is not seeded from the second message: the oldest block was kept\n");
 		ret = 1;
 	} else {
-		printf("Oversampling switch: credit withdrawn\n");
+		printf("Overwrite: the oldest block was replaced\n");
 	}
 
 out:
 	aux->fini();
-	esdm_config_force_fips_set(esdm_config_force_fips_unset);
+	esdm_xdrbg_zero_free(&ref);
+	memset(block, 0, sizeof(block));
 	return ret;
 }
 
@@ -760,6 +783,7 @@ static int esdm_axt_all(struct esdm_es_cb *aux, const uint8_t *seed)
 	ret += esdm_axt_strength(aux, seed);
 	ret += esdm_axt_accounting(aux, seed);
 	ret += esdm_axt_partial_fill(aux, seed);
+	ret += esdm_axt_overwrite(aux, seed);
 	return ret;
 }
 
@@ -791,7 +815,6 @@ int main(int argc, char *argv[])
 	ret += esdm_axt_all(aux, seed);
 	esdm_config_force_fips_set(esdm_config_force_fips_unset);
 
-	ret += esdm_axt_osr_switch(aux, seed);
 	ret += esdm_axt_retire(aux, seed);
 	ret += esdm_axt_retire_fuzz(aux, seed);
 

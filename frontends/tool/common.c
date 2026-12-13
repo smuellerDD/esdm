@@ -19,12 +19,11 @@
 
 #include "tool.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
-#include <sys/select.h>
-#include <sys/timerfd.h>
 #include <time.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -184,82 +183,75 @@ static void handle_message(struct test_msg *m)
 	free(t_c);
 }
 
-void handle_messages(int *sockets, size_t num_sockets, bool show_cpu_usage)
+void handle_messages(struct pollfd *sockets, size_t num_sockets,
+		     bool show_cpu_usage)
 {
-	struct itimerspec timeout_timer = { 0 };
-	static const long report_interval_sec = 8;
+	static const long report_interval_ms = 8000;
 	size_t num_exits_seen = 0;
-	struct timespec start;
+	struct timespec start, last;
 	double total_bytes = 0.0;
 	double total_calls = 0.0;
-	int util_timer_fd;
 	double loadavg;
 	uint32_t request_size = 0;
 	int ret;
 
-	util_timer_fd = timerfd_create(CLOCK_MONOTONIC, 0);
-	/* fd 0 is a valid descriptor; only a negative return is an error. */
-	assert(util_timer_fd >= 0);
-
-	timeout_timer.it_value.tv_sec = report_interval_sec;
-	timeout_timer.it_interval.tv_sec = report_interval_sec;
-	timerfd_settime(util_timer_fd, 0, &timeout_timer, NULL);
+	for (size_t i = 0; i < num_sockets; i++)
+		sockets[i].events = POLLIN;
 
 	clock_gettime(CLOCK_MONOTONIC, &start);
+	last = start;
 	get_cpu_utilization(&start);
 
 	while (num_exits_seen < num_sockets) {
-		fd_set rfds;
-		FD_ZERO(&rfds);
-		int max_fd = 0;
+		int timeout = -1;
 
-		for (size_t i = 0; i < num_sockets; ++i) {
-			if (sockets[i] > 0) {
-				FD_SET(sockets[i], &rfds);
-			}
-			if (sockets[i] > max_fd) {
-				max_fd = sockets[i];
-			}
-		}
-		FD_SET(util_timer_fd, &rfds);
-		if (util_timer_fd > max_fd) {
-			max_fd = util_timer_fd;
-		}
+		/* Keep the reporting interval even under continuous traffic. */
+		if (show_cpu_usage) {
+			struct timespec now;
+			long elapsed;
 
-		ret = select(max_fd + 1, &rfds, NULL, NULL, NULL);
-		assert(ret > 0);
-		(void)ret;
-
-		if (FD_ISSET(util_timer_fd, &rfds)) {
-			uint64_t ticks;
-			ssize_t r =
-				read(util_timer_fd, &ticks, sizeof(uint64_t));
-			assert(r == sizeof(uint64_t));
-			(void)r;
-			if (show_cpu_usage) {
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			elapsed = timespec_diff_ns(&last, &now) / 1000000;
+			if (elapsed >= report_interval_ms) {
 				get_cpu_utilization(&start);
+				last = now;
+				elapsed = 0;
 			}
+			timeout = (int)(report_interval_ms - elapsed);
+		}
+
+		ret = poll(sockets, num_sockets, timeout);
+		if (ret < 0) {
+			if (errno == EINTR)
+				continue;
+			perror("poll");
+			exit(EXIT_FAILURE);
 		}
 
 		for (size_t i = 0; i < num_sockets; ++i) {
-			if (sockets[i] > 0 && FD_ISSET(sockets[i], &rfds)) {
-				struct test_msg m;
-				ssize_t bytes_read =
-					read(sockets[i], &m,
-					     sizeof(struct test_msg));
-				assert(bytes_read == sizeof(struct test_msg));
-				(void)bytes_read;
+			struct test_msg m;
+			ssize_t bytes_read;
+
+			if (!sockets[i].revents)
+				continue;
+			bytes_read = read(sockets[i].fd, &m, sizeof(m));
+			if (bytes_read < 0 && errno == EINTR)
+				continue;
+			if (bytes_read == sizeof(m)) {
 				handle_message(&m);
-				if (m.is_exit) {
-					num_exits_seen++;
-					sockets[i] = -1;
-					total_calls += m.req_per_sec;
-					total_bytes += m.bytes_per_sec;
-					request_size = m.request_size;
-					assert(request_size == 0 ||
-					       m.request_size == request_size);
-				}
+				if (!m.is_exit)
+					continue;
+				total_calls += m.req_per_sec;
+				total_bytes += m.bytes_per_sec;
+				assert(!request_size ||
+				       m.request_size == request_size);
+				request_size = m.request_size;
+			} else {
+				fprintf(stderr, "Missing worker report\n");
 			}
+			close(sockets[i].fd);
+			sockets[i].fd = -1;
+			num_exits_seen++;
 		}
 	}
 
@@ -274,6 +266,4 @@ void handle_messages(int *sockets, size_t num_sockets, bool show_cpu_usage)
 	printf("Total calls/sec: %.2lf\n", total_calls);
 	printf("Total Byte/sec: %s\n", bytes_s);
 	free(bytes_s);
-
-	close(util_timer_fd);
 }

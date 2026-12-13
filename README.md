@@ -68,7 +68,8 @@ specifications:
 
 ## Build
 
-Use the Meson/Ninja build infrastructure with the following steps:
+The ESDM is built for 64 bit targets only. Use the Meson/Ninja build
+infrastructure with the following steps:
 
 1. `meson setup build`
 
@@ -235,8 +236,9 @@ in `tests/es_ebpf_testing/` before crediting the sources. See
 A noise source outside the ESDM is served by a provider process, which
 `esdm-server --es_ext PATH` reads over a Unix domain socket - see
 `esdm-server(8)`, and `libesdm_es_ext(3)` and `es-ext/example/` for writing one.
-`esdm-es-pkcs11(8)` (`es_pkcs11`) and `esdm-es-pcsc(8)` (`es_pcsc`) serve
-PKCS#11 tokens and PC/SC smart cards.
+`esdm-es-pkcs11(8)` (`es_pkcs11`), `esdm-es-pcsc(8)` (`es_pcsc`) and
+`esdm-es-kmip(8)` (`es_kmip`, in Rust) serve PKCS#11 tokens, PC/SC smart cards
+and the RNG of a KMIP server.
 
 ## Testing
 
@@ -370,12 +372,12 @@ The ESDM consists of the following components:
   cannot express prediction resistance: a request explicitly asking for it is
   refused rather than served with ordinary random data.
 
-  `libesdm-egd-provider-pr.so` is the prediction resistance counterpart. Since
-  the protocol cannot select the generator per request, that is a property of
-  the socket - the ESDM serves a second EGD socket from
-  `esdm_get_random_bytes_pr()` - so this variant simply defaults to that socket
-  and accepts prediction resistance requests. Its algorithms carry
-  `provider=esdm-egd-pr`.
+  `libesdm-egd-provider-pr.so` is the prediction resistance counterpart. The
+  EGD protocol cannot select the generator per request, so this variant sends
+  every request as the ESDM's own read command for prediction resistance,
+  which is served so on either EGD socket. It therefore needs an ESDM as its
+  EGD server, defaults to the prediction resistance socket and accepts
+  prediction resistance requests. Its algorithms carry `provider=esdm-egd-pr`.
 
 * `libesdm_egd_client`: A small client library for the ESDM's EGD interface,
   used by the EGD OpenSSL provider and usable on its own (`esdm_egd_client.h`).

@@ -4,15 +4,15 @@
 
 Tables @tab:ais-ntg1 to @tab:ais-drt1 map the requirements of the functionality
 classes NTG.1, DRG.3, DRG.4 and DRT.1 of #ac("AIS") 20/31 version 3.0 @ais2031
-to the parts of the #ac("ESDM") that meet them, or to the integrator where the
-#ac("ESDM") cannot. The requirements are abbreviated; their text is that of
-#ac("AIS") 20/31 version 3.0, where the classes are defined in sections 3.3.3
-(DRG.3), 3.3.4 (DRG.4), 3.3.5 (DRT.1) and 3.5.2 (NTG.1). The identifiers are
-those of version 3.0. Version 2.0 @ais2031-2011 numbers the requirements of
-NTG.1, DRG.3 and DRG.4 differently and has no class DRT.1; its identifiers
-are not used here. Section @sec:ais2031
-states the build options and the conditions under which the #ac("ESDM") is
-configured for each class.
+to the parts of the #ac("ESDM") that meet them or to the integrator where the
+#ac("ESDM") cannot meet them. The requirements are abbreviated; their text is
+that of #ac("AIS") 20/31 version 3.0, where the classes are defined in
+sections 3.3.3 (DRG.3), 3.3.4 (DRG.4), 3.3.5 (DRT.1) and 3.5.2 (NTG.1). The
+identifiers are those of version 3.0. Version 2.0 @ais2031-2011 numbers the
+requirements of NTG.1, DRG.3 and DRG.4 differently and has no class DRT.1;
+its identifiers are not used here. Section @sec:ais2031 states the build
+options and the conditions under which the #ac("ESDM") is configured for
+each class.
 
 #let req-table(caption, ..rows) = figure(
   table(columns: (7.4em, 1.4fr, 2fr),
@@ -25,9 +25,7 @@ configured for each class.
   [NTG.1.1], [Collect and test the raw random numbers, estimate the
     entropy, detect failures],
     [The health tests of the entropy sources (section @sec:health-tests):
-    the #acs("eBPF")-based sources and the Jitter #acs("RNG") run them in an
-    `ais2031_ntg1` build, the kernel module `esdm_es` with `fips=1` only –
-    the kernel must be booted with it when its sources are credited],
+    the Jitter #acs("RNG") runs them in an `es_jent_ntg1` build],
   [NTG.1.2], [An entropy pool with an entropy counter; never more output bits
     than the counter indicates],
     [The prediction resistance path: the entropy pool is the state of its
@@ -41,19 +39,18 @@ configured for each class.
     the XDRBG-256 of the Jitter #acs("RNG") (section @sec:ntg1-pr)],
   [NTG.1.4], [No output before the entropy pool has collected 240 bits of
     min-entropy from each of two noise sources of different principles; then a
-    (re)seed of the #ac("DRNG")], [`ais2031_ntg1` (section @sec:ntg1-2022):
-    the integrator credits two sources of different principles, e.g.
-    interrupt timing and the Jitter #acs("RNG"). Alternatively,
-    `es_jent_ntg1`: the Jitter
+    (re)seed of the #ac("DRNG")], [`es_jent_ntg1` (section @sec:ntg1-2022): the Jitter
     #acs("RNG") in its NTG.1 mode applies the rule to its own two noise
-    sources. Section @sec:seed-levels states how the 240 bits of an entropy
-    source are counted],
+    sources, and the #ac("ESDM") requires 240 bits of entropy from it for the
+    initial seed. Section @sec:seed-levels states how the 240 bits are
+    counted],
   [NTG.1.5], [An estimated min-entropy per output bit of at least an assigned
     value between 0.98 and $1 - 2^(-32)$],
     [The prediction resistance path, as for NTG.1.2. The value assigned and
-    the estimate behind it are those of the credited entropy sources (section
-    @sec:ntg1-2022); table @tab:vetted-loss quantifies what a conditioning
-    loses when the entropy of its input equals the size of its output],
+    the estimate underlying it are those of the credited entropy sources
+    (section @sec:ntg1-2022); table @tab:vetted-loss quantifies what a
+    conditioning loses when the entropy of its input equals the size of its
+    output],
   [NTG.1.6], [Statistically inconspicuous output],
     [By the cryptographic state transition and output functions of the
     DRG.3 #ac("DRNG", pl: true) (section @sec:ais2031), a theoretical
@@ -67,9 +64,10 @@ configured for each class.
 #req-table([DRG.3 requirements],
   [DRG.3.1], [Seed material from a PTG.2, PTG.3 or NTG.1 #ac("RNG"), from a
     true #ac("RNG") with an assigned entropy per bit or from a DRG.4
-    #ac("DRNG")], [The entropy sources of an `ais2031_ntg1` or `es_jent_ntg1`
-    build (section
-    @sec:drg3-drg4)],
+    #ac("DRNG")], [The entropy sources of an `es_jent_ntg1` build as an
+    NTG.1 #ac("RNG"). Without the option, the credited entropy sources as a
+    true #ac("RNG") with an assigned entropy per bit, for which the applicant
+    provides the evidence (section @sec:drg3-drg4)],
   [DRG.3.2], [At most $2^19$ bits per request],
     [The #ac("DRNG") manager generates in chunks of 4096 bytes, of 65536 bytes
     in a build limiting the output without a full reseed (`sp80090c`,
@@ -80,9 +78,9 @@ configured for each class.
     strength of 256 bits],
   [DRG.3.4], [An effective internal state with at least 240 bits of
     min-entropy after every (re)seed from a true #ac("RNG")],
-    [384 bits for the initial seed with `ais2031_drg3`, 240 bits from each
-    of two sources with `ais2031_ntg1`, 256 bits for a reseed (section
-    @sec:seeding)],
+    [384 bits of entropy for the initial seed with `ais2031_drg3`, 240 bits
+    from the Jitter #acs("RNG") with `es_jent_ntg1`, 256 bits for a reseed
+    (section @sec:seeding)],
   [DRG.3.5, DRG.3.6], [Forward and backward secrecy],
     [The cryptographic #ac("DRNG", pl: true) of section @sec:crypto],
   [DRG.3.7], [Enhanced backward secrecy, on the level of internal random
@@ -120,14 +118,13 @@ configured for each class.
   [DRT.1.2], [Initial randomness source and tree in one security
     boundary], [The integrator; across host and guest one operator
     (section @sec:host-guest)],
-  [DRT.1.3], [Root seed material from the sources of DRG.3.1], [The prediction resistance path of an `ais2031_ntg1` or
-    `es_jent_ntg1` build],
+  [DRT.1.3], [Root seed material from the sources of DRG.3.1], [The prediction resistance path of an `es_jent_ntg1` build],
   [DRT.1.4, DRT.1.5], [At most $2^19$ bits per request, an effective
     internal state of at least 246 bits, for every #ac("DRNG") of the tree],
     [The integrator's #ac("DRNG", pl: true)],
   [DRT.1.6], [At least 240 bits of min-entropy in the root after every
     (re)seed], [The integrator seeds the root with at least 256 bits of
-    the prediction resistance path],
+    output of the prediction resistance path],
   [DRT.1.7, DRT.1.8], [Children seeded with at least 256 bits by a #ac("DRNG")
     of the tree, seed material used only for seeding],
     [The integrator's #ac("DRNG", pl: true)],

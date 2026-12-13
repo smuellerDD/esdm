@@ -482,6 +482,15 @@
             fips = name == fipsKernel;
             esdm-irq = esdmCreditingKernelEs "irq";
             esdm-sched = esdmCreditingKernelEs "sched";
+
+            # tests/kernel-seeder: its end-to-end part needs root and is
+            # skipped in the sandbox of a build, so it runs here. The test
+            # needs nothing but the C library.
+            kernelSeederTester = pkgs.runCommandCC "esdm-kernel-seeder-tester" { } ''
+              mkdir -p $out/bin
+              $CC -Wall -Wextra -Werror -O2 -o $out/bin/kernel_seeder_tester \
+                ${./tests/kernel-seeder/kernel_seeder_test.c}
+            '';
           in
           pkgs.testers.nixosTest {
             name = "basic test with esdm-tool";
@@ -618,6 +627,21 @@
                   f"python3 /etc/esdm-startup-loop.py --iterations 25 "
                   f"--binary {server} --tool {tool} --stop-on-failure"
               )
+
+              # The kernel entropy feeder end to end: the test starts a
+              # server and esdm-kernel-seeder, which has to report entropy
+              # handed to the kernel and to end on SIGTERM. First through
+              # the CUSE daemon of /dev/random, as the units run it, then
+              # with the daemons stopped through the kernel's device. An
+              # exit code of 77 is the test skipping this part.
+              seeder = machine.succeed("command -v esdm-kernel-seeder").strip()
+              feed = (
+                  f"ESDM_SERVER={server} ESDM_KERNEL_SEEDER={seeder} "
+                  "${kernelSeederTester}/bin/kernel_seeder_tester"
+              )
+              print(machine.succeed(feed))
+              machine.succeed("systemctl stop esdm-linux-compat.target")
+              print(machine.succeed(feed))
             '';
           };
 
@@ -1301,6 +1325,11 @@
                   machine.succeed("${check} write-notop /tmp/fake-egd.log")
                   real_egd()
 
+              with subtest("RNDADDENTROPY credits only the connection that took the data"):
+                  fake_egd("restart")
+                  machine.succeed("${check} addentropy-restart /tmp/fake-egd.log")
+                  real_egd()
+
               with subtest("RNDADDTOENTCNT is not carried out twice for a signal"):
                   fake_egd("notop")
                   machine.succeed("${check} addtoentcnt-signal /tmp/fake-egd.log")
@@ -1420,38 +1449,20 @@
           # by a kernel booted with fips=1: not in the sandbox of a build.
           fips140 = [ "-Dfips140=true" ] ++ sp80090cEntropyRates;
 
-          # NTG.1 with two entropy sources that deliver 240 bits each. The
-          # sandbox of a build has the Jitter RNG, credited with 256 bits by
-          # default, and the CPU.
-          ntg1 = [
-            "-Dais2031_ntg1=true"
-            "-Des_cpu_entropy_rate=256"
-          ];
-
           # NTG.1, the Jitter RNG in its NTG.1 mode: the worked example NTG.1
           # of the chapter
-          ntg1-jent = [
-            "-Dais2031_ntg1=true"
-            "-Des_jent_ntg1=enabled"
-          ];
+          ntg1-jent = [ "-Des_jent_ntg1=enabled" ] ++ ntg1EntropyRates;
 
           # DRG.3
           drg3 = [ "-Dais2031_drg3=true" ];
-
-          # DRG.3 seeded by the two entropy sources of NTG.1
-          drg3-ntg1 = [
-            "-Dais2031_drg3=true"
-            "-Dais2031_ntg1=true"
-            "-Des_cpu_entropy_rate=256"
-          ];
 
           # DRG.3 seeded by the Jitter RNG in its NTG.1 mode: the worked
           # example DRG.3 of the chapter
           drg3-ntg1-jent = [
             "-Dais2031_drg3=true"
-            "-Dais2031_ntg1=true"
             "-Des_jent_ntg1=enabled"
-          ];
+          ]
+          ++ ntg1EntropyRates;
 
           # DRG.4: only a physical source credited, the CPU - the worked
           # example DRG.4 of the chapter. The rates of the hwrand and the
@@ -1482,6 +1493,18 @@
           "-Des_cpu_entropy_rate=0"
           "-Des_hwrand_entropy_rate=0"
           "-Des_tpm2_entropy_rate=0"
+          "-Des_jent_kernel_entropy_rate=0"
+          "-Des_ext_entropy_rate=0"
+        ];
+
+        # The entropy rates of the NTG.1 configurations: the claim rests on
+        # the Jitter RNG alone, and the ESDM counts every credited source
+        # after the initial seeding. The other sources credited by default
+        # are therefore set to 0.
+        ntg1EntropyRates = [
+          "-Des_irq_entropy_rate=0"
+          "-Des_kernel_entropy_rate=0"
+          "-Des_cpu_entropy_rate=0"
           "-Des_jent_kernel_entropy_rate=0"
           "-Des_ext_entropy_rate=0"
         ];
@@ -1543,21 +1566,22 @@
             fuzz_replay = self.packages.${system}.esdm-fuzz;
 
             # The TLA+ models of tests/tla, model checked with TLC by
-            # tests/tla/check.sh, without the configurations marked slow.
-            # pcal translates a model in place, so they run from a copy.
+            # tests/tla/check.py, without the configurations marked slow.
             tla =
               pkgs.runCommand "esdm-tla"
                 {
-                  nativeBuildInputs = [ pkgs.tlaplus18 ];
+                  nativeBuildInputs = [
+                    pkgs.python3
+                    pkgs.tlaplus18
+                  ];
                   src = ./tests/tla;
                 }
                 ''
-                  cp -r $src tla
-                  chmod -R u+w tla
                   export HOME=$TMPDIR
                   w=''${NIX_BUILD_CORES:-0}
                   [ "$w" -gt 0 ] || w=auto
-                  TLC_WORKERS=$w sh tla/check.sh >check.log 2>&1 || {
+                  python3 -B $src/test_check.py
+                  TLC_WORKERS=$w python3 $src/check.py >check.log 2>&1 || {
                     cat check.log
                     exit 1
                   }
@@ -1568,12 +1592,14 @@
 
         packages =
           let
-            # The FIPS integrity self test (esdm/fips.c) attests every ESDM
-            # executable, libesdm and the libraries of the module that are
-            # loaded - the jitter RNG and the crypto backend - against a
-            # reference HMAC in .<name>.hmac next to each file, which whoever
-            # builds and installs the module provides. The key and format are
-            # those of common/fips_integrity.c (fipscheck).
+            # The FIPS integrity self test (esdm/fips.c) attests the
+            # executable of every process that loads libesdm and libesdm
+            # itself against a reference HMAC in .<name>.hmac next to each
+            # file, which whoever builds and installs the module provides.
+            # It leaves the libraries the module is built against - the
+            # jitter RNG and the crypto backend - to their own integrity
+            # tests. The key and format are those of
+            # common/fips_integrity.c (fipscheck).
             #
             # A file is checked under the name it was loaded by, so a library
             # symlink needs a reference value of its own.
@@ -1930,21 +1956,30 @@
                   # libgcov writes their counters into the build tree as the
                   # dropped user. mktemp's 0700 root owned directory is not even
                   # traversable for them, so those counters would be lost with
-                  # "Cannot create directory". Only needed as root, and the
-                  # directory is a throwaway that is removed again on exit.
+                  # "Cannot create directory". Only needed as root.
+                  #
+                  # Opened to the group of the dropped user and to nobody else:
+                  # root runs the programs of this tree, so no other user of
+                  # the machine may reach it. That group may create files in
+                  # the directories - setgid passes it on - and the sticky bit
+                  # keeps it from replacing what root owns.
                   if [ "$(id -u)" -eq 0 ]; then
-                    chmod -R a+rwX "$work"
+                    chgrp -R "$(id -g nobody 2>/dev/null || echo 65534)" "$work"
+                    chmod -R g+rX,g-w,o-rwx "$work"
+                    find "$work" -type d -exec chmod 3770 {} +
                   fi
 
-                  # The chmod above only covers what exists now; the .gcda files
-                  # appear during the run. Created 0644 by a root process, the
-                  # privilege-dropped ones cannot open them to merge their
-                  # counters, so make them 0666 for the duration and the merge
-                  # works in either order. The RPC sockets are unaffected - the
-                  # server chmod()s them explicitly rather than using the umask.
+                  # The .gcda files appear during the run. Created 0644 by a
+                  # root process, the privilege-dropped ones cannot open them
+                  # to merge their counters, so make them 0664 for the duration
+                  # and the merge works in either order. No stricter: the
+                  # tests check the modes of what the ESDM creates, and the
+                  # directories keep other users out. The RPC sockets are
+                  # unaffected - the server chmod()s them explicitly rather than
+                  # using the umask.
                   old_umask="$(umask)"
                   if [ "$(id -u)" -eq 0 ]; then
-                    umask 0000
+                    umask 0002
                   fi
 
                   # A failing test still leaves usable counters behind, so the
@@ -2219,8 +2254,8 @@
                 ];
                 mesonFlags =
                   # nixpkgs still knows the combined 'ais2031' option, which
-                  # this tree split into 'ais2031_ntg1' and 'ais2031_drg4';
-                  # drop the flag it passes and set the successors below. Nor
+                  # this tree replaced by 'es_jent_ntg1' and 'ais2031_drg4';
+                  # drop the flag it passes and set the successor below. Nor
                   # does this tree buffer the Jitter RNG any more, and the
                   # auxiliary pool is one pool of 'num-aux-blocks' blocks.
                   (builtins.filter (
@@ -2238,7 +2273,6 @@
                   ++ [
                     "-Des_jent_osr=4"
                     "-Dbotan_drng_type=chacha20"
-                    "-Dais2031_ntg1=false"
                     "-Dais2031_drg4=false"
                     # esdm-cdev-check, the checks of the esdm_cdev kernel
                     # module, which the VM of mkEsdmCdevCheck runs
@@ -2292,25 +2326,19 @@
           });
 
 
-          # ESDM under the German AIS 20/31 3.0 (2024) regime: the NTG.1 seeding
-          # strategy and the DRG.4 reseeding limits. Both are off in the package
-          # above, so the code behind them - the two-source seeding decision of
-          # esdm_es_mgr.c and the capped reseed thresholds of esdm_drng_mgr.c -
-          # is compiled out there and cannot be covered.
+          # ESDM under the German AIS 20/31 3.0 (2024) regime: the Jitter RNG in
+          # its NTG.1 mode and the DRG.4 reseeding limits. Both are off in the
+          # package above, so the code behind them - the NTG.1 seeding decision
+          # of esdm_es_mgr.c and the capped reseed thresholds of
+          # esdm_drng_mgr.c - is not covered there.
           #
           # FIPS needs nothing here: fips140 is already set on the base package,
           # and the VM boots with fips=1 (see baseModule), so
           # /proc/sys/crypto/fips_enabled makes fips_enabled() answer true for
           # everything this runs.
           #
-          # NTG.1 wants two entropy sources delivering 240 bits each. The base
-          # package zeroes the rates of the scheduler, CPU, interrupt and
-          # hwrand sources, which leaves the jitter RNG and - through the
-          # coverage build's -Des_jent_kernel=enabled - its kernel counterpart
-          # as the two that qualify at 256 bits. Should that ever stop being
-          # enough, es_jent_ntg1 makes a 3.7.0+ jitter RNG NTG.1 conformant on
-          # its own (the jitterentropy pinned above is 3.7.1) and one source
-          # then suffices.
+          # NTG.1 wants 240 bits from a 3.7.0+ jitter RNG in its NTG.1 mode
+          # (the jitterentropy pinned above is 3.7.1).
           # The ESDM with the leancrypto crypto backend in place of Botan
           esdm-leancrypto = self.packages.${system}.esdm.overrideAttrs (prev: {
             pname = "esdm-leancrypto";
@@ -2328,7 +2356,7 @@
             mesonFlags =
               (builtins.filter (x: !lib.hasInfix "ais2031" x) prev.mesonFlags)
               ++ [
-                "-Dais2031_ntg1=true"
+                "-Des_jent_ntg1=enabled"
                 "-Dais2031_drg4=true"
               ];
           });
@@ -2338,6 +2366,28 @@
           esdm-drg3 = self.packages.${system}.esdm.overrideAttrs (prev: {
             pname = "esdm-drg3";
             mesonFlags = prev.mesonFlags ++ [ "-Dais2031_drg3=true" ];
+          });
+
+          # The ESDM with esdm-es-kmip, the provider written in Rust: cargo
+          # builds it from the crates Cargo.lock pins, fetched ahead.
+          esdm-kmip = self.packages.${system}.esdm.overrideAttrs (prev: {
+            pname = "esdm-kmip";
+            mesonFlags = prev.mesonFlags ++ [ "-Des_kmip=enabled" ];
+            cargoRoot = "es-ext/kmip";
+            # The cargo hook of nixpkgs has aws-lc-sys, the crypto provider
+            # of rustls, use the AWS-LC that pkg-config finds
+            buildInputs = prev.buildInputs ++ [ pkgs.aws-lc ];
+            cargoDeps = pkgs.rustPlatform.importCargoLock {
+              lockFile = ./es-ext/kmip/Cargo.lock;
+            };
+            nativeBuildInputs = prev.nativeBuildInputs ++ [
+              pkgs.cargo
+              pkgs.clippy
+              pkgs.rustc
+              pkgs.rustPlatform.cargoSetupHook
+              # libclang for bindgen, which reads esdm_es_ext.h
+              pkgs.rustPlatform.bindgenHook
+            ];
           });
 
           # ais2031_drg3 and ais2031_drg4 exclude each other: the one option
@@ -2671,11 +2721,14 @@
             pname = "esdm-doc";
             inherit (self.packages.${system}.esdm) version;
             src = lib.fileset.toSource {
-              root = ./doc;
+              root = ./.;
               fileset = lib.fileset.unions [
                 ./doc/typst
-                ./doc/tools/check_palette.py
-                ./doc/tools/gray_svg.py
+                ./meson_options.txt
+                # Inputs of check_identifiers.py and the documentation tools.
+                (lib.fileset.fileFilter (file:
+                  lib.any file.hasExt [ "c" "h" "in" "build" "py" ]
+                ) ./.)
               ];
             };
             nativeBuildInputs = docTools;
@@ -2684,8 +2737,7 @@
               ${docEnv}
               cores=$NIX_BUILD_CORES
               [ "$cores" -gt 0 ] || cores=$(nproc)
-              # meson.build is not in the source: the version comes from here.
-              make -C typst -j"$cores" DRAWIO_SERIAL=1 VERSION=${version} \
+              make -C doc/typst -j"$cores" DRAWIO_SERIAL=1 VERSION=${version} \
                 OUT="$out/share/doc/esdm"
               runHook postBuild
             '';
@@ -2745,9 +2797,8 @@
             kernel = kernels.latest;
           };
 
-          # The AIS 20/31 build on the patched kernel: NTG.1 counts entropy
-          # sources, so it wants the kernel ones present rather than disabling
-          # themselves for want of /dev/esdm_es.
+          # The AIS 20/31 build on the patched kernel, with the kernel entropy
+          # sources present.
           esdm-coverage-vm-ais2031 = coverageVmOf {
             name = "esdm AIS 20/31 coverage run as root in a VM";
             runner = self.packages.${system}.esdm-coverage-ais2031-root;
@@ -2971,6 +3022,15 @@
             shellHook = docFontEnv + ''
               unset SOURCE_DATE_EPOCH
             '';
+          };
+
+          # pcal and tlc of the check tla, for tests/tla/check.py:
+          #   nix develop .#tla
+          tla = pkgs.mkShell {
+            packages = [
+              pkgs.python3
+              pkgs.tlaplus18
+            ];
           };
         };
 

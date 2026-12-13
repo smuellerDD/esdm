@@ -25,5 +25,6 @@ digraph esdm {
   allseeded -> available [label="  esdm_reset  "];
   available -> finalized [label="  esdm_fini  "];
   operational -> finalized [label="  esdm_fini  "];
+  allseeded -> finalized [label="  esdm_fini  "];
   allseeded -> forked [label="  fork (any state),  \n  in the child  "];
 }

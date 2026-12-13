@@ -12,7 +12,7 @@
 #   make figures          only render the draw.io and PlantUML figures to SVG
 #   make check-palette    reject colors that are not in palette.typ
 #   make check-identifiers  reject meson options and functions that do not exist
-#   make check-options    the option reference is current with meson_options.txt
+#   make check-options    the option reference and slide excerpts are current
 #   make diff REV=<rev>   the documents and the slide deck with the changes
 #                         since git revision <rev> marked:
 #                         esdm-design-diff.pdf,
@@ -34,9 +34,10 @@
 # the figures are rendered next to their sources and are not tracked by
 # git.
 #
-# The documents carry VERSION, the version of meson.build, and the date of
-# SOURCE_DATE_EPOCH, by default the time of the last commit: the same tree
-# gives the same files. nix build passes both, as it has neither.
+# The documents carry VERSION, the version of meson.build, and no date but
+# the one in the PDF metadata: SOURCE_DATE_EPOCH, by default the time of the
+# last commit, so that the same tree gives the same files. Nix supplies
+# both values without needing the Git history in the build directory.
 
 TYPST ?= typst
 PLANTUML ?= plantuml
@@ -184,13 +185,11 @@ figures: $(FIGURES)
 check-palette:
 	$(PYTHON) ../tools/check_palette.py .
 
-# The meson options and ESDM functions the documentation names exist. It
-# needs meson_options.txt and the C sources, which the nix build of the
-# documentation does not have; CI runs it on the checkout.
+# Check the names against the same source tree that supplies the options.
 check-identifiers:
 	$(PYTHON) ../tools/check_identifiers.py ../..
 
-# chapters/build-options-list.typ is generated from meson_options.txt.
+# Both the option reference and the slide excerpts use meson_options.txt.
 check-options:
 	$(PYTHON) ../tools/gen_meson_options.py --check ../..
 

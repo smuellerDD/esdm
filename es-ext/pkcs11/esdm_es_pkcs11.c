@@ -35,8 +35,8 @@
  *   is looked for again on demand, at most every
  *   ESDM_PKCS11_RETRY_INTERVAL_SEC, the module loaded anew when its slots
  *   hold none: SoftHSM, for one, sees a new token only then.
- * - A token is tested - two reads that have to differ - when it is bound and
- *   on every self test. Its data is claimed in full while the last test
+ * - A token is tested - two reads that differ, three equal ones being a
+ *   repetition - when it is bound and on every self test. Its data is claimed in full while the last test
  *   passed, and the ESDM credits the declared entropy rate of it.
  *
  * The callbacks are called from one thread: no lock.
@@ -180,20 +180,32 @@ static void esdm_es_pkcs11_login(void)
 static const char esdm_es_pkcs11_repeated[] = "the token repeated its output";
 
 /*
- * Two reads of the bound token that have to differ: 0, -EFAULT if it repeated
- * its output, -EIO if it did not deliver - it is looked for again then
+ * Two reads of the bound token differ. Equal reads can happen by chance, so
+ * they call for a third one, and only three equal reads are a repetition:
+ * 0, -EFAULT if the token repeated its output, -EIO if it did not deliver -
+ * it is looked for again then
  */
 static int esdm_es_pkcs11_test_token(void)
 {
 	uint8_t first[16], second[16];
+	bool repeated = false;
 	int ret = 0;
 
 	if (PKCS11_generate_random(pkcs11.slot, first, sizeof(first)) ||
-	    PKCS11_generate_random(pkcs11.slot, second, sizeof(second))) {
+	    PKCS11_generate_random(pkcs11.slot, second, sizeof(second)))
+		ret = -EIO;
+	else if (!memcmp(first, second, sizeof(first))) {
+		if (PKCS11_generate_random(pkcs11.slot, second,
+					   sizeof(second)))
+			ret = -EIO;
+		else
+			repeated = !memcmp(first, second, sizeof(first));
+	}
+
+	if (ret) {
 		esdm_es_pkcs11_drop_slot();
 		esdm_es_pkcs11_error(LOGGER_ERR, "the token did not deliver");
-		ret = -EIO;
-	} else if (!memcmp(first, second, sizeof(first))) {
+	} else if (repeated) {
 		pkcs11.test = ESDM_PKCS11_TEST_FAILED;
 		esdm_es_pkcs11_error(LOGGER_ERR, esdm_es_pkcs11_repeated);
 		ret = -EFAULT;

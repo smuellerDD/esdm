@@ -1,6 +1,6 @@
 /*
- * Test of the seeding under the AIS 20/31 NTG.1 seeding strategy with one
- * entropy source that delivers
+ * Test of the seeding with the Jitter RNG in its AIS 20/31 NTG.1 mode and
+ * another entropy source that delivers
  *
  * Copyright (C) 2026, Stephan Mueller <smueller@chronox.de>
  *
@@ -22,12 +22,11 @@
 
 /*
  * One entropy source other than the Jitter RNG delivers with every collection,
- * and no other source delivers anything. Under the NTG.1 seeding strategy this
- * fully seeds no DRNG, with or without the NTG.1 mode of the Jitter RNG
- * (es_jent_ntg1): the seeding has to return and leave the ESDM not fully
- * seeded. With the Jitter RNG credited in addition, at half of what a full
- * seed takes of it, the seeding has to add up collections and reach the fully
- * seeded level.
+ * and no other source delivers anything. With the Jitter RNG in its NTG.1
+ * mode (es_jent_ntg1) this fully seeds no DRNG: the seeding has to return and
+ * leave the ESDM not fully seeded. With the Jitter RNG credited in addition,
+ * at half of what a full seed takes of it, the seeding has to add up
+ * collections and reach the fully seeded level.
  */
 
 #include <signal.h>
@@ -46,8 +45,7 @@
 #include "helper.h"
 #include "test_pertubation.h"
 
-#if defined(ESDM_TESTMODE) && defined(ESDM_AIS2031_NTG1_SEEDING_STRATEGY) &&   \
-	defined(ESDM_ES_JENT)
+#if defined(ESDM_TESTMODE) && defined(ESDM_JENT_NTG1) && defined(ESDM_ES_JENT)
 
 /* Seconds a seeding may take; one that does not return spins for good */
 #define OS_SECONDS 30
@@ -129,9 +127,8 @@ static int os_test(const struct os_source *source)
 	}
 
 	/*
-	 * Now the fully seeded level is in reach: of the Jitter RNG alone in
-	 * its NTG.1 mode, of the two sources otherwise - with the second
-	 * collection in either case.
+	 * Now the fully seeded level is in reach of the Jitter RNG, with the
+	 * second collection.
 	 */
 	atomic_store(&seed_entropy_ptr, -1);
 	alarm(OS_SECONDS);
@@ -141,9 +138,8 @@ static int os_test(const struct os_source *source)
 	printf("with the Jitter RNG: %u and %u bits with the first two collections\n",
 	       seed_entropy[0], seed_entropy[1]);
 	if (!esdm_state_fully_seeded()) {
-		printf("FAIL: %s and the Jitter RNG at %u bits (NTG.1 mode: %s) did not fully seed the ESDM\n",
-		       source->name, OS_JENT_RATE,
-		       esdm_jent_ntg1() ? "yes" : "no");
+		printf("FAIL: %s and the Jitter RNG at %u bits did not fully seed the ESDM\n",
+		       source->name, OS_JENT_RATE);
 		ret = 1;
 	}
 
@@ -161,6 +157,11 @@ int main(void)
 	esdm_logger_set_verbosity(LOGGER_NONE);
 	sigaction(SIGALRM, &sa, NULL);
 
+	if (!esdm_jent_ntg1()) {
+		printf("The Jitter RNG has no NTG.1 mode here\n");
+		return 77;
+	}
+
 	for (i = 0; i < ARRAY_SIZE(os_sources) && ret == 77; i++)
 		ret = os_test(&os_sources[i]);
 
@@ -173,7 +174,7 @@ int main(void)
 
 int main(void)
 {
-	printf("Test mode, NTG.1 seeding strategy or Jitter RNG not compiled in\n");
+	printf("Test mode or NTG.1 mode of the Jitter RNG not compiled in\n");
 
 	return 77;
 }

@@ -18,15 +18,13 @@
  */
 
 /*
- * The backend of esdm-tool for the EGD interface, see backend.h: the one of a
- * build without the RPC interface (meson option esdm-server-rpc). It carries
- * out what the EGD protocol with the extensions of the ESDM can express, see
- * esdm_egd_protocol.h, through libesdm_egd_client. The commands of the tool it
- * cannot express are refused by main() with what tool_be_missing() says.
+ * The backend of esdm-tool for the EGD interface, see backend.h, in a build
+ * without the RPC interface (meson option esdm-server-rpc). Commands that the
+ * EGD protocol with the ESDM extensions, see esdm_egd_protocol.h, cannot
+ * express are refused by main() with what tool_be_missing() says.
  *
- * There is one socket for all commands. The ESDM carries out the privileged
- * ones for a peer connected as root, which is what the tool insists on for
- * them in any case.
+ * There is one socket for all commands: the ESDM carries out the privileged
+ * ones for a peer connected as root.
  */
 
 #define _GNU_SOURCE
@@ -58,10 +56,7 @@ const char *tool_be_missing(void)
 	return "the RPC interface, which is not part of this build (meson option esdm-server-rpc)";
 }
 
-/*
- * The socket of the server: the one the environment names, else the one a
- * server of this build serves when it is given none.
- */
+/* The socket the environment names, else the default of the server */
 static const char *tool_be_socket(void)
 {
 	const char *path = secure_getenv(TOOL_BE_SOCKET_ENV);
@@ -94,9 +89,8 @@ const char *const *tool_be_sockets(void)
 }
 
 /*
- * A client is one connection and serializes its requests. Each thread has one
- * of its own, so that the threads of the stress modes load the server side by
- * side instead of taking turns on one connection.
+ * A client is one connection and serializes its requests: each thread has its
+ * own, so that the stress modes load the server in parallel.
  */
 static pthread_key_t tool_be_key;
 static pthread_once_t tool_be_key_once = PTHREAD_ONCE_INIT;
@@ -220,9 +214,8 @@ int tool_be_get_min_reseed_secs(unsigned int *seconds)
 }
 
 /*
- * One bulk read standing for the read @read_cmd that does not wait.
- *
- * @return the number of bytes delivered, which may be none, < 0 on error
+ * One bulk read in place of the read @read_cmd that does not wait. Returns the
+ * number of bytes delivered, which may be none, < 0 on error.
  */
 static ssize_t tool_be_read_bulk(uint8_t read_cmd, uint8_t *buf, size_t buflen)
 {
@@ -252,17 +245,17 @@ ssize_t tool_be_get_random_bytes(uint8_t *buf, size_t buflen)
 	if (ret || !buflen)
 		return ret;
 
-	if (!esdm_egd_client_get_state_flags(tool_be_client(), &flags) &&
-	    (flags & ESDM_EGD_STATE_FLAG_OPERATIONAL))
-		return -EAGAIN;
+	ret = esdm_egd_client_get_state_flags(tool_be_client(), &flags);
+	if (ret)
+		return ret;
 
-	return 0;
+	return (flags & ESDM_EGD_STATE_FLAG_OPERATIONAL) ? -EAGAIN :
+							  -EOPNOTSUPP;
 }
 
 /*
- * A read that waits until all of @buflen is there. The blocking reads of the
- * protocol transfer 255 bytes each, so that a larger request first takes what
- * a bulk read delivers at once and waits for the remainder only.
+ * Wait until all of @buflen is there. A blocking read of the protocol transfers
+ * 255 bytes only, so first take what a bulk read delivers at once.
  */
 static ssize_t tool_be_read_wait(bool pr, uint8_t *buf, size_t buflen)
 {
@@ -310,10 +303,10 @@ ssize_t tool_be_get_random_bytes_pr(uint8_t *buf, size_t buflen)
 }
 
 /*
- * The protocol has no read with a timeout. The read that does not wait is
- * repeated until it delivered everything or the time is up. The ESDM holds
- * such a read back for up to a second while its DRNGs await a reseed, so that
- * the timeout may be exceeded by that much.
+ * The protocol has no read with a timeout: the read that does not wait is
+ * repeated until it delivered everything or the time is up. The ESDM holds such
+ * a read back for up to a second while its DRNGs await a reseed, so the timeout
+ * may be exceeded by that much.
  */
 ssize_t tool_be_get_random_bytes_full_timeout(uint8_t *buf, size_t buflen,
 					      struct timespec *ts)
@@ -349,14 +342,15 @@ ssize_t tool_be_get_random_bytes_full_timeout(uint8_t *buf, size_t buflen,
 }
 
 /*
- * Data with an entropy claim: the data first, with the insertion of the ESDM
- * extensions, which the ESDM confirms, and the claim after it. The pool thus
- * never holds a credit for data that is not in it yet, and a failed insertion
- * is reported, neither of which the write entropy command of EGD offers: it
- * credits with each of its 255 byte transfers and has no answer. The claim is
- * honored for a peer connected as root only, so that it is preceded by a
- * privileged command that changes nothing but is refused for any other peer,
- * before any data is inserted.
+ * Data with an entropy claim: first the data, with the insertion of the ESDM
+ * extensions that the ESDM confirms, then the claim. The pool thus never holds
+ * a credit for data not in it yet, and a failed insertion is reported; the
+ * write entropy command of EGD credits with each 255 byte transfer and has no
+ * answer. The claim is honored for a peer connected as root only: a privileged
+ * command that changes nothing goes first, so that any other peer is refused
+ * before data is inserted. All of it is one operation of the client library, on
+ * one connection: a server restarted after the insertion gets the data again
+ * and not a claim for data it never received.
  */
 int tool_be_rnd_add_entropy(const uint8_t *entropy_buf, size_t entropy_buf_len,
 			    uint32_t entropy_cnt)
@@ -368,11 +362,10 @@ int tool_be_rnd_add_entropy(const uint8_t *entropy_buf, size_t entropy_buf_len,
 	if (entropy_cnt > entropy_buf_len * 8)
 		return -EINVAL;
 
-	if (entropy_cnt) {
-		ret = esdm_egd_client_add_to_entropy_count(client, 0);
-		if (ret)
-			return ret;
-	}
+	if (entropy_cnt)
+		return esdm_egd_client_insert_entropy(client, entropy_buf,
+						      entropy_buf_len,
+						      entropy_cnt);
 
 	while (entropy_buf_len) {
 		size_t chunk = (entropy_buf_len > ESDM_EGD_MAX_BULK) ?
@@ -387,10 +380,7 @@ int tool_be_rnd_add_entropy(const uint8_t *entropy_buf, size_t entropy_buf_len,
 		entropy_buf_len -= chunk;
 	}
 
-	if (!entropy_cnt)
-		return 0;
-
-	return esdm_egd_client_add_to_entropy_count(client, entropy_cnt);
+	return 0;
 }
 
 int tool_be_rnd_clear_pool(void)

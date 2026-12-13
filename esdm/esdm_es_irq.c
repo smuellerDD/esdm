@@ -47,9 +47,9 @@ static enum esdm_es_data_size esdm_irq_data_size = esdm_es_data_equal;
  */
 static DEFINE_MUTEX_UNLOCKED(irq_mutex);
 /*
- * The state of the health tests the kernel module reports (ESDM_IRQ_HEALTH),
- * taken whenever the entropy source is asked for its entropy, for data or
- * for its status. Protected by irq_mutex (write lock).
+ * Health test state the kernel module reports (ESDM_IRQ_HEALTH), taken whenever
+ * the entropy source is asked for its entropy, data or status. Protected by
+ * irq_mutex (write lock).
  */
 static struct esdm_kernel_health esdm_irq_health;
 
@@ -147,7 +147,7 @@ static uint32_t esdm_irq_entropylevel_locked(uint32_t requested_bits)
 	if (esdm_irq_set_entropy_rate_locked(esdm_irq_requested_bits_set) < 0)
 		return 0;
 
-	/* The health tests: a failure is why the entropy source holds nothing */
+	/* The health tests: a failure is why the source holds nothing */
 	esdm_irq_health_poll_locked();
 
 	/* Read entropy level */
@@ -243,10 +243,12 @@ static int esdm_irq_initialize(void)
 
 	/*
 	 * The presence of the interrupt entropy source implies that the main
-         * entropy source of the kernel random.c is being taken away.
+	 * entropy source of the kernel random.c is being taken away. A cap:
+	 * a lower rate, like one of 0, stays.
 	 */
 	esdm_config_es_krng_entropy_rate_set(
-		ESDM_ES_IRQ_MAX_KERNEL_RNG_ENTROPY);
+		min_uint32(esdm_config_es_krng_entropy_rate(),
+			   ESDM_ES_IRQ_MAX_KERNEL_RNG_ENTROPY));
 
 	esdm_es_add_entropy();
 

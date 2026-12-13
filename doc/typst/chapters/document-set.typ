@@ -15,14 +15,14 @@ built from one source tree and carry the same version:
   20/31.
 
 / Formal Verification: the model checking of the concurrent parts in
-  detail: the models, the properties, the scope and the findings. The design
-  document states its role in the design.
+  detail: the models, the properties, the scope and the findings. It is a
+  preview and work in progress, not fully reviewed and subject to change.
 
 / Manual: how to build, install, operate and integrate the #ac("ESDM"), the
-  command line of its programs, and how to develop with it.
+  command line of its programs and how to develop with it.
 
 #par(first-line-indent: 0pt)[A reference to a part of another document
-gives the number there, followed by the document in parentheses: section
+gives the number in that document, followed by its name in parentheses: section
 3.2~(Design), table 12~(Formal Verification), chapter 4~(Manual). A
-reference without such a name points into the document at hand. The numbers
-hold for the documents of the same version.]
+reference without such a name refers to the present document. The numbers
+are valid for the documents of the same version.]

@@ -3,22 +3,22 @@
 
 = eBPF Entropy Source Assessment <sec:ebpf-assessment>
 
-This chapter is for auditors and for integrators who run the #ac("ESDM") on a
+This chapter addresses auditors and integrators who run the #ac("ESDM") on a
 stock Linux kernel. It assesses the #acs("eBPF")-based interrupt and scheduler
 entropy sources (meson options `es_irq_ebpf` and `es_sched_ebpf`, section
 @sec:ebpf) against #ac("SP") 800-90B @sp80090b and #ac("FIPS") 140-3 #ac("IG")
-D.J @fips1403ig. They observe events similar to those of
-the entropy sources of chapter @sec:kernel-es-assessment, but with other hooks,
-another clock and another conditioning component. The chapter therefore walks
-through the same requirements in the same order (section @sec:ebpf-90b),
-refers to chapter @sec:kernel-es-assessment where the answer is the same and
-lists the deviations of the #ac("eBPF") entropy sources in section
-@sec:ebpf-deviations.
-The measurements of section @sec:ebpf-measurements show what the assessment
-yields in a #ac("KVM") guest; they provide no entropy rate for another system
-(section @sec:ebpf-config). By default, the #ac("ESDM") credits neither entropy source
-(`es_irq_ebpf_entropy_rate=0`, `es_sched_ebpf_entropy_rate=0`): the integrator
-must determine the rates in the deployment environment.
+D.J @fips1403ig. They observe events similar to those of the entropy sources
+of chapter @sec:kernel-es-assessment, but with other hooks, another clock and
+another conditioning component. The chapter therefore addresses the same
+requirements in the same order (section @sec:ebpf-90b), refers to chapter
+@sec:kernel-es-assessment where the answer is the same and lists the
+deviations of the #ac("eBPF") entropy sources in section
+@sec:ebpf-deviations. The measurements of section @sec:ebpf-measurements
+show what the assessment yields in a #ac("KVM") guest; they provide no
+entropy rate for another system (section @sec:ebpf-config). By default, the
+#ac("ESDM") credits neither entropy source (`es_irq_ebpf_entropy_rate=0`,
+`es_sched_ebpf_entropy_rate=0`): the integrator must determine the rates in
+the deployment environment.
 
 == Differences from the Kernel Module <sec:ebpf-differences>
 
@@ -49,8 +49,8 @@ of the kernel module `esdm_es`.
       [Health tests], [Stuck test always; #ac("RCT"), #ac("APT") and start-up
       test with
         `fips=1`; over all #ac("CPU", pl: true)],
-        [All tests in #ac("FIPS") mode, #ac("SP") 800-90C mode or with the NTG.1
-        seeding strategy; per #ac("CPU")],
+        [All tests in #ac("FIPS") mode or #ac("SP") 800-90C mode; per
+        #ac("CPU")],
       [Oversampling rate], [`ESDM_ES_OSR` of the Makefile, default 3],
         [`es_irq_ebpf_osr`, `es_sched_ebpf_osr`, default 1],
       [Credit per event], [1/`ESDM_ES_OSR` bits],
@@ -80,18 +80,18 @@ of the kernel module `esdm_es`.
 The scheduler entropy sources thus observe different events: the kernel
 module timestamps the wakeup of a task, the #ac("eBPF") program the switch of a
 #ac("CPU") from one task to another. A wakeup often leads to a context switch,
-but a context switch also happens when a task blocks, yields or is preempted.
+but a context switch also occurs when a task blocks, yields or is preempted.
 The interrupt entropy sources observe the same interrupts; the #ac("eBPF")
-program fires once per interrupt handler, i.e. several times for an interrupt
-line that devices share.
+program is invoked once per interrupt handler, i.e. several times for an
+interrupt line that devices share.
 
 == SP 800-90B Assessment <sec:ebpf-90b>
 
-This section has one item per requirement of #ac("FIPS") 140-3 #ac("IG") D.J
-@fips1403ig and of #ac("SP") 800-90B @sp80090b sections 3 and 4, in the order
-of chapter @sec:kernel-es-assessment. Each item names the section of that
-chapter that states the requirement, and then how the #ac("eBPF") entropy
-sources meet it.
+This section contains one item per requirement of #ac("FIPS") 140-3
+#ac("IG") D.J @fips1403ig and of #ac("SP") 800-90B @sp80090b sections 3
+and 4, in the order of chapter @sec:kernel-es-assessment. Each item names
+the section of that chapter that states the requirement, and then how the
+#ac("eBPF") entropy sources meet it.
 
 === FIPS 140-3 IG D.J <sec:ebpf-igdj>
 
@@ -104,21 +104,21 @@ of `tests/es_ebpf_testing` documents the procedure. Section
 @sec:ebpf-measurements gives the results.]
 
 #paragraph[Heuristic analysis][Requirement: section @sec:igdj-heuristic. The
-analysis is that of #ac("SP") 800-90B section 3.2.2 requirement 3 in section
-@sec:ebpf-90b-322.]
+analysis is given under #ac("SP") 800-90B section 3.2.2 requirement 3 in
+section @sec:ebpf-90b-322.]
 
 #paragraph[Additional comment 1][Requirement: section @sec:igdj-c1.
 `esdm-ebpf-collect` loads its own copy of the #ac("eBPF") programs and writes
 every delta of the assessed #ac("CPU"), as the program computes it for the
 collection (`esdm_ebpf_collect` in
-`esdm/es_ebpf/esdm_es_ebpf_common.bpf.h`). Two properties keep the tool from
-changing what it measures: it drains the ring buffer every 50 ms instead of
-being woken up for every delta, and it moves itself off the assessed
+`esdm/es_ebpf/esdm_es_ebpf_common.bpf.h`). Two properties prevent the tool
+from altering what it measures: it drains the ring buffer every 50 ms instead
+of being woken up for every delta, and it migrates away from the assessed
 #ac("CPU"). Otherwise, each of its own context switches would be an event of
-the scheduler entropy source, which in turn would wake the tool up. The
+the scheduler entropy source, which in turn would wake up the tool. The
 collection differs from the operation in one respect: the copy runs with the
-health tests off, so that it also records the deltas of timestamps that the
-stuck test rejects in operation. As for the kernel module, the tester must
+health tests disabled, so that it also records the deltas of timestamps that
+the stuck test rejects in operation. As for the kernel module, the tester must
 store the data in a file system in memory.]
 
 #paragraph[Additional comment 2][Requirement: section @sec:igdj-c2. The worst
@@ -151,19 +151,23 @@ one:]
   to its security strength, 256 bits for the XDRBG-256
   (`ESDM_XDRBG_SECURITY_STRENGTH_BITS`). `esdm_ebpf_get_ent` generates the
   output in blocks of at most 256 bits, each by a reseed and a generate
-  operation of its own (`esdm_xdrbg_extract`). A request of 320 or 384 bits,
-  which the seeding issues with the #ac("SP") 800-90C oversampling (section
-  @sec:seeding-request), takes a second block of 64 or 128 bits, as in the
-  kernel module (section @sec:90b-315). The pool collects the deltas of one
-  block only (`esdm_ebpf_events_per_block`); the deltas beyond it stay in the
-  ring buffer, and the second block is reseeded with the deltas fetched from
-  there for it. Each block is credited with the entropy of its deltas, less
-  the oversampling. The test `tests/es/es_ebpf_pool_test.c` requests 384 bits
-  from a pool that was handed the deltas of more than two blocks and compares
-  the output with that of an XDRBG-256 that generates at most 256 bits per
-  reseed; the pool is credited with the 256 bits of the one block it holds
-  the deltas of. The second block with deltas of its own needs the loaded
-  #ac("eBPF") programs and is not covered by a test.
+  operation of its own (`esdm_xdrbg_extract`). The seeding issues requests of
+  320 or 384 bits with the #ac("SP") 800-90C oversampling (section
+  @sec:seeding-request). Such a request takes a second block of 64 or 128
+  bits, as in the kernel module (section @sec:90b-315).
+
+  The pool collects the deltas of one block only
+  (`esdm_ebpf_events_per_block`). The deltas beyond it stay in the ring
+  buffer, and the second block is reseeded with the deltas fetched from there
+  for it. Each block is credited with the entropy of its deltas, less the
+  oversampling.
+
+  The test `tests/es/es_ebpf_pool_test.c` requests 384 bits from a pool that
+  received the deltas of more than two blocks. It compares the output with
+  that of an XDRBG-256 that generates at most 256 bits per reseed. The pool
+  is credited with the 256 bits of the one block whose deltas it holds. The
+  second block with deltas of its own needs the loaded #ac("eBPF") programs
+  and is not covered by a test.
 
 - Deviation – input before every output: the resolution requires at least
   $n_"in"$ bits with at least $h_"in"$ bits of entropy before each output. An
@@ -190,8 +194,8 @@ is made.]
 
 #paragraph[Section 3.1.1][Requirement: section @sec:90b-311. Item 1:
 `esdm-ebpf-collect` writes the deltas of one #ac("CPU") in the order of the
-events; 1,000,000 deltas form the sequential data set. A delta that finds the
-ring buffer full is lost, and the data set continues with the following ones
+events; 1,000,000 deltas form the sequential data set. A delta that meets a
+full ring buffer is lost, and the data set continues with the following ones
 without a mark; the tool does not report how long the runs of consecutive
 deltas are. The idle data sets of section @sec:ebpf-measurements hold fewer
 than 1,000,000 deltas and do not meet item 1. Item 2 does not apply as long
@@ -213,7 +217,7 @@ oversampling rate up, so that the cut-off values of the health tests are not
 less strict than the measurement warrants. With an oversampling rate of 1, the
 lowest value that `es_irq_ebpf_osr` and `es_sched_ebpf_osr` accept, the
 #ac("ESDM") credits at most 1 bit per delta, however high the measured
-min-entropy is. The two settings exist side by side because the entropy rate
+min-entropy is. The two settings coexist because the entropy rate
 is the unit in which the #ac("ESDM") credits every entropy source, while the
 oversampling rate states the entropy $H = 1 \/ "OSR"$ that the health tests
 assume; the accounting takes the smaller of the two
@@ -231,7 +235,7 @@ after the 100 timestamps that determine the #ac("GCD"). In an operation with
 the health tests, the start-up test consumes the first 1,024 timestamps of a
 #ac("CPU"), and the entropy source uses the deltas after them: the restart
 data then precede the data of the first output, which #ac("SP") 800-90B
-section 3.1.4.1 asks to be collected. Without the health tests, the restart
+section 3.1.4.1 specifies for collection. Without the health tests, the restart
 data are the data of the first output. The restart is that of the entropy
 source, not of the system.]
 
@@ -239,13 +243,13 @@ source, not of the system.]
 component is the XDRBG-256 pool, the only element of the conditioning chain.
 Its input is the deltas inserted since the last extraction, 64 bits each, so
 that the input size is a multiple of the size of the noise source output. The
-pool takes deltas until they are credited with the entropy of one output
+pool accepts deltas until they are credited with the entropy of one output
 block: the security strength of 256 bits plus, with the #ac("SP") 800-90C
 oversampling, 64 bits (`esdm_ebpf_events_per_block`); it credits no more, as
 one block emits no more (section @sec:ebpf-igdj). The output size $n_"out"$
 is that of the block: 256 bits, and 64 or 128 bits for the second block of a
 request for 320 or 384 bits. Neither size is fixed: $n_"out"$ follows the
-request, and $n_"in"$ is whatever was collected when the block is generated.
+request, and $n_"in"$ is the amount collected when the block is generated.
 This deviates from the requirement of fixed sizes; the #ac("ESDM") reports
 the entropy credited with the output instead of a fixed entropy per block.
 The narrowest internal width is the state of 512 bits (section
@@ -268,8 +272,8 @@ for the kernel module.]
 
 #paragraph[Section 3.1.5.2][As section @sec:90b-3152: where the XDRBG-256 is
 not accepted as vetted, the pool is a non-vetted conditioning component, and
-the accounting does not adapt. The #ac("eBPF") entropy sources have no other
-conditioning component to fall back to.]
+the accounting does not adapt. The #ac("eBPF") entropy sources have no
+alternative conditioning component.]
 
 #paragraph[Section 3.1.6][Requirement: section @sec:90b-316. Each #ac("eBPF")
 entropy source has one noise source, the timing of context switches or of the
@@ -287,14 +291,14 @@ health tests; this chapter gives the justification and, in sections
 @sec:ebpf-measurements and @sec:ebpf-config, its limits.]
 
 #paragraph[Requirement 2][Requirement: section @sec:90b-321-2. Section
-@sec:ebpf describes the operation, the item on #ac("IG") D.J additional
+@sec:ebpf describes the operation, and the item on #ac("IG") D.J additional
 comment 1 in section @sec:ebpf-igdj how the data is obtained.]
 
 #paragraph[Requirement 3][Requirement: section @sec:90b-321-3. The operating
 conditions are a Linux kernel with #ac("BTF") information, a monotonic clock
 with a high resolution and the occurrence of events. The #ac("ESDM") checks
 the first two when it starts and disables the entropy source otherwise
-(section @sec:ebpf): it takes the clock as coarse if the smallest step
+(section @sec:ebpf): it regards the clock as coarse if the smallest step
 between 256 successive readings exceeds 1,000 ns
 (`esdm_ebpf_highres_timer`). As for the kernel module, the noise sources are
 non-physical, and #ac("IG") D.K resolution 23 does not apply.]
@@ -320,7 +324,7 @@ restricted to a test build and to root, and the tool refuses to run in
 #ac("FIPS") mode. The item on #ac("IG") D.J additional comment 1 in section
 @sec:ebpf-igdj states why the collection does not alter the behavior. The
 refusal has a consequence: the data of a system that operates in #ac("FIPS")
-mode are collected with the #ac("FIPS") mode off.]
+mode are collected with the #ac("FIPS") mode disabled.]
 
 #paragraph[Requirement 7][Requirement: section @sec:90b-321-7. The item on
 section 3.1.4 in section @sec:ebpf-90b-31 describes the restart.]
@@ -400,7 +404,7 @@ they require root and no knowledge of the noise source.]
 #paragraph[Requirement 4][Requirement: section @sec:90b-324-4. The tool runs
 on the system that hosts the #ac("ESDM"), with the clock of the deployed
 entropy sources. Two conditions differ from the operation: the #ac("FIPS")
-mode is off, and the health tests are off (items on requirement 6 of section
+mode and the health tests are disabled (items on requirement 6 of section
 3.2.1 and on #ac("IG") D.J additional comment 1).]
 
 #paragraph[Requirement 5][Requirement: section @sec:90b-324-5. The tool loads
@@ -420,11 +424,11 @@ The #ac("eBPF") programs implement the stuck test, the #ac("RCT"), the
 #ac("APT") and the start-up test of section @sec:health-tests
 (`esdm/es_ebpf/esdm_es_ebpf_health.bpf.h`) with the cut-off values of
 `kernel/shared/esdm_health_cutoffs.h` for the configured oversampling rate.
-They run all of them in #ac("FIPS") mode, in #ac("SP") 800-90C mode and with
-the NTG.1 seeding strategy, the modes for which an assessment of the entropy
-source is claimed (`esdm_ebpf_fill_config`), and none of them otherwise – the
-stuck test included, unlike the kernel module. The items below hold for these
-three modes; in any other mode, the #ac("eBPF") entropy sources meet none of
+They run all of them in #ac("FIPS") mode and in #ac("SP") 800-90C mode, the
+modes for which an assessment of the entropy source is claimed
+(`esdm_ebpf_fill_config`), and none of them otherwise – the stuck test
+included, unlike the kernel module. The items below hold for these
+two modes; in any other mode, the #ac("eBPF") entropy sources meet none of
 the requirements of #ac("SP") 800-90B section 4.
 
 #paragraph[Section 4.2][Requirement: section @sec:90b-42. A #ac("CPU")
@@ -440,10 +444,11 @@ test as a further test, and the start-up test.]
 consuming application is the #ac("ESDM") server, of which the conditioning
 pool is a part. The cut-off values and their false positive probabilities are
 those of the kernel module. On an intermittent failure, the #ac("CPU")
-restarts its start-up test, which stops its collection, and drops the deltas
-it has not handed over. The #ac("ESDM") server reads the failure from the
-state of the programs, invalidates the entropy credited for the pool – the
-data stays in the pool as input without credit – and logs the failing test.
+restarts its start-up test, which stops its collection, and discards the
+deltas it has not yet delivered. The #ac("ESDM") server reads the failure
+from the state of the programs, invalidates the entropy credited for the
+pool and for the deltas still waiting in the ring buffer – the data is pool
+input without credit – and logs the failing test.
 After a permanent failure, the #ac("ESDM") no longer credits the entropy
 source until it is reset, its self test fails, and its status reports the
 permanent failure: the entropy source delivers no credited output, and the
@@ -529,7 +534,7 @@ to the answer of the kernel module, whose limits it shares:
   @sec:ebpf-90b-31).
 
 - #ac("SP", cap: true) 800-90B section 3.2.4 requirement 4: the raw data are
-  collected with the #ac("FIPS") mode and the health tests off (section
+  collected with the #ac("FIPS") mode and the health tests disabled (section
   @sec:ebpf-90b-324).
 
 == eBPF Entropy Source Measurements <sec:ebpf-measurements>
@@ -681,8 +686,11 @@ delta and the configuration they lead to by the rule of the item on
 sources in a #ac("KVM") guest,
   in bits per delta, and the resulting configuration]) <tab:ebpf-min-entropy>
 
-Table @tab:ebpf-restart lists the restart tests in the guest, each validating
-the estimate $H_I$ of the same load profile.
+Table @tab:ebpf-restart lists the restart tests in the guest. Its column
+$H_I$ holds the estimate $H$ of table @tab:ebpf-min-entropy of the same load
+profile, without the estimate of the submitter, which is at most 1 bit per
+delta (section @sec:ebpf-90b-31). The restart tests are thus validated against
+the stricter value.
 
 #figure(
 {
@@ -716,12 +724,12 @@ All restart tests passed the sanity check and the validation test. They
 support $min(H_r, H_c, H_I)$ bits per delta, at least 6.64 bits for every load
 profile. The values 6.638383, 6.638399 and 7.353758, which recur in the
 tables, are ceilings of the estimators for data sets of this size, as
-section @sec:90b-314 explains: the lowest estimate of 6.64 bits is the value
-an ideal source yields as well. The idle interrupt entropy source has no
-restart test: at one interrupt every 2.048 seconds, one row of 1,000 deltas takes 34 minutes. At 36
-context switches per second, one restart of the idle scheduler entropy source
-takes about 30 seconds; its 1,000 restarts ran in four identical guests in
-parallel, 250 each.
+section @sec:90b-314 explains: the lowest estimate of 6.64 bits is also the
+value an ideal source yields. The idle interrupt entropy source has no
+restart test: at one interrupt every 2.048 seconds, one row of 1,000 deltas
+takes 34 minutes. At 36 context switches per second, one restart of the idle
+scheduler entropy source takes about 30 seconds; its 1,000 restarts ran in
+four identical guests in parallel, 250 each.
 
 === Configuration <sec:ebpf-config>
 
@@ -740,11 +748,11 @@ they apply to no other system: the integrator must measure the deployment
 environment. The #ac("ESDM") credits at most one of the four interrupt and
 scheduler entropy sources (section @sec:kernel-es-overview).
 
-The defaults have these reasons, stated with the options in
+The defaults have the following reasons, stated with the options in
 `meson_options.txt` and in the README of `tests/es_ebpf_testing`:
 
-- Entropy rates of 0: an entropy source is not credited before its rate was
-  measured in the deployment environment. For the interrupt entropy source,
+- Entropy rates of 0: an entropy source is not credited before its rate has
+  been measured in the deployment environment. For the interrupt entropy source,
   0 is also the recommended setting, as the kernel #ac("RNG") processes the
   same interrupt events.
 

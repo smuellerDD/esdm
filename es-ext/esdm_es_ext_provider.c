@@ -258,9 +258,9 @@ int esdm_es_ext_provider_cli_main(const struct esdm_es_ext_provider_cli *cli,
 	unsigned int client_uids_num = 0, i, verbose = 0;
 	/*
 	 * Root, the user and the group of the provider: the ESDM, its
-	 * privileges dropped, connects as a member of that group
-	 * (esdm-server --groupname) or of the one of --group. With a mode for
-	 * every user, each could occupy the backlog the ESDM connects through.
+	 * privileges dropped, connects as a member of that group (esdm-server
+	 * --groupname) or of the one of --group. With a mode for every user,
+	 * each could occupy the backlog.
 	 */
 	mode_t mode = 0660;
 	gid_t group = (gid_t)-1;

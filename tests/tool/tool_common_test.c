@@ -252,7 +252,7 @@ static void test_handle_messages(void)
 {
 #define NUM_WORKERS 3
 	int pairs[NUM_WORKERS][2];
-	int sockets[NUM_WORKERS];
+	struct pollfd sockets[NUM_WORKERS];
 	char *out;
 	unsigned int i;
 
@@ -266,7 +266,7 @@ static void test_handle_messages(void)
 			}
 			return;
 		}
-		sockets[i] = pairs[i][0];
+		sockets[i].fd = pairs[i][0];
 	}
 
 	/*
@@ -323,14 +323,17 @@ static void test_handle_messages(void)
 
 	/* Every worker that reported its final result is dropped */
 	for (i = 0; i < NUM_WORKERS; i++)
-		CHECK(sockets[i] == -1,
+		CHECK(sockets[i].fd == -1 &&
+			      fcntl(pairs[i][0], F_GETFD) == -1 &&
+			      errno == EBADF,
 		      "the socket of worker %u was not retired", i);
 
 	free(out);
 
 out:
 	for (i = 0; i < NUM_WORKERS; i++) {
-		close(pairs[i][0]);
+		if (sockets[i].fd >= 0)
+			close(sockets[i].fd);
 		close(pairs[i][1]);
 	}
 #undef NUM_WORKERS
@@ -339,7 +342,7 @@ out:
 static void test_handle_messages_cpu_usage(void)
 {
 	int pair[2];
-	int sockets[1];
+	struct pollfd sockets[1];
 	struct test_msg final;
 	char *out;
 
@@ -347,7 +350,7 @@ static void test_handle_messages_cpu_usage(void)
 		CHECK(0, "socketpair() failed: %s", strerror(errno));
 		return;
 	}
-	sockets[0] = pair[0];
+	sockets[0].fd = pair[0];
 
 	final = make_msg(1, 7, 500.0, 16000.0, 64);
 	CHECK_EQ(write(pair[1], &final, sizeof(final)),
@@ -364,7 +367,6 @@ static void test_handle_messages_cpu_usage(void)
 	out = capture_end();
 	if (!out) {
 		CHECK(0, "the collector output could not be read back");
-		close(pair[0]);
 		close(pair[1]);
 		return;
 	}
@@ -390,7 +392,6 @@ static void test_handle_messages_cpu_usage(void)
 	      "the call rate was not reported (output: %s)", out);
 
 	free(out);
-	close(pair[0]);
 	close(pair[1]);
 }
 

@@ -42,10 +42,10 @@
 #include "es_ext_test_util.h"
 #include "esdm_es_ext.h"
 
-#define GET ESDM_ES_EXT_PROTO_GET_ENTROPY
-#define SELF ESDM_ES_EXT_PROTO_SELFTEST
-#define STAT ESDM_ES_EXT_PROTO_STATUS
-#define INFO ESDM_ES_EXT_PROTO_INFO
+#define GET ES_EXT_TEST_CALL_GET_ENTROPY
+#define SELF ES_EXT_TEST_CALL_SELFTEST
+#define STAT ES_EXT_TEST_CALL_STATUS
+#define INFO ES_EXT_TEST_CALL_INFO
 #define MAX ESDM_ES_EXT_PROTO_STATUS_MAX
 #define TEST_NAME "\"" ES_EXT_TEST_NAME "\""
 
@@ -191,25 +191,34 @@ static void test_server_alloc(void)
 /* A request followed by 4 zero bytes, which are no field of it */
 #define TEST_LONGER ((size_t)-1)
 
-/*
- * Is a request of @type for @length refused, sent in @len bytes - 0 for its
- * size?
- */
-static bool test_refused(uint16_t type, uint32_t length, size_t len)
+/* Is the message @req of @len bytes refused: the connection closed? */
+static bool test_refused_msg(const uint8_t *req, size_t len)
 {
-	uint8_t req[ESDM_ES_EXT_PROTO_REQ_MAX + 4] = { 0 }, b;
-	size_t reqlen = esdm_es_ext_proto_req_pack(
-		req, ESDM_ES_EXT_PROTO_REQ_MAX, type, length);
 	struct es_ext_test_client c;
+	uint8_t b;
 	bool ret;
 
 	if (es_ext_test_client_open(&c, test_socket))
 		return false;
-	len = !len ? reqlen : len == TEST_LONGER ? reqlen + 4 : len;
 	ret = send(c.fd, req, len, MSG_NOSIGNAL) == (ssize_t)len &&
 	      !recv(c.fd, &b, 1, 0);
 	es_ext_test_client_close(&c);
 	return ret;
+}
+
+/*
+ * Is a request of @type for @length refused, sent in @len bytes - 0 for its
+ * size?
+ */
+static bool test_refused(enum es_ext_test_call type, uint32_t length,
+			 size_t len)
+{
+	uint8_t req[ESDM_ES_EXT_PROTO_REQ_MAX + 4] = { 0 };
+	size_t reqlen = es_ext_test_client_pack(
+		req, ESDM_ES_EXT_PROTO_REQ_MAX, type, length);
+
+	len = !len ? reqlen : len == TEST_LONGER ? reqlen + 4 : len;
+	return reqlen && test_refused_msg(req, len);
 }
 
 /*
@@ -221,7 +230,7 @@ static void test_server_requests(void)
 {
 	/* What the source returns, and the status of the answer */
 	static const struct {
-		uint16_t type;
+		enum es_ext_test_call type;
 		uint32_t claim;
 		int ret, status;
 	} rets[] = {
@@ -235,7 +244,7 @@ static void test_server_requests(void)
 	};
 	/* A request of @len bytes, 0 for the size of one */
 	static const struct {
-		uint16_t type;
+		enum es_ext_test_call type;
 		uint32_t length;
 		size_t len;
 	} bad[] = {
@@ -244,9 +253,11 @@ static void test_server_requests(void)
 		{ GET, ESDM_ES_EXT_PROTO_MAX_DATA + 1, 0 },
 		{ STAT, 0, 0 },
 		{ STAT, MAX + 1, 0 },
-		{ INFO, 1, 0 },
-		{ INFO + 1, 0, 0 },
 	};
+	/* The version alone, and with field 6: no request of this protocol */
+	static const uint8_t none[] = { 0x08, ESDM_ES_EXT_PROTO_VERSION };
+	static const uint8_t later[] = { 0x08, ESDM_ES_EXT_PROTO_VERSION, 0x32,
+					 0 };
 	struct es_ext_test_client c, c2;
 	unsigned int i;
 
@@ -283,6 +294,10 @@ static void test_server_requests(void)
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
 		CHECK(test_refused(bad[i].type, bad[i].length, bad[i].len),
 		      "message %u is not refused", i);
+	CHECK(test_refused_msg(none, sizeof(none)) &&
+		      test_refused_msg(later, sizeof(later)) &&
+		      test_refused_msg(none, 0),
+	      "a message without a request is not refused");
 	CHECK_EQ(es_ext_test_client_ask(&c, GET, 16), 0);
 
 	test_end(&c);

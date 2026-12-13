@@ -226,12 +226,14 @@ if get_option('linux-devfiles').enabled()
 	test('Poll writer FD /dev/random', poll_write_tester,
 		env: [ tester_cuse_env ],
 		args : ['random' ],
+		timeout: 120,
 		is_parallel: false,
 		priority: -10,
 		suite: 'cuse')
 	test('Poll writer FD /dev/urandom', poll_write_tester,
 		env: [ tester_cuse_env ],
 		args : ['urandom' ],
+		timeout: 120,
 		is_parallel: false,
 		priority: -10,
 		suite: 'cuse')

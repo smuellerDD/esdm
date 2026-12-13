@@ -99,6 +99,16 @@ static void test_unknown_option(void)
 	      rc);
 	CHECK(r.err[0] != '\0',
 	      "an unknown option was rejected without a word");
+
+	/* A valid command must not hide an error later on the line. */
+	static const char *const invalid[] = { "--no-such-option",
+					       "--timeout-msec", "extra" };
+
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		const char *const line[] = { "-r", "0", invalid[i], NULL };
+
+		CHECK_EQ(test_run(&r, line, NULL), EXIT_FAILURE);
+	}
 }
 
 /*

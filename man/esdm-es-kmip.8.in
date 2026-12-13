@@ -1,0 +1,117 @@
+.TH ESDM\-ES\-KMIP 8 "2026-12-10" "ESDM @VERSION@" "ESDM Manual"
+.SH NAME
+esdm\-es\-kmip \- serve the random number generator of a KMIP server to the ESDM
+.SH SYNOPSIS
+.B esdm\-es\-kmip
+.B \-\-kmip_server
+.IR HOST [: PORT ]
+.RB [ \-\-kmip_ca
+.IR FILE ]
+.RB [ \-\-kmip_cert
+.I FILE
+.B \-\-kmip_key
+.IR FILE ]
+.RB [ \-\-kmip_version
+.IR M.N ]
+.RB [ \-\-kmip_timeout
+.IR MS ]
+.B \-\-socket
+.I PATH
+.RI [ "provider options" ]
+.SH DESCRIPTION
+.B esdm\-es\-kmip
+asks a KMIP server for random bytes with the operation RNG Retrieve (KMIP 1.2,
+1.3, 1.4, 2.0 and 2.1) over TLS and serves them as an external entropy source, which
+.B esdm\-server \-\-es_ext
+reads. Such a server is typically a key management server in front of an HSM.
+.PP
+The certificate of the server is checked against the CA certificates and the
+host name given; TLS 1.2 is the oldest version taken. The connection is kept
+between requests and set up anew after every failure; a request that fails on
+a kept connection is sent once more on a new one. A server that cannot be
+reached is no reason not to serve: the ESDM credits nothing meanwhile. The
+server is tested on every self test of the ESDM \- two reads of 32 bytes that
+differ, or a third one after two equal ones \- and one repeating itself is credited with nothing until it
+passes again.
+.PP
+A request of the ESDM waits for the server: at most the time of
+.B \-\-kmip_timeout
+for the connect, the write and the read each. Resolving a host name is not
+bounded by it; name the server by its address where that matters.
+.SH NAME, RATE AND STATUS
+The source declares the name
+.B KMIP
+and no entropy rate: its data is claimed at 8 bits per byte, and what the
+random number generator of the server is worth is for its assessment to say \-
+see
+.B \-\-entropy_rate
+of
+.BR libesdm_es_ext (3)
+and
+.B \-\-es_ext_entropy_rate
+of
+.BR esdm\-server (8).
+Its status names the
+.BR server ,
+the
+.B protocol
+version, whether it is
+.BR connected ,
+the counts of
+.BR requests ,
+.BR bytes ,
+.B failures
+and
+.BR connects ,
+the
+.B repetition_test
+.RB ( passed ", " failed )
+and the
+.BR last_error .
+.SH OPTIONS
+.TP
+.BR \-\-kmip_server " \fIHOST\fR[:\fIPORT\fR]"
+The KMIP server, a host name or an address \- an IPv6 address with a port in
+brackets. The port is 5696 by default. Required.
+.TP
+.BR \-\-kmip_ca " \fIFILE\fR"
+The CA certificates the certificate of the server is checked against, in PEM;
+by default the trust store of the system.
+.TP
+.BR \-\-kmip_cert " \fIFILE\fR, " \-\-kmip_key " \fIFILE\fR"
+The certificate chain and the private key the client authenticates with, in
+PEM; both or none. The key is not encrypted: keep it readable for the user of
+the provider only, or pass it as a systemd credential.
+.TP
+.BR \-\-kmip_version " \fIM.N\fR"
+The protocol version announced to the server: 1.2, 1.3, 1.4, 2.0 or 2.1; 1.2
+by default. The request is the same for all of them.
+.TP
+.BR \-\-kmip_timeout " \fIMS\fR"
+The time a connect, a write and a read may each take, 100 to 10000
+milliseconds; 1000 by default.
+.TP
+.I provider options
+.B \-\-socket
+and the others of
+.BR libesdm_es_ext (3).
+.SH EXAMPLE
+.nf
+esdm\-es\-kmip \-\-kmip_server kms.example:5696 \-\-kmip_ca /etc/esdm/kms\-ca.pem \\
+	\-\-kmip_cert /etc/esdm/kmip.pem \-\-kmip_key /etc/esdm/kmip.key \\
+	\-\-socket /run/esdm\-es\-kmip.socket \-\-entropy_rate 128 \\
+	\-\-group "$(id \-gn nobody)"
+esdm\-server \-\-es_ext /run/esdm\-es\-kmip.socket
+.fi
+.PP
+The socket has the mode 0660, and
+.B \-\-group
+gives it to the group of nobody, as which the ESDM connects again once it
+dropped its privileges.
+.SH SEE ALSO
+.BR esdm\-server (8),
+.BR esdm\-es\-pkcs11 (8),
+.BR esdm\-es\-pcsc (8),
+.BR libesdm_es_ext (3)
+.SH AUTHOR
+Markus Theil <theil.markus@gmail.com>

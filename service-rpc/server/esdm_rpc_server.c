@@ -62,6 +62,7 @@
 #include "math_helper.h"
 #include "esdm_logger.h"
 #include "memset_secure.h"
+#include "mutex_w.h"
 #include "unpriv_access.pb-c.h"
 #include "privileges.h"
 #include "ret_checkers.h"
@@ -71,10 +72,9 @@
 #include "esdm_ppoll.h"
 
 /*
- * This file is the engine of the esdm-server - its start, the privilege drop,
- * its interfaces, its end - and the transport of the RPC interface. A build
- * without the RPC interface (meson option esdm-server-rpc) leaves out the
- * transport, everything within ESDM_SERVER_RPC, and keeps the engine.
+ * The engine of the esdm-server (start, privilege drop, interfaces, end) and
+ * the transport of the RPC interface. A build without the meson option
+ * esdm-server-rpc leaves out the transport: everything within ESDM_SERVER_RPC.
  */
 #ifdef ESDM_SERVER_RPC
 
@@ -84,10 +84,15 @@
 	     (var) && ((tvar) = TAILQ_NEXT((var), field), 1); (var) = (tvar))
 #endif
 
+struct esdm_rpc_thread;
+
 struct esdm_rpcs {
 	ProtobufCService *service;
 	int server_listening_fd;
 	bool privileged;
+	/* The workers of the interface, see esdm_rpcs_handoff() */
+	struct esdm_rpc_thread *threads;
+	size_t num_threads;
 };
 
 struct esdm_rpcs_connection {
@@ -113,6 +118,20 @@ struct esdm_rpc_thread {
 	struct esdm_rpcs *proto;
 	uint32_t id;
 	int eventfd;
+
+	/*
+	 * Connections the other workers of the interface handed to this one,
+	 * see esdm_rpcs_handoff(): queued under handoff_lock while the worker
+	 * is serving, and signalled by handoff_fd. load counts the connections
+	 * of the worker, those it serves and those queued for it; it rises
+	 * under handoff_lock only, which keeps it within
+	 * ESDM_RPCS_MAX_CONN_PER_WORKER.
+	 */
+	int handoff_fd;
+	mutex_w_t handoff_lock;
+	struct esdm_rpcs_connection_list handoff;
+	atomic_bool serving;
+	atomic_size_t load;
 };
 
 /*
@@ -152,7 +171,7 @@ static atomic_int esdm_rpcs_unpriv_init_ret = 0;
 /*
  * esdm_rpcs_unpriv_init() has not returned yet. esdm_rpc_server_fini() waits
  * for it before joining the pool: the join flags the worker slots that thread
- * may still wait for in thread_start(), and waits for that thread.
+ * may still wait for in thread_start().
  */
 static atomic_bool esdm_rpcs_unpriv_running = false;
 #endif /* ESDM_SERVER_RPC */
@@ -160,17 +179,15 @@ static DECLARE_WAIT_QUEUE(esdm_rpc_thread_init_wait);
 
 static atomic_int server_exit = 0;
 
-/* Connections one worker serves at most */
+/* Connections one worker has at most, served or handed to it */
 #define ESDM_RPCS_MAX_CONN_PER_WORKER 1024
 
 /*
  * Remove a potentially left-over old Unix Domain socket.
  *
- * The socket is checked and removed relative to a descriptor of its
- * directory: the name is looked up in the same directory each time, whatever
- * happens to the path that leads to it meanwhile. It is removed only if it is
- * a socket, nobody listens on it, and it still is the same file after the
- * connection attempt.
+ * It is looked up relative to a descriptor of its directory, so the path
+ * leading there cannot change under it, and removed only if it is a socket,
+ * nobody listens on it, and it still is the same file after the connect.
  */
 void esdm_server_remove_stale_socket(const char *path, int socktype)
 {
@@ -277,16 +294,11 @@ static int esdm_rpcs_write_data(struct esdm_rpcs_connection *rpc_conn,
 					      .events = POLLOUT };
 			int poll_ret = esdm_ppoll_ms(&pfd, 1, TIMEOUT_MS);
 
-			/* writeable again, or a signal: retry */
 			if ((poll_ret > 0 && pfd.revents & POLLOUT) ||
 			    (poll_ret < 0 && errno == EINTR))
 				continue;
 
-			/*
-			 * The connection is lost, the client does not read or
-			 * the poll failed - the EAGAIN of the write says none
-			 * of that.
-			 */
+			/* Report why: the EAGAIN of the write does not say */
 			if (poll_ret > 0)
 				err = EPIPE;
 			else
@@ -730,8 +742,9 @@ static uint64_t esdm_rpcs_now_ms(void)
 /* Worker side bookkeeping of the connections of one worker */
 struct esdm_rpcs_worker {
 	struct esdm_rpcs *proto;
+	/* With the number of the connections, see esdm_rpc_thread.load */
+	struct esdm_rpc_thread *thread;
 	struct esdm_rpcs_connection_list conns;
-	size_t num_connections;
 	/* Re-arm the listener at this time or once a connection closed, or 0 */
 	uint64_t accept_retry_at;
 	int epfd;
@@ -750,34 +763,28 @@ static void esdm_rpcs_close_conn(struct esdm_rpcs_worker *worker,
 			  NULL);
 	TAILQ_REMOVE(&worker->conns, rpc_conn, tailq);
 	esdm_rpcs_release_conn(rpc_conn);
-	--worker->num_connections;
 	/* A descriptor became free */
 	worker->accept_retry_at = 0;
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC, "num connections: %zu\n",
-		    worker->num_connections);
+		    atomic_fetch_sub(&worker->thread->load, 1) - 1);
 }
 
 /*
  * Close a connection the idle timer found unused for an interval.
  *
- * The client may have written a request since epoll_wait() returned, and may
- * write one until the descriptor is closed: closed with it, the request would
- * be lost and the client left to send it again, which it does not for a
- * request that must not run twice. Hence the read side is shut down first.
- * From then on a write of the client fails with EPIPE, upon which it connects
- * anew and nothing is lost, while what it wrote before stays readable and is
- * served before the connection goes. No look at the socket short of that (a
- * poll(), a read()) closes the gap up to the close().
+ * The client may write a request until the descriptor is closed; closed with
+ * it, the request is lost, and the client does not resend one that must not
+ * run twice. Hence the read side is shut down first: a later write fails with
+ * EPIPE and the client reconnects, while what it wrote before stays readable
+ * and is served. A poll() or read() before the close() would leave the gap.
  */
 static void esdm_rpcs_close_idle_conn(struct esdm_rpcs_worker *worker,
 				      struct esdm_rpcs_connection *rpc_conn)
 {
 	/*
-	 * Serve what was written before the shutdown - a client that pipelines
-	 * may have queued more than one request. Nothing joins the queue any
-	 * more: the loop ends with the EOF behind the last request, which
-	 * esdm_rpcs_process() refuses, or with a reply that cannot be
-	 * delivered.
+	 * Serve what was written before the shutdown, possibly several
+	 * pipelined requests. The loop ends with the EOF, which
+	 * esdm_rpcs_process() refuses, or with an undeliverable reply.
 	 */
 	if (!shutdown(rpc_conn->child_fd, SHUT_RD)) {
 		while (!esdm_rpcs_read(rpc_conn))
@@ -788,25 +795,204 @@ static void esdm_rpcs_close_idle_conn(struct esdm_rpcs_worker *worker,
 }
 
 /*
+ * Take @rpc_conn, which is counted in the load of @worker, into its epoll set
+ * and its list.
+ *
+ * @return 0 if the worker goes on (connection taken, or turned away for want
+ *	   of resources), a negative error is fatal for the worker
+ */
+static int esdm_rpcs_add_conn(struct esdm_rpcs_worker *worker,
+			      struct esdm_rpcs_connection *rpc_conn)
+{
+	struct epoll_event ev = { .events = EPOLLIN | EPOLLRDHUP,
+				  .data.ptr = rpc_conn };
+	int fd = rpc_conn->child_fd, errsv;
+
+	if (epoll_ctl(worker->epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+		errsv = errno;
+
+		esdm_logger(LOGGER_ERR, LOGGER_C_RPC,
+			    "Unable to add client FD %d to epoll: %s\n", fd,
+			    strerror(errsv));
+		esdm_rpcs_release_conn(rpc_conn);
+		atomic_fetch_sub(&worker->thread->load, 1);
+
+		/* Resource limit - reject this connection, keep running */
+		if (errsv == ENOMEM || errsv == ENOSPC)
+			return 0;
+		return -errsv;
+	}
+
+	TAILQ_INSERT_TAIL(&worker->conns, rpc_conn, tailq);
+	esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC,
+		    "Processing new incoming connection for FD %d\n", fd);
+	esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC, "num connections: %zu\n",
+		    atomic_load(&worker->thread->load));
+
+	return 0;
+}
+
+/*
+ * Hand the new connection @rpc_conn, which @worker accepted and counts in its
+ * load, to the worker of the interface with the fewest connections, if that is
+ * another one: it has fewer than @worker had without this one, serves and has
+ * a free slot.
+ *
+ * Which worker accepts a connection is decided by the kernel: all workers of
+ * an interface poll its listening socket, and the first one to call accept4()
+ * takes the connection - often the same few. They serve several busy clients
+ * each then, which wait for each other, while other workers serve none. The
+ * connections are spread by their number instead. The loads are read without
+ * a lock and are a hint; the slot of the other worker is taken under its
+ * handoff_lock, with the connection queued there, so that the connections
+ * accepted next go elsewhere. That worker is woken by its handoff_fd and takes
+ * the connection with esdm_rpcs_take_handoff(). A tie stays with the accepting
+ * worker, which saves the hand-over. The least loaded worker rather than the
+ * next one of a rotation: the kernel decides who accepts, so a rotation per
+ * accepting worker does not even out. The privileged interface has one
+ * worker.
+ *
+ * @return true if the connection is the other worker's from now on - it may be
+ *	   served and freed there at once, @rpc_conn must not be used any more
+ */
+static bool esdm_rpcs_handoff(struct esdm_rpcs_worker *worker,
+			      struct esdm_rpcs_connection *rpc_conn)
+{
+	struct esdm_rpc_thread *self = worker->thread, *best = NULL;
+	struct esdm_rpcs *proto = worker->proto;
+	size_t i, best_load = atomic_load(&self->load) - 1;
+	int fd = rpc_conn->child_fd;
+	bool handed = false;
+	uint64_t val = 1;
+	ssize_t v;
+
+	for (i = 0; i < proto->num_threads; i++) {
+		struct esdm_rpc_thread *thread = &proto->threads[i];
+		size_t load;
+
+		if (thread == self || !atomic_load(&thread->serving))
+			continue;
+		load = atomic_load(&thread->load);
+		if (load < best_load) {
+			best = thread;
+			best_load = load;
+		}
+	}
+	if (!best)
+		return false;
+
+	mutex_w_lock(&best->handoff_lock);
+	if (atomic_load(&best->serving) &&
+	    atomic_load(&best->load) < ESDM_RPCS_MAX_CONN_PER_WORKER) {
+		TAILQ_INSERT_TAIL(&best->handoff, rpc_conn, tailq);
+		atomic_fetch_add(&best->load, 1);
+		handed = true;
+	}
+	mutex_w_unlock(&best->handoff_lock);
+	if (!handed)
+		return false;
+
+	atomic_fetch_sub(&self->load, 1);
+	v = write(best->handoff_fd, &val, sizeof(val));
+	(void)v;
+	esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC,
+		    "Client FD %d handed from worker %u to worker %u\n", fd,
+		    self->id, best->id);
+
+	return true;
+}
+
+/*
+ * Take the connections the other workers handed to @worker, see
+ * esdm_rpcs_handoff(). The epoll set reports a request that the client sent
+ * before its connection got here: it is level-triggered.
+ *
+ * @return 0 if the worker goes on, a negative error is fatal for the worker -
+ *	   what is still queued then is closed by esdm_rpcs_handoff_stop()
+ */
+static int esdm_rpcs_take_handoff(struct esdm_rpcs_worker *worker)
+{
+	struct esdm_rpc_thread *thread = worker->thread;
+	struct esdm_rpcs_connection *rpc_conn;
+	uint64_t val;
+	ssize_t v = read(thread->handoff_fd, &val, sizeof(val));
+	int ret;
+
+	(void)v;
+
+	for (;;) {
+		mutex_w_lock(&thread->handoff_lock);
+		rpc_conn = TAILQ_FIRST(&thread->handoff);
+		if (rpc_conn)
+			TAILQ_REMOVE(&thread->handoff, rpc_conn, tailq);
+		mutex_w_unlock(&thread->handoff_lock);
+		if (!rpc_conn)
+			return 0;
+
+		ret = esdm_rpcs_add_conn(worker, rpc_conn);
+		if (ret)
+			return ret;
+	}
+}
+
+/*
+ * The worker @thread leaves: no connection is handed to it from now on, and
+ * those queued for it are closed - they would wait for a worker that is gone.
+ */
+static void esdm_rpcs_handoff_stop(struct esdm_rpc_thread *thread)
+{
+	struct esdm_rpcs_connection *rpc_conn;
+
+	mutex_w_lock(&thread->handoff_lock);
+	atomic_store(&thread->serving, false);
+	while ((rpc_conn = TAILQ_FIRST(&thread->handoff))) {
+		TAILQ_REMOVE(&thread->handoff, rpc_conn, tailq);
+		esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC,
+			    "Closing client FD %d at exit\n",
+			    rpc_conn->child_fd);
+		esdm_rpcs_release_conn(rpc_conn);
+		atomic_fetch_sub(&thread->load, 1);
+	}
+	mutex_w_unlock(&thread->handoff_lock);
+}
+
+/*
  * Accept one connection.
  *
- * @return 0 if the worker goes on (connection taken, turned away, another
- *	   worker was faster, or retried later for want of resources), a
- *	   negative error is fatal for the worker
+ * @return 0 if the worker goes on (connection taken, handed to another worker,
+ *	   turned away, another worker was faster, or retried later for want
+ *	   of resources), a negative error is fatal for the worker
  */
 static int esdm_rpcs_accept(struct esdm_rpcs_worker *worker)
 {
 	struct esdm_rpcs *proto = worker->proto;
+	struct esdm_rpc_thread *thread = worker->thread;
 	struct esdm_rpcs_connection *rpc_conn;
-	struct epoll_event ev = { .events = EPOLLIN | EPOLLRDHUP };
 	int fd, errsv;
 
+	/*
+	 * The slot is taken with the connection, under the lock the other
+	 * workers hand their connections over with: none of them takes the last
+	 * slot between the check and the accept. And only an accepted
+	 * connection is counted - a slot taken before would make every worker
+	 * that woke up for the connection look loaded to the one that got it.
+	 */
+	mutex_w_lock(&thread->handoff_lock);
+	if (atomic_load(&thread->load) >= ESDM_RPCS_MAX_CONN_PER_WORKER) {
+		mutex_w_unlock(&thread->handoff_lock);
+		return 0;
+	}
 	fd = accept4(proto->server_listening_fd, NULL, NULL,
 		     SOCK_NONBLOCK | SOCK_CLOEXEC);
+	errsv = errno;
+	if (fd >= 0)
+		atomic_fetch_add(&thread->load, 1);
+	mutex_w_unlock(&thread->handoff_lock);
+
 	if (fd < 0) {
 		/* The client stays queued, see ESDM_RPCS_ACCEPT_RETRY_MS */
-		if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
-		    errno == ENOMEM)
+		if (errsv == EMFILE || errsv == ENFILE || errsv == ENOBUFS ||
+		    errsv == ENOMEM)
 			worker->accept_retry_at =
 				esdm_rpcs_now_ms() + ESDM_RPCS_ACCEPT_RETRY_MS;
 		return 0;
@@ -817,6 +1003,7 @@ static int esdm_rpcs_accept(struct esdm_rpcs_worker *worker)
 		esdm_logger(LOGGER_ERR, LOGGER_C_RPC,
 			    "Unable to alloc client conn\n");
 		close(fd);
+		atomic_fetch_sub(&thread->load, 1);
 		return 0;
 	}
 	rpc_conn->child_fd = fd;
@@ -828,29 +1015,10 @@ static int esdm_rpcs_accept(struct esdm_rpcs_worker *worker)
 	 */
 	clock_gettime(ESDM_CLOCK_COARSE, &rpc_conn->last_used);
 
-	ev.data.ptr = rpc_conn;
-	if (epoll_ctl(worker->epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-		errsv = errno;
+	if (esdm_rpcs_handoff(worker, rpc_conn))
+		return 0;
 
-		esdm_logger(LOGGER_ERR, LOGGER_C_RPC,
-			    "Unable to add client FD %d to epoll: %s\n", fd,
-			    strerror(errsv));
-		esdm_rpcs_release_conn(rpc_conn);
-
-		/* Resource limit - reject this connection, keep running */
-		if (errsv == ENOMEM || errsv == ENOSPC)
-			return 0;
-		return -errsv;
-	}
-
-	TAILQ_INSERT_TAIL(&worker->conns, rpc_conn, tailq);
-	++worker->num_connections;
-	esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC,
-		    "Processing new incoming connection for FD %d\n", fd);
-	esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC, "num connections: %zu\n",
-		    worker->num_connections);
-
-	return 0;
+	return esdm_rpcs_add_conn(worker, rpc_conn);
 }
 
 /* Serve one event of an established connection */
@@ -904,6 +1072,7 @@ static int esdm_rpcs_handler(void *args)
 	}
 
 	worker.proto = thread->proto;
+	worker.thread = thread;
 	TAILQ_INIT(&worker.conns);
 
 	/* Each worker serves its requests from a DRNG of its own */
@@ -985,6 +1154,22 @@ static int esdm_rpcs_handler(void *args)
 		goto out;
 	}
 
+	/* eventfd of the connections handed over by the other workers */
+	if (epoll_ctl(worker.epfd, EPOLL_CTL_ADD, thread->handoff_fd,
+		      &(struct epoll_event){
+			      .events = EPOLLIN,
+			      .data.u64 = 3 /* no ptr will have this value */
+		      }) < 0) {
+		ret = -errno;
+		esdm_logger(LOGGER_ERR, LOGGER_C_RPC,
+			    "Unable to add event FD %d to epoll\n",
+			    thread->handoff_fd);
+		goto out;
+	}
+
+	/* The other workers may hand over connections from now on */
+	atomic_store(&thread->serving, true);
+
 	while (atomic_load(&server_exit) == 0) {
 		int nfds, timeout = -1;
 
@@ -1005,7 +1190,7 @@ static int esdm_rpcs_handler(void *args)
 		 * pending connection cannot busy-spin epoll_wait; re-arm once a
 		 * slot frees up so new connections are served again.
 		 */
-		bool want_armed = worker.num_connections <
+		bool want_armed = atomic_load(&thread->load) <
 					  ESDM_RPCS_MAX_CONN_PER_WORKER &&
 				  !worker.accept_retry_at;
 		if (want_armed != listen_armed) {
@@ -1062,13 +1247,24 @@ static int esdm_rpcs_handler(void *args)
 				break;
 			}
 
+			/* connections handed over */
+			if (events[i].data.u64 == 3) {
+				ret = esdm_rpcs_take_handoff(&worker);
+				if (ret) {
+					esdm_logger(
+						LOGGER_ERR, LOGGER_C_RPC,
+						"Unable to serve the connections handed over, exiting worker\n");
+					goto out;
+				}
+				continue;
+			}
+
 			rpc_conn = events[i].data.ptr;
 
 			/* new connection? */
 			if (rpc_conn == NULL) {
-				if (!(events[i].events & EPOLLIN) ||
-				    worker.num_connections >=
-					    ESDM_RPCS_MAX_CONN_PER_WORKER)
+				/* At the cap, esdm_rpcs_accept() takes none */
+				if (!(events[i].events & EPOLLIN))
 					continue;
 
 				ret = esdm_rpcs_accept(&worker);
@@ -1106,17 +1302,18 @@ out:
 	esdm_logger(LOGGER_DEBUG, LOGGER_C_RPC, "Exiting worker thread\n");
 
 	/*
-	 * A worker that leaves on a failure ends the server, as a worker that
-	 * failed to start does: the interface would keep listening with fewer
-	 * workers, the privileged one with none, and its clients would wait in
-	 * the backlog. esdm_rpcs_workerloop() returns the error once every
-	 * worker is joined.
+	 * A failing worker ends the server, as one that failed to start does:
+	 * its interface would otherwise keep listening with too few workers.
+	 * esdm_rpcs_workerloop() returns the error once all are joined.
 	 */
 	if (ret) {
 		esdm_logger(LOGGER_ERR, LOGGER_C_RPC,
 			    "RPC worker thread failed: %d\n", ret);
 		esdm_rpc_server_signal_exit();
 	}
+
+	if (thread)
+		esdm_rpcs_handoff_stop(thread);
 
 	TAILQ_FOREACH_SAFE(tmp1, &worker.conns, tailq, tmp2)
 	{
@@ -1139,7 +1336,7 @@ static int esdm_rpcs_workerloop(struct esdm_rpcs *proto)
 	struct esdm_rpc_thread *threads = NULL;
 	size_t num_threads = 0;
 	int ret = 0, tret;
-	uint32_t t;
+	uint32_t t, num_locks = 0;
 
 	if (proto->server_listening_fd < 0)
 		return -EINVAL;
@@ -1165,23 +1362,34 @@ static int esdm_rpcs_workerloop(struct esdm_rpcs *proto)
 		    "Using %zu %sprivileged RPC worker threads\n", num_threads,
 		    proto->privileged ? "" : "un");
 
-	for (t = 0; t < num_threads; ++t)
+	for (t = 0; t < num_threads; ++t) {
 		threads[t].eventfd = -1;
+		threads[t].handoff_fd = -1;
+	}
 
 	/*
-	 * Every eventfd before the first worker: a worker uses its entry of
-	 * threads and the caller's proto until it is joined, so once one runs,
-	 * this function must not return before the exit.
+	 * Every eventfd and lock before the first worker: a worker uses the
+	 * entries of threads - its own, and those of the others to hand
+	 * connections to them - and the caller's proto until it is joined, so
+	 * once one runs, this function must not return before the exit.
 	 */
 	for (t = 0; t < num_threads; ++t) {
 		threads[t].proto = proto;
 		threads[t].id = t;
+		TAILQ_INIT(&threads[t].handoff);
+		CKINT(mutex_w_init(&threads[t].handoff_lock, 0, 0));
+		num_locks = t + 1;
 		threads[t].eventfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-		if (threads[t].eventfd < 0) {
+		if (threads[t].eventfd >= 0)
+			threads[t].handoff_fd =
+				eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+		if (threads[t].handoff_fd < 0) {
 			ret = -errno;
 			goto out;
 		}
 	}
+	proto->threads = threads;
+	proto->num_threads = num_threads;
 
 	for (t = 0; t < num_threads; ++t) {
 		esdm_logger(LOGGER_STATUS, LOGGER_C_RPC,
@@ -1189,7 +1397,6 @@ static int esdm_rpcs_workerloop(struct esdm_rpcs *proto)
 			    proto->privileged ? "" : "un", t);
 		ret = thread_start(esdm_rpcs_handler, &threads[t], 0, NULL);
 		if (ret) {
-			/* An interface short of workers ends the server */
 			esdm_logger(
 				LOGGER_ERR, LOGGER_C_RPC,
 				"Starting RPC worker thread %u failed: %d\n", t,
@@ -1221,7 +1428,13 @@ out:
 		for (t = 0; t < num_threads; ++t) {
 			if (threads[t].eventfd >= 0)
 				close(threads[t].eventfd);
+			if (threads[t].handoff_fd >= 0)
+				close(threads[t].handoff_fd);
 		}
+		for (t = 0; t < num_locks; ++t)
+			mutex_w_destroy(&threads[t].handoff_lock);
+		proto->threads = NULL;
+		proto->num_threads = 0;
 		free(threads);
 		threads = NULL;
 	}
@@ -1511,10 +1724,7 @@ out:
 			     esdm_rpcs_state_unpriv_failed);
 		thread_wake_all(&esdm_rpc_thread_init_wait);
 	} else if (ret) {
-		/*
-		 * Failed while serving: end the server rather than run without
-		 * this interface - esdm_rpcs_interfaces_init() returns ret.
-		 */
+		/* Fails the server: esdm_rpcs_interfaces_init() returns ret */
 		atomic_store(&esdm_rpcs_unpriv_init_ret, ret);
 		esdm_rpc_server_signal_exit();
 	}
@@ -1687,26 +1897,20 @@ out:
 #else /* ESDM_SERVER_RPC */
 
 /*
- * Initialize the interfaces of a server without the RPC interface: the EGD
- * interface is the only one, served by its worker. The current thread, which
- * serves the privileged RPC interface otherwise, has nothing to serve and is
- * the main loop that waits for the request to exit.
+ * Without the RPC interface the EGD worker serves the only interface; the
+ * current thread just waits for the request to exit.
  */
 static int esdm_rpcs_interfaces_init(const char *username,
 				     const char *groupname)
 {
 	int ret;
 
-	/*
-	 * Obtain the EGD sockets while the privileges to bind them and to make
-	 * them accessible to all users are still held.
-	 */
+	/* Bind the EGD sockets while the privileges for it are still held */
 	CKINT(esdm_egd_server_socket_init());
 
 	if (atomic_load(&server_exit) != 0)
 		goto out;
 
-	/* Permanently drop all privileges */
 	CKINT(drop_privileges_permanent(username ? username : "nobody",
 					groupname ? groupname : NULL));
 
@@ -1715,10 +1919,7 @@ static int esdm_rpcs_interfaces_init(const char *username,
 
 	atomic_store(&esdm_rpc_init_state, esdm_rpcs_state_perm_dropped);
 
-	/*
-	 * Started only now so that all handling of the data the clients supply
-	 * happens unprivileged.
-	 */
+	/* Only now, so that all client supplied data is handled unprivileged */
 	CKINT(esdm_egd_server_start());
 
 	systemd_notify_status("ESDM ready, all sockets allocated");
@@ -1912,12 +2113,9 @@ void esdm_rpc_server_cleanup(void)
 #endif
 
 	/*
-	 * The EGD sockets are either bound by the server or handed over by
-	 * systemd socket activation. esdm_egd_server_cleanup() decides for
-	 * each of them and leaves a socket of systemd in place, so it is
-	 * called outside of the check above. The --keep_ipc request is still
-	 * honored: it is evaluated for all IPC objects at the top of this
-	 * function.
+	 * esdm_egd_server_cleanup() decides per EGD socket and leaves one of
+	 * systemd in place, so it is called outside of the check above;
+	 * --keep_ipc is evaluated at the top of this function.
 	 */
 	esdm_egd_server_cleanup();
 

@@ -47,9 +47,9 @@ static enum esdm_es_data_size esdm_sched_data_size = esdm_es_data_equal;
  */
 static DEFINE_MUTEX_UNLOCKED(sched_mutex);
 /*
- * The state of the health tests the kernel module reports (ESDM_SCHED_HEALTH),
- * taken whenever the entropy source is asked for its entropy, for data or
- * for its status. Protected by sched_mutex (write lock).
+ * Health test state the kernel module reports (ESDM_SCHED_HEALTH), taken
+ * whenever the entropy source is asked for its entropy, data or status.
+ * Protected by sched_mutex (write lock).
  */
 static struct esdm_kernel_health esdm_sched_health;
 
@@ -149,7 +149,7 @@ static uint32_t esdm_sched_entropylevel_locked(uint32_t requested_bits)
 	    0)
 		return 0;
 
-	/* The health tests: a failure is why the entropy source holds nothing */
+	/* The health tests: a failure is why the source holds nothing */
 	esdm_sched_health_poll_locked();
 
 	/* Read entropy level */

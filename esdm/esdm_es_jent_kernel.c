@@ -223,6 +223,8 @@ static bool esdm_jent_kernel_active(void)
 
 /*
  * Read from the kernel's jitterentropy RNG and require two different answers.
+ * Equal answers can happen by chance, so they call for a third one: only
+ * three equal answers, or two and none to tell them apart, are a repetition.
  * A failure is sticky, see jent_kernel_selftest_failed.
  */
 static int esdm_jent_kernel_selftest(void)
@@ -250,7 +252,10 @@ static int esdm_jent_kernel_selftest(void)
 		goto out;
 	}
 
-	if (!memcmp(first, second, sizeof(first))) {
+	if (!memcmp(first, second, sizeof(first)) &&
+	    (kcapi_rng_generate(jent_rng, second, sizeof(second)) !=
+		     (ssize_t)sizeof(second) ||
+	     !memcmp(first, second, sizeof(first)))) {
 		esdm_logger(
 			LOGGER_ERR, LOGGER_C_ES,
 			"KernelJitterRNG ES: the kernel jitterentropy RNG repeated its output\n");

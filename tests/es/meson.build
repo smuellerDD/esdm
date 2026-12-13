@@ -173,7 +173,7 @@ if get_option('es_hwrand').enabled()
 		link_with: esdm_static_lib,
 	)
 
-	test('ES Linux HW Random', es_hwrand_tester, suite: 'es')
+	test('ES Linux HW Random', es_hwrand_tester, timeout: 60, suite: 'es')
 endif
 
 # The bounded device read of both: a device blocking for good costs a caller

@@ -284,6 +284,12 @@ static int seeder_test_cli(void)
 		ret += seeder_run_expect("long help option", argv,
 					 "esdm-kernel-seeder");
 	}
+	{
+		char *argv[] = { bin, "--interval", NULL };
+
+		ret += seeder_run_expect("missing interval", argv,
+					 "esdm-kernel-seeder [");
+	}
 	/*
 	 * A garbage interval must be rejected instead of silently turning into
 	 * some arbitrary reseeding period, and it must say so. The conversion

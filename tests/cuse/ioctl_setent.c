@@ -39,6 +39,7 @@
 static int setent_ioctl(int fd, int exp)
 {
 	uint32_t ent_count_bits, ent_count_bits2, bits = 64 + 10;
+	uint8_t data[32];
 	int ret = 0;
 
 	ret = ioctl(fd, RNDADDTOENTCNT, &bits);
@@ -71,7 +72,17 @@ static int setent_ioctl(int fd, int exp)
 	 * TODO: replace 30 with the number of CPUs, may fail if more than
 	 * 30 CPUs are available.
 	 */
+	memset(data, 0x5a, sizeof(data));
 	for (unsigned int i = 0; i < 30; i++) {
+		/*
+		 * The credit goes to data the pool holds without one: insert
+		 * some each time, a seeding in the background takes what is
+		 * there.
+		 */
+		if (write(fd, data, sizeof(data)) != (ssize_t)sizeof(data)) {
+			printf("write failed: with %d\n", errno);
+			return 1;
+		}
 		ret = ioctl(fd, RNDADDTOENTCNT, &bits);
 		if (ret != 0) {
 			printf("RNDADDTOENTCNT IOCTL failed: with %d\n", errno);
@@ -101,7 +112,7 @@ static int test_ioctl(const char *path, int exp)
 {
 	int ret, fd;
 
-	fd = open(path, O_RDONLY);
+	fd = open(path, O_RDWR);
 	if (fd < 0) {
 		ret = errno;
 		printf("Cannot open file %s: %d\n", path, ret);
