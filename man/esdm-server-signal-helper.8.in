@@ -79,6 +79,8 @@ is given without
 or the PID file names no running server, and when
 .B \-\-resume
 is run by another user than root.
+Unknown options, missing option values and positional arguments cause
+the helper to exit with status 1 before sending a notification.
 .SH FILES
 .TP
 .I /run/esdm\-server.pid

@@ -1236,6 +1236,9 @@ int main(int argc, char **argv)
 		if (-1 == c)
 			break;
 		switch (c) {
+		case '?':
+			return_val = EXIT_FAILURE;
+			goto out;
 		case 0:
 			switch (opt_index) {
 			case 0:
@@ -1622,6 +1625,13 @@ int main(int argc, char **argv)
 			jent_status = true;
 			break;
 		}
+	}
+
+	if (optind < argc) {
+		fprintf(stderr, "esdm-tool: unexpected argument: %s\n",
+			argv[optind]);
+		return_val = EXIT_FAILURE;
+		goto out;
 	}
 
 	for (i = 0; i < verbosity; ++i) {

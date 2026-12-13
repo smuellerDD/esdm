@@ -674,7 +674,9 @@ $ esdm-kernel-seeder [OPTION]...
   table(columns: (1fr, 1.7fr),
     table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
     [0], [Shutdown by signal.],
-    [1], [`--help`, an interval that is not a number, not started as root, a failed setup or a failed wait between two insertions.],
+    [1], [`--help`, an invalid command line (including a missing or
+      nonnumeric interval), insufficient privileges, a failed setup or
+      a failed wait between two insertions.],
     table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
     [`SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`], [End the daemon at once, also during the wait between two insertions and while a request waits for the #ac("ESDM").],
     table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),
@@ -742,7 +744,10 @@ $ esdm-server-signal-helper --resume
   table(columns: (1fr, 1.7fr),
     table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Exit status]),
     [0], [The notification was delivered.],
-    [1], [No running server named in the #ac("PID") file, no `--pid` with `--suspend`, a server that cannot be reached or refuses the reseed on resume, no mode, `--help`.],
+    [1], [No running server named in the #ac("PID") file, no `--pid` with
+      `--suspend`, a server that cannot be reached or refuses the reseed on
+      resume, insufficient privileges on resume, an invalid command line,
+      no mode or `--help`.],
     table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Signal]),
     [Every signal], [Default action; the program installs no signal handler.],
     table.cell(colspan: 2, fill: surface, text(weight: "semibold")[Environment variable]),

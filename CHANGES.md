@@ -223,6 +223,10 @@ server built in test mode or with buildtype=debug only), --benchmark-mode and
   - Fix: the delay, thread and process stress tests count only complete
     reads and finish even with standard input closed or a failed worker
 
+* Fix: esdm-tool, esdm-kernel-seeder and esdm-server-signal-helper reject
+unknown options, missing option values and unexpected positional arguments
+before executing the requested operation
+
 * libesdm exports esdm_es_oversampling(), esdm_drg3_compliant() and
 esdm_drg4_compliant()
 

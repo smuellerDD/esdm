@@ -361,11 +361,25 @@ static void test_cli_suspend_without_pid(void)
 
 static void test_cli_suspend_with_pid(void)
 {
+	char *invalid[] = { (char *)"esdm-server-signal-helper",
+			    (char *)"--pid",
+			    pidfile_path,
+			    (char *)"--suspend",
+			    (char *)"--unknown",
+			    NULL };
 	char *argv[] = { (char *)"esdm-server-signal-helper", (char *)"--pid",
 			 pidfile_path, (char *)"--suspend", NULL };
 	char *argv_short[] = { (char *)"esdm-server-signal-helper",
 			       (char *)"-p", pidfile_path, (char *)"-s", NULL };
 	struct fake_server server;
+
+	if (fake_server_start(&server, "", 0)) {
+		CHECK_EQ(run_main(5, invalid), EXIT_FAILURE);
+		CHECK(!fake_server_stop(&server, 200),
+		      "an invalid command delivered SIGUSR1");
+	} else {
+		CHECK(0, "cannot start the server stand-in");
+	}
 
 	if (fake_server_start(&server, "", 0)) {
 		CHECK_EQ(run_main(4, argv), EXIT_SUCCESS);

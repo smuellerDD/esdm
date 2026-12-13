@@ -59,6 +59,12 @@ a reseed of the kernel CRNG right after every insertion. This mode is always
 on when the ESDM was built with an NTG.1 Jitter RNG entropy source (meson
 option
 .BR es_jent_ntg1 ).
+.SH EXIT STATUS
+The daemon returns 0 on shutdown by signal. It returns 1 for
+.BR \-\-help ,
+an invalid command line, insufficient privileges, failed setup or an
+error waiting between insertions. Unknown options, missing option values
+and positional arguments are rejected before seeding.
 .SH SIGNALS
 .TP
 .BR SIGTERM ", " SIGINT ", " SIGQUIT ", " SIGHUP
