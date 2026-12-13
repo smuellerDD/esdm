@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -40,6 +41,45 @@
 #ifdef ESDM_TESTMODE
 /* Bits a DRNG may produce without a full reseed once the test lowered it */
 #define TEST_MAX_BITS 256
+
+/*
+ * At exactly 2^32 bytes, narrowing the remaining size before limiting
+ * the chunk makes a request of zero bytes. Only the initial DRNG serves
+ * this test, so its budget limits the pages touched to the first one.
+ */
+static int test_large_read(void)
+{
+	const size_t len = (size_t)UINT32_MAX + 1;
+	uint8_t *buf;
+	ssize_t rc;
+
+	if (ESDM_DRNG_RESEED_THRESH_BITS < TEST_MAX_BITS)
+		return 77;
+
+	buf = mmap(NULL, len, PROT_READ | PROT_WRITE,
+		   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (buf == MAP_FAILED)
+		return 77;
+
+	esdm_config_es_cpu_entropy_rate_set(ESDM_DRNG_SECURITY_STRENGTH_BITS);
+	esdm_config_es_jent_entropy_rate_set(ESDM_DRNG_SECURITY_STRENGTH_BITS);
+	if (esdm_init()) {
+		munmap(buf, len);
+		return 1;
+	}
+
+	esdm_config_drng_max_wo_reseed_bits_set(TEST_MAX_BITS);
+	esdm_test_es_rates_zero();
+	rc = esdm_get_random_bytes_full_noblock(buf, len);
+	esdm_fini();
+	munmap(buf, len);
+	if (rc != TEST_MAX_BITS / 8) {
+		printf("4 GiB read returned %zd bytes, expected %u\n", rc,
+		       TEST_MAX_BITS / 8);
+		return 1;
+	}
+	return 0;
+}
 
 static int esdm_drng_mgr_max_wo_reseed_bits_test(bool multi)
 {
@@ -198,6 +238,11 @@ int main(int argc, char *argv[])
 	cpu_set_t set;
 	unsigned long drng_instances;
 	int ret;
+
+	if (argc == 2 && !strcmp(argv[1], "large")) {
+		esdm_config_max_nodes_set(1);
+		return test_large_read();
+	}
 
 	if (argc != 2 && !(argc == 3 && !strcmp(argv[2], "crossing"))) {
 		printf("Provide number of DRNG instances to be created [crossing]\n");

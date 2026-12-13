@@ -144,6 +144,7 @@ code holds the complete list – and the changes of the documentation.
       [Public queries for entropy source oversampling, DRG.3 and DRG.4.
         The command line tool checks the seeding state after a successful
         final read and reports errors writing hexadecimal output],
+      [Fixes for reads of 4 GiB or more],
       [Kernel module esdm\_es in `kernel/esdm_es`, for Linux 6.1 and later:
         conditioning with the XDRBG-256 where the kernel has its SHA-3
         library, state as #ac("JSON") only, a permanent health test failure

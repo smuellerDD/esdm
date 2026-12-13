@@ -99,6 +99,10 @@ there. A process that needs random data in its children initializes the ESDM
 in each child after the fork, not before it, or reaches a server over the RPC
 client library.
 .SH OBTAINING RANDOM DATA
+The library splits large reads into bounded requests. The byte count
+can be a multiple of 4 GiB on systems with a 64\-bit
+.BR size_t .
+Check the number of bytes returned before using the buffer.
 .TP
 .BI "ssize_t esdm_get_random_bytes(uint8_t *" buf ", size_t " nbytes ");"
 Random data without a guarantee that the ESDM is fully seeded.

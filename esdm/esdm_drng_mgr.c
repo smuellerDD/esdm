@@ -2082,10 +2082,10 @@ static ssize_t esdm_drng_get(struct esdm_drng *drng, uint8_t *outbuf,
 
 	/* Loop to collect random bits for the caller. */
 	while (outbuflen) {
-		uint32_t todo =
-			min_uint32((uint32_t)outbuflen,
-				   pr ? ESDM_DRNG_MAX_REQSIZE :
-					ESDM_DRNG_CHUNK_BYTES);
+		/* Limit before narrowing, including at a multiple of 4 GiB. */
+		uint32_t todo = (uint32_t)min_size(outbuflen,
+						   pr ? ESDM_DRNG_MAX_REQSIZE :
+							ESDM_DRNG_CHUNK_BYTES);
 		ssize_t ret;
 
 		if (pr) {

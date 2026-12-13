@@ -160,6 +160,8 @@ device busy with another seeding is skipped
 "additional info" or "personalization string" (compliance to section 2.6)
 
 * DRNG manager:
+  - Fix: a read of 4 GiB or more no longer stalls, ends early or returns a
+    spurious -EAGAIN when the remaining length is converted to a chunk size
   - A worker reseeds the DRNGs proactively: a DRNG whose interval elapsed,
     whether or not data was requested from it, and instances that never
     reached the fully seeded level; the seed times are spread by a random

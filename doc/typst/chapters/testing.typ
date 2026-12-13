@@ -494,8 +494,8 @@ tests the continuous integration runs.]
       [In use]),
     [R-90A], [Known-answer test of the #ac("DRBG")\; functional tests of its
       limits], ["Hash DRBG SHA512"; the self test of the #ac("DRBG") of each
-      backend; "ESDM DRNG manager max w/o reseed - …", "ESDM security -
-      reseed on interval and request threshold"; property `OutputBound` of
+      backend; "ESDM 4 GiB read with a limited output budget", reseed
+      tests of T-10; property `OutputBound` of
       the model of section @sec:fv-reseed], [–],
     [R-90B], [Statistical assessment of the noise source; tests of the
       health tests on sequences with known results; model checking of the

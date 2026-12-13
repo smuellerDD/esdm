@@ -171,6 +171,8 @@ if get_option('esdm-server').enabled()
 		args : [ 'interval0' ],
 		suite: 'core')
 
+	test('ESDM 4 GiB read with a limited output budget', esdm_drng_mgr_max_wo_reseed_bits_test,
+		args: [ 'large' ], suite: 'core')
 	test('ESDM DRNG manager max w/o reseed bits - 1 DRNG', esdm_drng_mgr_max_wo_reseed_bits_test,
 		args : [ '1' ],
 		suite: 'core')
