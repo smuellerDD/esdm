@@ -1618,13 +1618,13 @@ function; the man pages give the overview. Sections @sec:using-c and
   table(columns: (auto, 1fr, auto, auto),
     table.header([Identifier], [Header], [Library], [Man page]),
     [IF-LIB-ESDM], [`esdm/esdm.h`], [`libesdm`], [`libesdm`(3)],
-    [IF-LIB-RPCC], [`service-rpc/client/esdm_rpc_client.h`],
+    [IF-LIB-RPCC], [`esdm/esdm_rpc_client.h`],
       [`libesdm_rpc_client`], [`libesdm_rpc_client`(3)],
-    [IF-LIB-AUX], [`frontends/aux-client/esdm_aux_client.h`],
+    [IF-LIB-AUX], [`esdm/esdm_aux_client.h`],
       [`libesdm_aux_client`], [`libesdm_aux_client`(3)],
-    [IF-LIB-EGDC], [`service-egd/client/esdm_egd_client.h`],
+    [IF-LIB-EGDC], [`esdm/esdm_egd_client.h`],
       [`libesdm_egd_client`], [`libesdm_egd_client`(3)],
-    [IF-LIB-ESEXT], [`es-ext/esdm_es_ext.h`], [`libesdm_es_ext`],
+    [IF-LIB-ESEXT], [`esdm/esdm_es_ext.h`], [`libesdm_es_ext`],
       [`libesdm_es_ext`(3)],
   )
 }

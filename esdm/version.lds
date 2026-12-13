@@ -7,15 +7,17 @@
  * symbols then leak out of libesdm.so as well, even though they are not part
  * of the supported API.
  *
- * This script draws the line explicitly: LIBESDM_1.0 is the supported API as
+ * This script draws the line explicitly: LIBESDM_1.x is the supported API as
  * declared by the installed headers esdm.h and esdm_config.h, everything an
  * in-tree consumer additionally needs lives in LIBESDM_PRIVATE_1.0, and
  * everything else is hidden.
  *
  * Both nodes together define the ABI - do not remove a symbol from
- * LIBESDM_1.0 or rename the node without bumping the library soversion. New
- * API is added in a new node (LIBESDM_1.1 { ... } LIBESDM_1.0;) so that
- * existing binaries keep binding to the version they were linked against.
+ * LIBESDM_1.0 or rename the node without bumping the library soversion. API
+ * that is new after a release is added in a new node (LIBESDM_1.1 { ... }
+ * LIBESDM_1.0;) so that existing binaries keep binding to the version they
+ * were linked against. A node that no release carries yet is extended
+ * instead: there is one new node per release at most.
  */
 
 LIBESDM_1.0 {
@@ -44,8 +46,11 @@ LIBESDM_1.0 {
 		esdm_state_operational;
 		esdm_state_fully_seeded;
 		esdm_sp80090c_compliant;
+		esdm_es_oversampling;
 		esdm_ntg1_compliant;
 		esdm_ntg1_2024_compliant;
+		esdm_drg3_compliant;
+		esdm_drg4_compliant;
 
 		/* esdm.h - entropy pool handling */
 		esdm_pool_insert_aux;

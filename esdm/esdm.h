@@ -51,10 +51,9 @@ int esdm_reinit(void);
 /**
  * @brief esdm_init_monitor() - initialize ES monitor
  *
- * This call is intended to be invoked from a thread to monitor the ES
- * for arrival of new entropy when not yet all DRNGs are initialized.
- * Yet, it is also permissible to call it in the current thread if one
- * wants to synchronously wait until all DRNGs are initialized.
+ * Run the monitor in a dedicated thread if the caller needs to continue.
+ * It remains active after all DRNGs are seeded and returns on shutdown
+ * (esdm_fini()) only.
  *
  * The monitor also publishes the need for entropy of the auxiliary pool in
  * every round: writers thus learn of entropy that reached its maximum age.
@@ -150,31 +149,17 @@ enum esdm_get_seed_flags {
  * with data from all available entropy sources. This filled buffer is
  * identical to the temporary seed buffer used by the ESDM to seed its DRNGs.
  *
- * The call is to allows users to seed their DRNG directly from the entropy
- * sources in case the caller does not want to use the ESDM's DRNGs. This
- * buffer can be directly used to seed the caller's DRNG from.
+ * A caller seeding its own DRNG must check the credited entropy in buf[1]
+ * against its seeding requirement before using the seed. A positive return
+ * value gives the length in bytes. It guarantees no minimum entropy.
  *
- * The call blocks as long as one ESDM DRNG is not yet fully seeded. If
- * ESDM_GET_SEED_NONBLOCK is specified, it does not block in this case, but
- * returns with an error.
+ * The call waits until all ESDM DRNGs are fully seeded. With
+ * ESDM_GET_SEED_NONBLOCK it returns -EAGAIN if they are not ready.
+ * Once they are ready, a nonblocking collection can return a seed buffer
+ * with zero credited bits.
  *
- * Considering SP800-90C, there is a differentiation between the seeding
- * requirements during instantiating a DRNG and at runtime of the DRNG. When
- * specifying ESDM_GET_SEED_FULLY_SEEDED the caller indicates the DRNG was
- * already fully seeded and the regular amount of entropy is requested.
- * Otherwise, the ESDM will obtain the entropy rate required for initial
- * seeding. The following minimum entropy rates will be obtained:
- *
- * * FIPS mode:
- *	* Initial seeding: 384 bits of entropy
- *	* Runtime seeding: 256 bits of entropy
- * * Non-FIPS mode:
- *	* 128 bits of entropy in any case
- *
- * Albeit these are minimum entropy rates, the ESDM tries to request the
- * given amount of entropy from each entropy source individually. If the
- * minimum amount of entropy cannot be obtained collectively by all entropy
- * sources, the ESDM will not fill the buffer.
+ * ESDM_GET_SEED_FULLY_SEEDED requests the amount for a reseed of the
+ * caller's DRNG. Otherwise the request is for its initial seeding.
  *
  * Hint: if you do not want to use the ESDM's DRNGs in general, you may want
  * to consider to reduce the number of DRNGs to only one to reduce the pressure
@@ -390,8 +375,8 @@ int esdm_state_operational(void);
 /**
  * @brief Indicator whether ESDM operates SP800-90C compliant
  *
- * A build to one of the AIS 20/31 DRG classes is not claiming SP800-90C and
- * answers 0 here even where it applies the same entropy source oversampling.
+ * A DRG.3 build reports 0 even with oversampling active. A DRG.4 build
+ * includes the reseeding limits and reports the oversampling state.
  * Whether that oversampling is in effect is esdm_es_oversampling().
  *
  * @return 1 if SP800-90C compliant, 0 if not SP800-90C compliant
@@ -436,12 +421,8 @@ int esdm_ntg1_2024_compliant(void);
  * DRG.4 is the stronger class and satisfies DRG.3 with it, so a build to either
  * class answers here.
  *
- * A build to DRG.3 applies the entropy source oversampling without the request
- * size based reseeding limits, and so answers esdm_sp80090c_compliant() too.
- * The status reports the class rather than SP800-90C for it. A DRG.4 build
- * applies no oversampling of its own, so there esdm_sp80090c_compliant()
- * answers only where SP800-90C was configured separately, and both are
- * reported.
+ * Both build options enable entropy source oversampling. See
+ * esdm_sp80090c_compliant() for the distinction in status reporting.
  *
  * @return 1 if DRG.3 is satisfied, 0 if not
  */
@@ -451,9 +432,8 @@ int esdm_drg3_compliant(void);
  * @brief Indicator whether ESDM is built to the DRG.4 class of AIS 20/31
  *	  from 2024
  *
- * The class adds the request size based reseeding limits of DRG.4.10, and
- * nothing else - the entropy source oversampling is configured on its own, so a
- * build may report both.
+ * The DRG.4 option enables both entropy source oversampling and the
+ * request size based reseeding limits.
  *
  * @return 1 if DRG.4, 0 if not DRG.4
  */

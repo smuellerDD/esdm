@@ -141,6 +141,7 @@ code holds the complete list – and the changes of the documentation.
         the #ac("SP") 800-90C instantiation with the OpenSSL backend],
     )),
     ..entry([1.2.4], (
+      [Public queries for entropy source oversampling, DRG.3 and DRG.4.],
       [Kernel module esdm\_es in `kernel/esdm_es`, for Linux 6.1 and later:
         conditioning with the XDRBG-256 where the kernel has its SHA-3
         library, state as #ac("JSON") only, a permanent health test failure

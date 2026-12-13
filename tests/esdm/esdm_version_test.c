@@ -45,6 +45,16 @@ int main(int argc, char *argv[])
 	if (ret)
 		return ret;
 
+	/* Link the public queries against libesdm.so in every configuration. */
+	if (esdm_drg3_compliant() != (ESDM_TEST_DRG3 || ESDM_TEST_DRG4) ||
+	    esdm_drg4_compliant() != ESDM_TEST_DRG4 ||
+	    esdm_es_oversampling() != ESDM_TEST_OSR ||
+	    esdm_sp80090c_compliant() != (ESDM_TEST_OSR && !ESDM_TEST_DRG3)) {
+		printf("Unexpected DRG or oversampling status\n");
+		ret = 1;
+		goto out;
+	}
+
 	esdm_version(buf, sizeof(buf));
 
 	if (!strstr(buf, VERSION)) {

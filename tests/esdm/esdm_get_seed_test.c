@@ -48,6 +48,30 @@ static void esdm_get_seed_failing_get_ent(struct entropy_es *eb_es,
 	eb_es->e_bits = 0;
 }
 
+/* With every source returning zero credit, the length still describes
+ * the complete buffer. No monitor runs in this test.
+ */
+static int esdm_get_seed_zero_credit(uint64_t *buf, size_t buflen)
+{
+	void (*saved[esdm_ext_es_last])(struct entropy_es *, uint32_t);
+	unsigned int i;
+	ssize_t rc;
+
+	for_each_esdm_es (i) {
+		saved[i] = esdm_es[i]->get_ent;
+		esdm_es[i]->get_ent = esdm_get_seed_failing_get_ent;
+	}
+	rc = esdm_get_seed(buf, buflen, ESDM_GET_SEED_NONBLOCK);
+	for_each_esdm_es (i)
+		esdm_es[i]->get_ent = saved[i];
+
+	if (rc != (ssize_t)buflen || buf[0] != buflen || buf[1]) {
+		printf("Unexpected seed result with zero credit\n");
+		return 1;
+	}
+	return 0;
+}
+
 static int esdm_get_seed_failed_source_test(uint64_t *buf, size_t buflen)
 {
 	struct esdm_es_cb *es = esdm_es[esdm_ext_es_aux];
@@ -248,7 +272,9 @@ int main(int argc, char *argv[])
 		       buf[0], buf[1]);
 	}
 
-	ret = esdm_get_seed_failed_source_test(buf, buflen);
+	ret = esdm_get_seed_zero_credit(buf, buflen);
+	if (!ret)
+		ret = esdm_get_seed_failed_source_test(buf, buflen);
 
 out:
 	free(buf);

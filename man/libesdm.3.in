@@ -50,9 +50,11 @@ concurrently with
 Run the entropy source monitor. The monitor watches the entropy sources for
 newly arriving entropy while not all DRNGs are seeded yet, and it is what
 performs the periodic collection from the slow entropy sources afterwards.
-The call blocks until the ESDM is finalized, so it is normally run on a thread
-of its own; running it in the calling thread is a way to synchronously wait
-for all DRNGs to be initialized. The optional
+After startup the monitor runs until
+.BR esdm_fini ().
+Run it in a dedicated thread if the caller needs to continue.
+Seeding all DRNGs does not end the call.
+The optional
 .I priv_init_completion
 callback is invoked once the part of the initialization that requires
 privileges has completed, which is the point at which a daemon may drop them.
@@ -121,7 +123,11 @@ Fill
 .I buf
 with seed material taken directly from the entropy sources, for callers that
 want to seed a DRNG of their own rather than use the ESDM's. The buffer
-receives the seed length, the entropy rate in bits and the seed data itself.
+receives the total length in bytes, the credited entropy in bits and the seed
+data. A positive return gives the length. Before using the seed, check that
+.B buf[1]
+meets the entropy requirement of the receiving DRNG. A nonblocking call can
+return a buffer with zero credited bits even when every ESDM DRNG is seeded.
 If the buffer is too small,
 .B \-EINVAL
 or
@@ -170,7 +176,17 @@ request falls back on the initial DRNG; the DRNGs of the nodes may still be
 seeding.
 .TP
 .BI "int esdm_sp80090c_compliant(void);"
-Whether the current configuration meets SP800\-90C.
+Whether the ESDM reports SP800\-90C. The DRG.3 option alone returns zero.
+With DRG.4 the result follows the oversampling state.
+.TP
+.BI "int esdm_es_oversampling(void);"
+Whether entropy source oversampling is active. Both DRG options enable it.
+.TP
+.BI "int esdm_drg3_compliant(void);"
+Whether the build selects DRG.3 or DRG.4.
+.TP
+.BI "int esdm_drg4_compliant(void);"
+Whether the build selects DRG.4.
 .TP
 .BI "int esdm_ntg1_compliant(void);"
 Whether it meets AIS 20/31 NTG.1.

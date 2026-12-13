@@ -217,6 +217,9 @@ value
 server built in test mode or with buildtype=debug only), --benchmark-mode and
 --stress-init-fini; --cleanup is gone
 
+* libesdm exports esdm_es_oversampling(), esdm_drg3_compliant() and
+esdm_drg4_compliant()
+
 * esdm-server:
   - New --keep_ipc (the RPC sockets, the status segment and the semaphores
     stay at shutdown, for CUSE daemons that survive a restart of the server)

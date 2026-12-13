@@ -39,6 +39,11 @@ if get_option('esdm-server').enabled()
 	esdm_version_test = executable(
 		'esdm_version_test',
 		[ esdm_ipc_ns, 'esdm_version_test.c' ],
+		c_args: [
+			'-DESDM_TEST_DRG3=' + get_option('ais2031_drg3').to_string('1', '0'),
+			'-DESDM_TEST_DRG4=' + get_option('ais2031_drg4').to_string('1', '0'),
+			'-DESDM_TEST_OSR=' + sp80090c.to_string('1', '0'),
+		],
 		include_directories: include_dirs_server,
 		link_with: esdm_lib,
 		dependencies: dependencies_server,
@@ -458,4 +463,14 @@ if get_option('esdm-server').enabled()
 				suite: 'core')
 		endif
 	endif
+endif
+
+# The version nodes are part of the ABI of libesdm.so: esdm/version.lds.
+nm = find_program('nm', required: false)
+python_symbols = find_program('python3', required: false)
+if nm.found() and python_symbols.found()
+	test('libesdm symbol versions', python_symbols,
+		args: [ files('symbol_version_test.py'), nm.full_path(),
+			esdm_lib ],
+		suite: 'core')
 endif
