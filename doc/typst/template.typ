@@ -192,7 +192,7 @@
   line(length: 36pt, stroke: 2.5pt + accent)
 })
 
-// The running header: the title of the document on the left, the chapter
+// The running header: the kind of the document on the left, the chapter
 // on the right, over a hairline; none on the title page and on the first
 // page of a chapter.
 #let running-header = context {
@@ -275,7 +275,7 @@
 #let paged-doc(id, kind, title, authors, release, abstract, body) = {
   assert(id in doc-set, message: "unknown document " + repr(id))
   set document(title: [#title: #kind], author: author-names(authors))
-  doc-title.update([ESDM #kind])
+  doc-title.update(kind)
   doc-id.update(id)
   init-acronyms()
   set page(
@@ -438,7 +438,7 @@
       fill: if grayscale { faint } else { accent }))
     v(62mm)
     text(font: sans-font, size: 10pt, weight: "semibold", fill: accent-text,
-      tracking: 0.14em, upper[ESDM #kind])
+      tracking: 0.14em, upper(kind))
     v(6mm)
     block(text(font: sans-font, size: 32pt, weight: "bold", fill: ink,
       title))
