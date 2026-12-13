@@ -1104,7 +1104,9 @@ the verification of every element of the three tables.
       DD-12], [M-NODE; `frontends/cuse`; section @sec:numa],
     [G-5], [No lock shared by all requests], [DD-4], [One lock per
       #ac("DRNG") instance (M-NODE, M-DRNGMGR); sections @sec:numa,
-      @sec:seeding-concurrency and @sec:data-structures],
+      @sec:seeding-concurrency and @sec:data-structures. The connections
+      spread over the #ac("RPC") workers and their instances (section
+      @sec:rpc)],
     [G-6], [No degradation in virtualized and headless systems], [DD-9,
       DD-15], [The timing entropy sources and their health tests (SS-KMOD-ES,
       `esdm/es_ebpf`), M-EVENTS; sections @sec:irq-processing,
@@ -5596,6 +5598,74 @@ loop (`service-rpc/server/esdm_rpc_server.c`). A request that waited would
 therefore delay every connection of its worker. The server thus never waits
 within a request: it serves the random numbers with the non-blocking
 #ac("API") calls, and the client library waits and repeats the request.]
+
+#paragraph[Distribution of the connections][A connection belongs to one
+worker for its lifetime, and a worker serves one request at a time. The
+requests of different clients are therefore served concurrently, each from
+the #ac("DRNG") instance of its worker, only if their connections belong to
+different workers (G-5, DD-4). The kernel does not provide this
+distribution. All workers of an interface hold its listening socket in their
+epoll sets, each of them receives the event of a new connection
+(`epoll_ctl(2)` @man-pages-linux: the default without `EPOLLEXCLUSIVE`), and
+the worker that calls `accept4` first obtains the connection. Which worker
+this is depends on the scheduling of the woken threads and not on the
+connections they serve. The worker that accepted a connection therefore
+hands it to the worker of its interface that has the fewest connections,
+provided that this worker has fewer than the accepting worker had before
+(`esdm_rpcs_handoff`). The mechanism rests on four decisions.]
+
+- The measure is the number of connections of a worker: those it serves and
+  those handed to it that it has not taken yet. The server knows nothing
+  else about a connection when it accepts it. With equal numbers the
+  connection stays with the accepting worker, which saves the hand-over.
+
+- The numbers are exact where a decision depends on them. The accepting
+  worker reads the numbers of the others without a lock, as a hint for its
+  choice. The lock of the receiving worker (`handoff_lock`) then covers the
+  check that this worker serves and has fewer than 1024 connections
+  (`ESDM_RPCS_MAX_CONN_PER_WORKER`, section @sec:if-rpc-framing), the
+  queueing of the connection and its count, so that the connections accepted
+  next are directed elsewhere. A worker counts a connection of its own under
+  the same lock and together with `accept4`: counted before, every worker
+  woken for one connection would appear loaded to the worker that obtained
+  it; counted afterwards, a connection handed over in between could exceed
+  the limit.
+
+- No connection is closed because of the hand-over. A receiving worker that
+  has no free slot or no longer serves leaves the connection with the
+  accepting worker. A worker that leaves its loop ends its serving under its
+  lock and closes the connections queued for it there, so that none is
+  queued for a worker that is gone (`esdm_rpcs_handoff_stop`). A worker
+  leaves its loop when the server ends, or on an error of its own, which
+  ends the server.
+
+- No request waits for the hand-over. The receiving worker has an eventfd
+  (`handoff_fd`) in its epoll set, which the accepting worker writes; it
+  then takes the queued connections into its epoll set
+  (`esdm_rpcs_take_handoff`). The epoll set is level-triggered and thus
+  reports a request that the client sent before its connection arrived
+  there.
+
+#par(first-line-indent: 0pt)[Two alternatives were rejected. A rotation
+over the workers distributes the accepted connections evenly but not the
+open ones, because it takes no account of the connections that were closed,
+and it hands over all connections but those that fall to the accepting
+worker by chance. A worker that leaves new connections to the workers with
+fewer connections by disarming its listener would have to follow the
+numbers of all others: blocked in `epoll_wait`, it would have to be woken to
+arm its listener again once the others have caught up. The hand-over costs
+one lock operation per `accept4` and, for a connection handed over, one
+write and one read of an eventfd and the wake-up of the receiving worker; it
+adds nothing to a request. Three limits remain. The measure is the number
+of connections and not their load: a client that sends more requests than
+the others loads its worker more, and an established connection is not
+moved. Every worker is still woken for a new connection. The privileged
+interface has one worker and therefore no hand-over. The test "RPC server
+robustness" opens four connections per worker one after the other and
+checks that every worker serves four of them, give or take one, and that
+each connection is answered (section @sec:test-suite); the model of section
+@sec:fv-rpc-server checks that a connection handed over is taken or closed
+with its worker and that the server closes no connection without a cause.]
 
 #paragraph[Prediction resistance requests][A prediction resistance request
 obtains at most 32 bytes (`ESDM_RPC_MAX_PR_REQUEST_SIZE`). This is the

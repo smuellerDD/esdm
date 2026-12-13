@@ -9,12 +9,15 @@ with the thread pool of `common/threading_support.c` that runs its threads.
 on two sockets, one for clients with #ac("UID") 0 and one for all clients.
 The main thread and a second thread start the two sockets, and worker
 threads of the thread pool accept the connections and answer the requests.
+A worker that accepted a connection hands it to another worker of its
+interface that has fewer connections.
 Clients connect, send and close at any time. A termination signal may arrive
 at any time, and steps of the start-up may fail. A worker could then use
 memory that a failed start-up has freed, a shutdown could wait without end
-or a request could be dropped without a cause. A client could also receive
-the answer to another request. The model checks the start-up, the service
-and the shutdown against these errors.]
+or a request could be dropped without a cause. A connection handed over
+could remain with no worker, or with a worker that has left. A client could
+also receive the answer to another request. The model checks the start-up,
+the service and the shutdown against these errors.]
 
 #paragraph[Terms][The section uses the following terms.]
 
@@ -22,14 +25,20 @@ and the shutdown against these errors.]
   privileged interface admits clients with #ac("UID") 0 and has one worker.
   The unprivileged interface has one worker per online node.
 / Worker: A thread of the thread pool that runs `esdm_rpcs_handler`. It
-  waits in `epoll_wait` for its interface and for the connections it has
-  accepted.
+  waits in `epoll_wait` for its interface, for the connections it serves and
+  for the connections handed to it.
 / Listener: The listening socket of an interface as an entry of the epoll set
   of a worker. A worker is woken for new clients only while its listener is
   armed.
 / Backlog: The clients that have connected to an interface and are not yet
   accepted.
-/ Connection cap: The largest number of connections that one worker keeps.
+/ Load: The number of connections of a worker: those it serves, those
+  queued for it and the one it has accepted and not yet kept or handed over.
+/ Connection cap: The largest load of a worker.
+/ Hand-over: The accepting worker queues a connection for another worker of
+  its interface under the lock of that worker and writes the hand-over
+  eventfd of that worker, which then takes the connection into its epoll
+  set.
 / Exit flag: The variable `server_exit`. A termination signal, a failure or
   `esdm_rpc_server_fini` sets it.
 / Eventfd: A descriptor per worker. The thread that started the worker
@@ -56,11 +65,16 @@ and the shutdown against these errors.]
   opens the unprivileged socket, waits for the privilege drop and serves the
   unprivileged interface.
 - Both threads serve their interface with `esdm_rpcs_workerloop`. This
-  function creates the eventfds, starts the workers, waits for the exit
-  flag, writes the eventfds and waits for the workers.
+  function creates the eventfds and the lock of every worker, starts the
+  workers, waits for the exit flag, writes the eventfds and waits for the
+  workers.
 - Each worker holds the listener of its interface in its own level-triggered
-  epoll set. It keeps every connection it accepts and disarms the listener
-  at its connection cap.
+  epoll set and disarms it at its connection cap. It accepts a connection
+  together with the slot for it under its own lock. It then keeps the
+  connection or hands it to another worker of its interface, which takes it
+  when its hand-over eventfd is written. A worker that leaves ends its
+  serving under its lock and closes the connections queued for it, then its
+  own.
 - The #ac("ES") monitor reports the privileged initialization complete.
 - The clients connect with #ac("UID") 0 or with another #ac("UID") and send
   requests. They pipeline in some configurations and send invalid requests
@@ -69,9 +83,10 @@ and the shutdown against these errors.]
 - The environment sends a termination signal at any time and lets calls
   fail. Opening the unprivileged socket, the privilege drop, `eventfd` and
   `thread_start` may fail. `accept4` may fail for want of descriptors, and
-  an accepted connection may be released for want of memory. The set-up of
-  the epoll set of a worker, `epoll_wait` and the registration of an
-  accepted connection may fail.
+  an accepted connection may be released for want of memory, by the worker
+  that keeps it or by the worker that takes it. The set-up of the epoll set
+  of a worker, `epoll_wait` and the registration of a connection accepted or
+  taken may fail.
 
 #paragraph[Unanswered requests][The server closes a connection with a
 request unanswered in five cases only. A close with a request unread for any
@@ -84,7 +99,10 @@ other reason violates a property (`ClosedForCause`).]
   connection.
 - The server shuts down.
 
-#par(first-line-indent: 0pt)[The idle pass is not among these cases. Before
+#par(first-line-indent: 0pt)[The hand-over is not among these cases: a
+worker that cannot hand a connection over keeps it. A connection without a
+request is closed in these cases and by the idle pass only
+(`ConnClosedForCause`). The idle pass is not among the five cases. Before
 a worker closes a connection that was not read for an interval, it shuts
 down the receiving side of the connection. From then on a `write` of the
 client fails with `EPIPE`. The client then closes its end and connects
@@ -118,6 +136,24 @@ the worker closes the connection.]
   Every further read and the close are separate steps.
 - `epoll_wait` returns every ready descriptor, and the worker handles them in
   any order. The worker notices a hang-up when it handles the connection.
+- The accepting worker chooses the worker for a hand-over by loads that it
+  reads without a lock (`esdm_rpcs_handoff`). The model lets it choose any
+  other worker of its interface or none, which includes every outcome of
+  this choice. The critical section under the lock of the chosen worker,
+  the return of the slot of the accepting worker and the write of the
+  eventfd are one step each.
+- A connection that the accepting worker keeps enters its epoll set in the
+  step of the accept, or of the hand-over that the chosen worker refused.
+  Only the accepting worker knows the connection until then.
+- A worker takes each queued connection in one step, which comprises the
+  critical section and the registration in its epoll set. In the
+  configurations with the idle timer, a connection taken is either new to
+  the idle timer of its worker or due at its next pass, because a pass may
+  fall between the accept and the take.
+- A worker reads its load to arm or disarm its listener before it blocks.
+  This read is a step of its own for a worker whose interface has other
+  workers, which raise its load. A worker without them changes its load
+  alone, and the read is part of the step before.
 - Each worker has a slot of the thread pool to itself.
 - The #ac("ES") monitor reports once. Its further rounds are omitted.
 - The model omits the #ac("EGD") server, socket activation, the error
@@ -142,8 +178,15 @@ the descriptors remain exhausted, and a queued client waits for that time.]
 #figure(
   table(columns: (0.8fr, 2fr),
     table.header([Property], [Statement]),
-    [`CountsConsistent`], [The connection count of a worker equals the number
-      of connections in its list and stays within the connection cap.],
+    [`CountsConsistent`], [The load of a worker equals the number of
+      connections in its list and in its queue, plus the one it accepted and
+      has not yet kept or handed over, and stays within the connection
+      cap.],
+    [`NoConnLeak`], [A worker that ended has no connection left, and no
+      connection is queued for a worker that does not serve.],
+    [`ConnClosedForCause`], [The server closes a connection, with or without
+      a request, only for a cause: those of `ClosedForCause`, or the idle
+      pass shut the connection. The hand-over is no cause.],
     [`ClosedForCause`], [The server closes a connection with a request unread
       only for a cause. The causes are: the client closed the connection, an
       earlier request was invalid, an earlier reply was lost, the connection
@@ -155,8 +198,9 @@ the descriptors remain exhausted, and a queued client waits for that time.]
     [`InStep`], [A client that matches responses by order receives the answer
       to its own request.],
     [`NoUseAfterFree`], [No worker uses a freed connection, the freed thread
-      array of `esdm_rpcs_workerloop` or the `struct esdm_rpcs` of a function
-      that returned.],
+      array of `esdm_rpcs_workerloop`, in which it reads its own entry and
+      those of the workers it hands connections to, or the `struct
+      esdm_rpcs` of a function that returned.],
     [`PromptShutdown`], [Once the exit flag is set, a worker blocked in
       `epoll_wait` has its eventfd written, or the thread that started it is
       yet to write it.],
@@ -166,7 +210,9 @@ the descriptors remain exhausted, and a queued client waits for that time.]
     [`NoAcceptSpin`], [A worker is not woken twice in a row for a backlog it
       does not accept from. This holds at its connection cap. It also holds
       after an `accept4` that failed for want of descriptors, until the retry
-      is due or one of its connections closed.],
+      is due or one of its connections closed. A worker is woken once when
+      another worker handed it its last slot while its listener was
+      armed.],
     [`PrivAtCall`], [A privileged call takes effect only for a client that
       has #ac("UID") 0 at the time of the call. The code does not satisfy
       this property, as documented (`PrivDrop`).],
@@ -187,6 +233,9 @@ the descriptors remain exhausted, and a queued client waits for that time.]
       closed or refused. `ClosedForCause` restricts the causes of a close.],
     [`CleanedUp`], [A connection that the client closed is freed.],
     [`AcceptedOrRefused`], [A queued connection is accepted or reset.],
+    [`HandedOverTaken`], [Every open connection comes to a worker that
+      serves it: a connection handed over is taken from the queue or closed
+      with its worker.],
   ),
   caption: [Properties of the #ac("RPC") server model],
 ) <tab:fv-rpc-server-properties>
@@ -194,18 +243,18 @@ the descriptors remain exhausted, and a queued client waits for that time.]
 #figure(
   table(columns: (auto, 1fr, auto, auto),
     table.header([Configuration], [Checks], [Result], [States]),
-    [`Accept`], [Accept races of two workers, hang-up, EOF], [holds], [526,232],
+    [`Accept`], [Accept races of two workers for two clients, each connection kept or handed over, hang-up, EOF], [holds], [2,235,784],
     [`AcceptRetry`], [A failing `accept4` retried after an interval or a closed connection; a connection released at accept], [holds], [109,062],
     [`Priv`], [Privileged calls of clients with and without #ac("UID") 0], [holds], [349,606],
     [`PrivTwoConn`], [A root and a non-root connection on the privileged worker], [holds], [85,622],
-    [`EfdFix`], [Every eventfd created before the first worker, a failing start ending the server], [holds], [225,805],
-    [`EfdEnds`], [A failing eventfd or start ends the server, no client; liveness], [holds], [9,813],
+    [`EfdFix`], [Every eventfd created before the first worker, a failing start ending the server], [holds], [621,345],
+    [`EfdEnds`], [A failing eventfd or start ends the server, no client; liveness], [holds], [13,561],
     [`Cap`], [The connection cap, the listener disarmed; liveness], [holds], [42,294],
-    [`Idle`], [Two workers, a client closing at any time, idle passes], [holds], [398,228],
+    [`Idle`], [Two workers, a client closing at any time, its connection kept or handed over, idle passes], [holds], [818,804],
     [`IdleLive`], [One worker, a client closing at any time, idle passes; liveness], [holds], [30,978],
     [`IdlePipe`], [One worker, a client that pipelines two requests and connects again, idle passes: a pass that finds a second request behind the first], [holds], [228,122],
-    [`IdleShutdown`], [One worker, a client closing at any time, idle passes and a termination signal at any time; liveness], [holds], [197,654],
-    [`Liveness` \ (slow)], [Two workers, a client closing at any time, idle passes; liveness], [holds], [398,228],
+    [`IdleShutdown`], [One worker, a client closing at any time, idle passes and a termination signal at any time; liveness], [holds], [228,846],
+    [`Liveness` \ (slow)], [Two workers, a client closing at any time, idle passes; liveness], [holds], [818,804],
     [`LostReplyFix`], [A lost reply closing the connection; liveness], [holds], [9,150],
     [`BadReq`], [Invalid requests closing the connection, the client connecting again; liveness], [holds], [70,386],
     [`TwoConn`], [Two connections on one worker; liveness], [holds], [51,862],
@@ -214,14 +263,18 @@ the descriptors remain exhausted, and a queued client waits for that time.]
     [`Reconnect`], [A client that closes and connects again; liveness], [holds], [56,414],
     [`ReconnectIdle`], [A reconnecting client with idle passes], [holds], [417,034],
     [`ReconnectCap`], [Two reconnecting clients at the connection cap], [holds], [110,518],
-    [`WorkerExitFix`], [A worker leaving on an epoll failure ends the server; liveness], [holds], [47,926],
-    [`WorkerExitPriv`], [The privileged worker leaving on an epoll failure; liveness], [holds], [51,899],
-    [`WorkerExitTwo` \ (slow)], [One of two workers leaving on an epoll failure; liveness], [holds], [787,102],
-    [`JoinFix`], [The shutdown waiting for the unprivileged interface thread, no client; liveness], [holds], [9,055],
-    [`Startup`], [Start-up with failures and a termination signal; liveness], [holds], [21,231],
-    [`Shutdown` \ (slow)], [A termination signal at any point of the start-up and of the service; two unprivileged workers with one client and the privileged worker with one client, no idle timer], [holds], [3,626,344],
-    [`Terminate` \ (slow)], [The shutdown ends `main` and every worker; liveness], [holds], [265,857],
-    [`PrivDrop`], [A client dropping its privileges after connecting (documented)], [finds \ `PrivAtCall`], [≈ 2,700],
+    [`WorkerExitFix`], [A worker leaving on an epoll failure ends the server; liveness], [holds], [73,320],
+    [`WorkerExitPriv`], [The privileged worker leaving on an epoll failure; liveness], [holds], [78,007],
+    [`WorkerExitTwo` \ (slow)], [One of two workers leaving on an epoll failure; liveness], [holds], [4,285,494],
+    [`JoinFix`], [The shutdown waiting for the unprivileged interface thread, no client; liveness], [holds], [15,500],
+    [`Startup`], [Start-up with failures and a termination signal; liveness], [holds], [25,151],
+    [`Shutdown` \ (slow)], [A termination signal at any point of the start-up and of the service; two unprivileged workers with one client and the privileged worker with one client, no idle timer], [holds], [13,742,832],
+    [`Terminate` \ (slow)], [The shutdown ends `main` and every worker, also one that was handed a connection; liveness], [holds], [1,007,377],
+    [`Handoff`], [Two workers and one client: the connection kept or handed over, taken and answered; liveness], [holds], [101,000],
+    [`HandoffCap` \ (slow)], [Two workers and two clients at a connection cap of one: a worker at its cap is handed no connection; liveness], [holds], [2,235,784],
+    [`HandoffTwo` \ (slow)], [Two workers and two clients below the connection cap: both connections may be queued for one worker; liveness], [holds], [3,966,084],
+    [`HandoffFull`], [Two workers, a failing `accept4`, connections released by the worker that accepted them or by the one that took them], [holds], [2,639,276],
+    [`PrivDrop`], [A client dropping its privileges after connecting (documented)], [finds \ `PrivAtCall`], [≈ 3,200],
   ),
   caption: [Configurations of the #ac("RPC") server model and their results.
     A configuration whose checks end in "liveness" checks liveness
@@ -232,7 +285,7 @@ the descriptors remain exhausted, and a queued client waits for that time.]
 of the model found a fifth. The model stated a sixth, the idle timer, as a
 behavior of the code before it was classified as a defect. All six are
 fixed. The model also confirms a documented limitation, which is stated
-under the limits. Four results hold in the configurations of table
+under the limits. Five results hold in the configurations of table
 @tab:fv-rpc-server-results.
 
 - Requests: the server closes no connection with a request unread without a
@@ -244,6 +297,11 @@ under the limits. Four results hold in the configurations of table
 - Accept: no worker spins on its backlog, and a queued connection is
   accepted or reset (`NoAcceptSpin`, `CountsConsistent`,
   `AcceptedOrRefused`).
+- Hand-over: a connection handed to another worker is taken by it or closed
+  with it, and the server closes no connection because of a hand-over. No
+  connection is queued for a worker that does not serve, and the load of a
+  worker stays within the connection cap (`HandedOverTaken`,
+  `ConnClosedForCause`, `NoConnLeak`, `CountsConsistent`).
 - Privileges: no request is served before the permanent privilege drop or
   after `esdm_fini` (`ServeAfterDrop`, `DropAfterPrivInit`,
   `NoServeAfterFini`).
@@ -349,16 +407,23 @@ because both are the failing set-up of the timer.
   and `NoAcceptSpin` does not cover this case.
 - `InStep` can be violated only where a client pipelines: in `BadReq`,
   `IdlePipe`, `LostReplyFix` and `TwoConnIdle`.
+- The model does not check that the connections are distributed evenly. The
+  accepting worker of the model chooses any worker of its interface, whereas
+  the code chooses the one with the smallest load. The test "RPC server
+  robustness" checks the distribution.
+- The hand-over is checked with two unprivileged workers, with two
+  connections at most and with a queue of two connections at most
+  (`HandoffTwo`). No configuration with two unprivileged workers has
+  pipelining or invalid requests.
 
-#paragraph[Consistency checks][Seven properties hold by the construction of
+#paragraph[Consistency checks][Six properties hold by the construction of
 the model (section @sec:fv-models) and show nothing about the code beyond
 the reading of one step.]
 
-- `ConnOwned`: a connection is open exactly while the epoll set and the list
-  of one worker hold it. Every step of the model that opens or closes a
-  connection changes both together.
-- `NoConnLeak`: a worker that ends leaves no connection open. The last step
-  of a worker closes all its connections.
+- `ConnOwned`: a connection is open exactly while one worker has it: in its
+  epoll set and list, in its queue, or accepted and not yet kept or handed
+  over. Every step of the model that opens, moves or closes a connection
+  changes these together.
 - `ExactlyOnce`: the responses written on a connection are as many as its
   requests answered, and each of these was sent. The model serves one
   request per worker at a time, and its handlers reply once.
@@ -401,8 +466,24 @@ the end of the server after a worker left.]
   `PromptShutdown`. With only the liveness properties listed, `IdleShutdown`
   passes, because the idle timer wakes the workers. `JoinFix`, which has no
   idle timer, then ends in a deadlock.
+- Without the write of the hand-over eventfd, `Handoff` ends in a deadlock:
+  the worker that was handed the connection is not woken. With
+  `HandedOverTaken` as the only property listed and the deadlock check off,
+  `Handoff` violates this property.
+- Without the check that the chosen worker serves, `Handoff` violates
+  `NoConnLeak`. With a worker that leaves without closing its queue,
+  `Terminate` violates `NoConnLeak`.
+- Without the check of the connection cap under the lock of the chosen
+  worker, `Accept` violates `CountsConsistent`. With the cap checked only
+  before the worker blocks, and not together with `accept4`, `Accept`
+  violates `CountsConsistent` as well. Both violate `TypeOK` first while it
+  is listed.
+- With a refused hand-over that closes the connection instead of keeping it,
+  `Accept` violates `ConnClosedForCause`.
 
 #par(first-line-indent: 0pt)[In a further copy, a probe showed that
 `IdleShutdown` reaches states in which the exit flag is set while a worker
-is within an idle pass. The order of the privilege drop and the service was
+is within an idle pass. Two more probes showed that `HandoffTwo` reaches a
+queue of two connections and that `Accept` reaches a hand-over refused at
+the connection cap. The order of the privilege drop and the service was
 not changed in a copy of the model.]

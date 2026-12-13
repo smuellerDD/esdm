@@ -8,9 +8,27 @@
 (*                                                                         *)
 (* Abstractions:                                                           *)
 (* - Every worker has the shared listening socket of its interface in its  *)
-(*   own epoll set, level-triggered; a connection stays with the worker    *)
-(*   that accepted it. epoll_wait() returns every ready descriptor, the    *)
-(*   loop serves them in any order.                                        *)
+(*   own epoll set, level-triggered. epoll_wait() returns every ready      *)
+(*   descriptor, the loop serves them in any order.                        *)
+(* - esdm_rpcs_accept() takes the cap, accept4() and the slot in one       *)
+(*   critical section of the worker's handoff_lock. The worker keeps the   *)
+(*   connection or hands it to another worker of its interface:            *)
+(*   esdm_rpcs_handoff() chooses that worker by loads it reads without a   *)
+(*   lock, a hint - the model lets it choose any of them, or none. The     *)
+(*   critical section of the other worker's handoff_lock (it serves and    *)
+(*   has a free slot: queued, its slot taken), the slot the accepting      *)
+(*   worker returns and the write() to the handoff_fd are a step each.     *)
+(*   Kept, the connection comes into the epoll set in the step of the      *)
+(*   accept or of the hand-over refused: until then only the accepting     *)
+(*   worker knows it.                                                      *)
+(* - esdm_rpcs_take_handoff() reads the handoff_fd in one step and takes   *)
+(*   the queued connections in one step each: the critical section and     *)
+(*   esdm_rpcs_add_conn(). With Idle, a connection taken is new to the     *)
+(*   idle timer of its worker or not: a pass may have fallen between its   *)
+(*   accept and its take.                                                  *)
+(* - The listener is armed by the load the worker read before it blocks:   *)
+(*   a step of its own for a worker with others on its interface, which    *)
+(*   raise its load meanwhile.                                             *)
 (* - A request is one SOCK_SEQPACKET message, numbered per connection.     *)
 (*   With BadReq a client may send an invalid one (short, oversized, an    *)
 (*   unknown method, not unpackable): esdm_rpcs_process() fails and        *)
@@ -25,7 +43,9 @@
 (* - The server closes a connection with a request unanswered in these     *)
 (*   cases only: the request is invalid; its reply cannot be delivered     *)
 (*   (below); the client hung up; accept4() succeeded but memory or the    *)
-(*   epoll set had no room for the connection; the server shuts down.      *)
+(*   epoll set had no room for the connection; the server shuts down. A    *)
+(*   connection without a request is closed for these causes and by the    *)
+(*   idle pass. The hand-over is no cause.                                 *)
 (* - A write either delivers, fails with EPIPE (the client closed), or,    *)
 (*   with SndBuf unread responses queued, waits for the client or times    *)
 (*   out. Write retries are part of that wait.                             *)
@@ -42,13 +62,18 @@
 (*   step. A pass takes the connections in any order.                      *)
 (* - With FdFull, accept4() may fail for want of descriptors while a       *)
 (*   client is queued; a pending accept retry falls due at any time. The   *)
-(*   connection may also be accepted and released at once: calloc() failed *)
-(*   or epoll_ctl(ADD) reported ENOMEM or ENOSPC.                          *)
+(*   connection may also be accepted and released: calloc() failed, or     *)
+(*   epoll_ctl(ADD) reported ENOMEM or ENOSPC to the worker that kept or   *)
+(*   took it.                                                              *)
 (* - With FailEpoll, the set-up of a worker's epoll set and timer,         *)
-(*   epoll_wait() and the epoll_ctl(ADD) of an accepted connection may     *)
-(*   fail: the worker leaves its loop, and ends the server.                *)
+(*   epoll_wait() and the epoll_ctl(ADD) of a connection accepted or taken *)
+(*   may fail: the worker leaves its loop, and ends the server.            *)
 (* - The listener of a worker is disarmed at its connection cap; a worker  *)
-(*   woken for the listener at the cap does not accept.                    *)
+(*   woken for the listener at the cap does not accept. The cap counts the *)
+(*   connections a worker serves and those handed to it.                   *)
+(* - A worker that leaves closes the connections handed to it in the       *)
+(*   critical section that ends its serving (esdm_rpcs_handoff_stop()),    *)
+(*   then its own.                                                         *)
 (* - A hang-up is seen when the connection is served, not when             *)
 (*   epoll_wait() returned: both end in esdm_rpcs_close_conn().            *)
 (* - Each worker has a pool slot of its own: thread_start() takes it       *)
@@ -56,8 +81,9 @@
 (*   slot of esdm_rpcs_unpriv_init() is held until it returns. The         *)
 (*   shutdown runs thread_wait_all(false) in esdm_rpc_server_fini() and    *)
 (*   thread_wait_all(true) in esdm_fini(). Freed memory is the threads     *)
-(*   array of esdm_rpcs_workerloop() (targs), the frame holding the        *)
-(*   interface's struct esdm_rpcs (frame), and connections.                *)
+(*   array of esdm_rpcs_workerloop() (targs), which a worker reads for     *)
+(*   itself and for the workers it hands connections to, the frame holding *)
+(*   the interface's struct esdm_rpcs (frame), and connections.            *)
 (* - The model ends or idles explicitly, so that TLC's deadlock check      *)
 (*   reports every other state without a step: after main() returned every *)
 (*   process ends (a client's connect() fails, a pool thread never used    *)
@@ -104,6 +130,7 @@ NoConn == <<"none", 0>>
 \* the other descriptors in an epoll set, shaped like connections
 Listen == <<"listen", 0>>
 Efd == <<"efd", 0>>
+Hfd == <<"hfd", 0>>
 Timer == <<"timer", 0>>
 ConnIds == Clients \X (1..MaxConn)
 Enum(S) == CHOOSE s \in [1..Cardinality(S) -> S] :
@@ -116,6 +143,8 @@ WSeq(m) == IF m = "priv" THEN PSeq ELSE USeq
 WAll == PSeq \o USeq
 Mine(m) == IF m = "priv" THEN PW ELSE UW
 Sock(w) == IF w \in PW THEN "priv" ELSE "unpriv"
+\* the other workers of the interface, to hand a connection to
+Peers(w) == Mine(Sock(w)) \ {w}
 Target(c) == IF c \in PrivClients THEN "priv" ELSE "unpriv"
 Client(k) == k[1]
 
@@ -133,10 +162,13 @@ variables
     frame = [s \in Socks |-> "none"],   \* priv_proto, unpriv_proto
     targs = [s \in Socks |-> "none"],   \* threads of esdm_rpcs_workerloop()
     efd = [w \in Workers |-> "none"],   \* esdm_rpc_thread.eventfd
+    hfd = [w \in Workers |-> "none"],   \* esdm_rpc_thread.handoff_fd
+    hq = [w \in Workers |-> <<>>],      \* esdm_rpc_thread.handoff
+    serving = [w \in Workers |-> FALSE], \* esdm_rpc_thread.serving
     thr = [w \in Workers |-> "none"],   \* the worker's pool thread
     shut = [w \in Workers |-> FALSE],   \* thread_ctx.shutdown
     joinMe = [w \in Workers |-> FALSE], \* thread_wait_all(): join_me
-    num = [w \in Workers |-> 0],        \* num_connections
+    load = [w \in Workers |-> 0],       \* esdm_rpc_thread.load
     owner = [k \in ConnIds |-> NoW],    \* whose epoll set and list hold it
     srv = [k \in ConnIds |-> "none"],   \* backlog, open, closed or refused
     fresh = [k \in ConnIds |-> FALSE],  \* read since the last idle pass
@@ -149,8 +181,9 @@ variables
     rv = [p \in {"main", "unp"} |-> 0],
     wfailed = [w \in Workers |-> FALSE], \* the worker left on a failure
     \* ghosts: the ES monitor reported, the unprivileged worker loop failed,
-    \* wakeups for the listener without an accept since it was last
-    \* re-armed, and the properties violated
+    \* wakeups for the listener without an accept since the worker last
+    \* accepted, closed or released a connection or retried an accept, and
+    \* the properties violated
     monDone = FALSE,
     unpFailed = FALSE,
     spins = [w \in Workers |-> 0],
@@ -169,13 +202,16 @@ variables
 
 define {
     Owned(w) == {k \in ConnIds : owner[k] = w}
+    \* handed to the worker and not yet taken
+    Queued(w) == {hq[w][i] : i \in DOMAIN hq[w]}
     Gone(k) == srv[k] \in {"closed", "refused"} \/ exited
     Permitted(c) == Target(c) = "unpriv" \/ rootNow[c] \/ PrivSockOpen
-    \* what epoll_wait() reports, the listener armed below the cap
-    Ready(w, armed) ==
-        (IF armed /\ lsock[Sock(w)] = "listen" /\ backlog[Sock(w)] # <<>>
+    \* what epoll_wait() reports, the listener if it is armed
+    Ready(w, arm) ==
+        (IF arm /\ lsock[Sock(w)] = "listen" /\ backlog[Sock(w)] # <<>>
          THEN {Listen} ELSE {})
         \cup (IF efd[w] = "set" THEN {Efd} ELSE {})
+        \cup (IF hfd[w] = "set" THEN {Hfd} ELSE {})
         \cup {k \in Owned(w) : inq[k] # <<>> \/ cclosed[k]}
     UAF(b) == IF b THEN {"UseAfterFree"} ELSE {}
     ArgsGone(w) == targs[Sock(w)] # "alloc"
@@ -200,10 +236,30 @@ macro closeConn(kk) {
     owner[kk] := NoW;
     srv[kk] := "closed";
     inq[kk] := <<>>;
-    num[self] := num[self] - 1;
+    load[self] := load[self] - 1;
     \* a descriptor became free
     retry := FALSE;
     spins[self] := 0;
+}
+
+\* esdm_rpcs_add_conn(): into the epoll set and the list of the worker, new to
+\* its idle timer if ff. Or released: no memory or the epoll set is full
+\* (ENOMEM, ENOSPC); with another failure of epoll_ctl(ADD) the worker leaves
+macro addConn(kk, ff) {
+    either {
+        owner[kk] := self;
+        fresh[kk] := ff;
+    } or {
+        await FdFull \/ FailEpoll;
+        srv[kk] := "closed";
+        inq[kk] := <<>>;
+        rejected := rejected \cup {kk};
+        load[self] := load[self] - 1;
+        \* a slot became free
+        spins[self] := 0;
+        either { await FdFull; }
+        or { await FailEpoll; wfailed[self] := TRUE; };
+    };
 }
 
 \* eesdm_rpcs_stop(): the queued connections are reset
@@ -217,14 +273,19 @@ macro stopSock(s) {
     };
 }
 
-\* esdm_rpcs_workerloop(): the eventfds, one pool job per worker, then wait
-\* for the exit flag, wake the workers and wait for them
+\* esdm_rpcs_workerloop(): the eventfds and the lock of each worker, one pool
+\* job per worker, then wait for the exit flag, wake the workers and wait for
+\* them
 procedure workerloop(ifc)
     variables t = 1, startErr = FALSE;
 {
 wl0: targs[ifc] := "alloc";
 wlF: while (t <= Len(WSeq(ifc))) {
-         either { efd[WSeq(ifc)[t]] := "open"; t := t + 1; }
+         either {
+             efd[WSeq(ifc)[t]] := "open";
+             hfd[WSeq(ifc)[t]] := "open";
+             t := t + 1;
+         }
          or { await FailEfd; goto wlE; };
      };
      t := 1;
@@ -249,6 +310,7 @@ wl3: await serverExit # 0;
      \* thread_wait(true): the jobs of this thread
 wl4: await \A w \in Mine(ifc) : thr[w] \notin {"sched", "run"};
      efd := [w \in Workers |-> IF w \in Mine(ifc) THEN "closed" ELSE efd[w]];
+     hfd := [w \in Workers |-> IF w \in Mine(ifc) THEN "closed" ELSE hfd[w]];
      targs[ifc] := "freed";
      \* thread_wait() collects the results of the jobs
      rv[self] := IF startErr \/ (\E w \in Mine(ifc) : wfailed[w])
@@ -385,7 +447,8 @@ enI: while (~Finished) {
 \* thread_worker() running esdm_rpcs_handler()
 fair process (wk \in Workers)
     variables batch = {}, reap = FALSE, cur = NoConn, rq = 0, retry = FALSE,
-              auth = FALSE, due = {};
+              auth = FALSE, due = {}, armed = FALSE, held = NoConn,
+              tgt = NoW, taking = FALSE;
 {
 hs0: await thr[self] = "sched" \/ exited;
      if (thr[self] # "sched") {
@@ -398,33 +461,45 @@ hs0: await thr[self] = "sched" \/ exited;
      } else {
          thr[self] := "run";
      };
-     \* epoll set: the listener, thread->eventfd; thread->proto kept
+     \* epoll set: the listener, thread->eventfd, thread->handoff_fd;
+     \* thread->proto kept; the other workers may hand over from now on
 hs1: viol := viol \cup UAF(ArgsGone(self) \/ ProtoGone(self));
      if (lsock[Sock(self)] # "listen") {
          \* epoll_ctl(ADD) of a closed listener fails
          goto hsF;
      } else {
          \* epoll_create1(), the timer or an epoll_ctl(ADD) may fail
-         either { skip; } or { await FailEpoll; goto hsF; };
+         either { serving[self] := TRUE; } or { await FailEpoll; goto hsF; };
      };
 hsL: while (serverExit = 0) {
-         \* the listener armed below the cap, then epoll_wait(): blocked
-         \* until a descriptor is ready, server_exit alone does not wake it
-hsW:     with (rdy = Ready(self, num[self] < Cap /\ ~retry)) {
-             either { await rdy # {}; batch := rdy; }
+         \* the listener armed below the cap, unless an accept is retried:
+         \* by the load read now. The other workers of the interface raise
+         \* it; a worker without them reads what only it changes
+         if (Peers(self) = {}) {
+             armed := load[self] < Cap /\ ~retry;
+         } else {
+hsM:         armed := load[self] < Cap /\ ~retry;
+         };
+         \* epoll_wait(): blocked until a descriptor is ready, server_exit
+         \* alone does not wake it
+hsW:     with (rdy = Ready(self, armed)) {
+             either { await rdy # {}; batch := rdy; armed := FALSE; }
              or {
                  \* epoll_wait() fails
                  await FailEpoll;
+                 armed := FALSE;
                  goto hsF;
              } or {
                  await Idle /\ (Owned(self) # {} \/ serverExit # 0);
                  batch := rdy \cup {Timer};
+                 armed := FALSE;
              } or {
                  \* the accept retry is due: the timeout of epoll_wait()
                  await retry;
                  retry := FALSE;
                  spins[self] := 0;
                  batch := rdy;
+                 armed := FALSE;
              };
          };
 hsE:     while (batch # {}) {
@@ -437,15 +512,25 @@ hsE:     while (batch # {}) {
                      viol := viol \cup UAF(ArgsGone(self));
                      efd[self] := "open";
                      batch := {};
+                 } else if (x = Hfd) {
+                     \* connections handed over: read(thread->handoff_fd)
+                     viol := viol \cup UAF(ArgsGone(self));
+                     hfd[self] := "open";
+                     taking := TRUE;
+                     batch := batch \ {x};
                  } else if (x = Listen) {
-                     \* esdm_rpcs_accept(): EAGAIN if another worker was faster
-                     viol := viol \cup UAF(ProtoGone(self));
-                     if (num[self] >= Cap) {
+                     \* esdm_rpcs_accept(): under the handoff_lock of the
+                     \* worker the cap, accept4() and its slot; EAGAIN if
+                     \* another worker was faster
+                     viol := viol \cup UAF(ProtoGone(self) \/ ArgsGone(self));
+                     if (load[self] >= Cap) {
                          \* at the cap: not accepted, the client stays queued
                          spins[self] := IF spins[self] < 2
                                         THEN spins[self] + 1 ELSE 2;
                      } else if (backlog[Sock(self)] # <<>>) {
                          either {
+                             \* kept: esdm_rpcs_handoff() chose no other
+                             \* worker, esdm_rpcs_add_conn()
                              with (kk = Head(backlog[Sock(self)])) {
                                  backlog[Sock(self)] :=
                                      Tail(backlog[Sock(self)]);
@@ -453,7 +538,21 @@ hsE:     while (batch # {}) {
                                  srv[kk] := "open";
                                  fresh[kk] := TRUE;
                              };
-                             num[self] := num[self] + 1;
+                             load[self] := load[self] + 1;
+                             spins[self] := 0;
+                         } or {
+                             \* esdm_rpcs_handoff() chose another worker of
+                             \* the interface
+                             with (kk = Head(backlog[Sock(self)]),
+                                   ww \in Peers(self)) {
+                                 backlog[Sock(self)] :=
+                                     Tail(backlog[Sock(self)]);
+                                 srv[kk] := "open";
+                                 fresh[kk] := TRUE;
+                                 held := kk;
+                                 tgt := ww;
+                             };
+                             load[self] := load[self] + 1;
                              spins[self] := 0;
                          } or {
                              \* EMFILE: the client stays queued
@@ -497,6 +596,49 @@ hsE:     while (batch # {}) {
              };
              if (wfailed[self]) {
                  goto hsF;
+             } else if (tgt # NoW) {
+                 \* esdm_rpcs_handoff(), under the handoff_lock of the other
+                 \* worker: it serves and has a free slot
+hsQ:             viol := viol \cup UAF(ArgsGone(self));
+                 if (serving[tgt] /\ load[tgt] < Cap) {
+                     \* queued there, its slot taken: no longer this
+                     \* worker's
+                     hq[tgt] := Append(hq[tgt], held);
+                     load[tgt] := load[tgt] + 1;
+                     held := NoConn;
+                     \* the slot of this worker returned
+hsS:                 load[self] := load[self] - 1;
+                     \* write(handoff_fd): the other worker is woken
+hsV:                 viol := viol \cup UAF(ArgsGone(self));
+                     hfd[tgt] := "set";
+                     tgt := NoW;
+                 } else {
+                     \* refused: kept, esdm_rpcs_add_conn()
+                     with (kk = held) {
+                         held := NoConn;
+                         tgt := NoW;
+                         addConn(kk, TRUE);
+                     };
+                     if (wfailed[self]) goto hsF;
+                 };
+             } else if (taking) {
+                 \* esdm_rpcs_take_handoff(): under handoff_lock the first
+                 \* connection queued, then esdm_rpcs_add_conn()
+hsG:             while (taking) {
+                     viol := viol \cup UAF(ArgsGone(self));
+                     if (hq[self] = <<>>) {
+                         taking := FALSE;
+                     } else {
+                         with (kk = Head(hq[self]),
+                               ff \in IF Idle THEN BOOLEAN ELSE {TRUE}) {
+                             hq[self] := Tail(hq[self]);
+                             addConn(kk, ff);
+                         };
+                         \* what is still queued is closed at hsY
+                         if (wfailed[self]) taking := FALSE;
+                     };
+                 };
+                 if (wfailed[self]) goto hsF;
              } else if (cur # NoConn) {
                  \* esdm_rpcs_process(), esdm_rpcs_unpack():
                  \* rpc_conn->proto->service invoked
@@ -589,20 +731,30 @@ hsK:         closeConn(cur);
              rq := 0;
          };
      };
-     goto hsX;
+     goto hsY;
      \* out, with an error: the server ends, as for a failed start
 hsF: wfailed[self] := TRUE;
      batch := {};
      reap := FALSE;
      due := {};
      serverExit := 1;
-     \* out: every connection closed, the job ends
+     \* out: esdm_rpcs_handoff_stop(), under handoff_lock: nothing is handed
+     \* to this worker from now on, what was is closed
+hsY: viol := viol \cup UAF(ArgsGone(self));
+     serving[self] := FALSE;
+     with (mine = Queued(self)) {
+         srv := [k \in ConnIds |-> IF k \in mine THEN "closed" ELSE srv[k]];
+         inq := [k \in ConnIds |-> IF k \in mine THEN <<>> ELSE inq[k]];
+     };
+     load[self] := load[self] - Len(hq[self]);
+     hq[self] := <<>>;
+     \* every connection of the worker closed, the job ends
 hsX: with (mine = Owned(self)) {
          owner := [k \in ConnIds |-> IF k \in mine THEN NoW ELSE owner[k]];
          srv := [k \in ConnIds |-> IF k \in mine THEN "closed" ELSE srv[k]];
          inq := [k \in ConnIds |-> IF k \in mine THEN <<>> ELSE inq[k]];
+         load[self] := load[self] - Cardinality(mine);
      };
-     num[self] := 0;
      thr[self] := "idle";
      \* idle in the pool until thread_wait_all() shuts it down
 hsI: await shut[self];
@@ -685,17 +837,36 @@ TypeOK ==
     /\ thr \in [Workers -> {"none", "sched", "run", "idle", "exit"}]
     /\ owner \in [ConnIds -> Workers \cup {NoW}]
     /\ srv \in [ConnIds -> {"none", "backlog", "open", "closed", "refused"}]
-    /\ num \in [Workers -> 0..Cap]
+    /\ load \in [Workers -> 0..Cap]
+    /\ hfd \in [Workers -> {"none", "open", "set", "closed"}]
+    /\ \A w \in Workers : Queued(w) \subseteq ConnIds
 
-\* A connection is open exactly while one worker's list and epoll set hold it.
-ConnOwned == \A k \in ConnIds : (owner[k] # NoW) <=> (srv[k] = "open")
+\* A connection is open exactly while one worker has it: in its list and
+\* epoll set, in the queue of the connections handed to it, or accepted and
+\* not yet kept or handed over.
+Places(k) ==
+    (IF owner[k] # NoW THEN 1 ELSE 0)
+    + Cardinality({w \in Workers : k \in Queued(w)})
+    + Cardinality({w \in Workers : held[w] = k})
+ConnOwned ==
+    /\ \A k \in ConnIds : Places(k) = (IF srv[k] = "open" THEN 1 ELSE 0)
+    /\ \A w \in Workers : Cardinality(Queued(w)) = Len(hq[w])
 
-\* num_connections counts the worker's list, and stays within the cap.
+\* The load of a worker counts its list, its queue and the connection it
+\* accepted until that is kept or its slot returned (hsS), and stays within
+\* the cap.
 CountsConsistent ==
-    \A w \in Workers : num[w] = Cardinality(Owned(w)) /\ num[w] <= Cap
+    \A w \in Workers :
+        /\ load[w] = Cardinality(Owned(w)) + Len(hq[w])
+                     + (IF held[w] # NoConn \/ pc[w] = "hsS" THEN 1 ELSE 0)
+        /\ load[w] <= Cap
 
-\* A job that ended left no connection behind.
-NoConnLeak == \A w \in Workers : thr[w] \in {"none", "idle", "exit"} => num[w] = 0
+\* A job that ended left no connection behind, in its list or in its queue,
+\* and none is handed to a worker that does not serve.
+NoConnLeak ==
+    \A w \in Workers :
+        /\ thr[w] \in {"none", "idle", "exit"} => load[w] = 0
+        /\ ~serving[w] => hq[w] = <<>>
 
 \* No worker touches a freed connection, the freed threads array of its
 \* esdm_rpcs_workerloop(), or the struct esdm_rpcs of a returned frame.
@@ -741,6 +912,18 @@ ClosedForCause ==
                \/ x[1] \in rejected
                \/ serverExit # 0
 
+\* The server closes a connection, with or without a request, only for a
+\* cause: those of ClosedForCause, or the idle pass shut it. That a worker
+\* handed it to another one is no cause.
+ConnClosedForCause ==
+    \A k \in ConnIds :
+        srv[k] = "closed"
+            => \/ cclosed[k]
+               \/ Broken(k)
+               \/ k \in rejected
+               \/ rdshut[k]
+               \/ serverExit # 0
+
 \* A connection the idle pass shut for reading does not stay open: its worker
 \* serves what is left in it and closes it.
 ShutIsClosed ==
@@ -776,7 +959,8 @@ DropAfterPrivInit == dropped => monDone
 
 \* A failed accept disarms the listener until the retry is due or a
 \* connection closed, and the cap disarms it: no worker is woken twice in a
-\* row for a backlog it does not accept from.
+\* row for a backlog it does not accept from. It is woken once when another
+\* worker handed it its last slot while its listener was armed.
 NoAcceptSpin == \A w \in Workers : spins[w] <= 1
 
 \* thread_wait_all(true) of esdm_fini() never waits for the unprivileged
@@ -825,4 +1009,9 @@ CleanedUp ==
 \* A queued connection is accepted or reset.
 AcceptedOrRefused ==
     []<>(exited \/ \A kk \in ConnIds : srv[kk] # "backlog")
+
+\* An accepted connection comes to a worker that serves it: one handed over
+\* is taken from the queue, unless it is closed first.
+HandedOverTaken ==
+    []<>(\A kk \in ConnIds : srv[kk] = "open" => owner[kk] # NoW)
 =============================================================================

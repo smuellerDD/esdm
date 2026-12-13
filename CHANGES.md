@@ -301,6 +301,10 @@ updated together:
     for the seeding does not pin a connection; a forked child does not shut
     down the connections of its parent;
     esdm_rpcc_get_random_bytes_full_timeout() keeps its deadline
+  - The server spreads the connections over its workers: the worker that
+    accepts a connection hands it to the worker with the fewest connections,
+    if another one has fewer. Before, the first worker the kernel woke kept
+    the connection, and few workers served most clients
   - fix, server: the namespace jail covers every thread; a worker that fails
     ends the server instead of leaving its interface with fewer workers; a
     reply that cannot be sent closes the connection; the idle timer answers

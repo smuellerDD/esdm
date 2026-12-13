@@ -932,8 +932,8 @@ repetitions; the table states what each bounds.]
       IF-RPC-U.5, the output of one reseed of the prediction resistance
       #ac("DRNG") (section @sec:rpc)],
     [`ESDM_RPCS_MAX_CONN_PER_WORKER`], [1024], [Connections one worker
-      thread of the server serves; it bounds the descriptors and the idle
-      scan of a worker],
+      thread of the server has, served or handed to it by another worker;
+      it bounds the descriptors and the idle scan of a worker],
     [`ESDM_RPC_IDLE_TIMEOUT_USEC`], [2,000,000], [Interval at which a
       worker closes the connections unused for longer than this time, which
       returns the slots of clients that keep a connection without using it;
@@ -981,9 +981,12 @@ unprivileged socket has as many worker threads as the #ac("ESDM") has
 #ac("CPU", pl: true), limited by the meson option
 `threading_max_worker_threads` (64 by default) and by the configured maximum
 of nodes; section @sec:rpc gives the reason.
+A worker that accepts a connection hands it to the worker of the interface
+with the fewest connections, if another worker has fewer (section @sec:rpc).
 A worker
-serving 1024 connections accepts no further connection until one of them
-closes; further clients wait in the backlog of the socket, for which the
+with 1024 connections accepts no further connection and is handed none until
+one of them closes; when every worker has 1024 connections, further clients
+wait in the backlog of the socket, for which the
 server requests 4096 entries. A worker checks its connections every 2 seconds
 and closes
 those that carried no request for longer than 2 seconds, hence after 2 to 4

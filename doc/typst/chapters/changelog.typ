@@ -187,7 +187,8 @@ code holds the complete list – and the changes of the documentation.
         bits of entropy; entropy sources credited with no entropy inserted
         as additional input (#ac("SP") 800-90C section 2.6)],
       [Proactive reseeding of the #ac("DRNG", pl: true), #ac("DRNG") instances
-      per #ac("RPC") worker; no output in a process forked from one that runs
+      per #ac("RPC") worker, connections distributed over the #ac("RPC")
+      workers; no output in a process forked from one that runs
       the #ac("ESDM")],
       [Status as #ac("JSON") document; status segment version 2],
       [64-bit targets only: the build and the kernel modules refuse a 32-bit
