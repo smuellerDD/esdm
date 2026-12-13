@@ -223,8 +223,8 @@
       slot(accent-soft)[Kernel][128], slot(background)[TPM][0],
       slot(background)[hwrng][0], slot(accent-faint)[…][])
     #v(14mm, weak: true)
-    #text(size: t-small, fill: muted)[Bits of entropy the default build
-      credits to 256 bits of data of each source]
+    #text(size: t-small, fill: muted)[Default rates per 256 bits of data
+      before runtime limits on entropy credit]
   ],
   flow-arrow[Conditioned with a hash; \ the credits are summed],
   stage(3)[Seed][256 bits of entropy seed a DRNG instance fully, 384 bits

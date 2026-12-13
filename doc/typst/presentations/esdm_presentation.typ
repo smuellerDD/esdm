@@ -502,7 +502,7 @@
   )
   #v(12pt)
   #set text(size: t-small)
-  Bits of entropy the default build credits to 256 bits of data. Of the four
+  Default rates per 256 bits of data before runtime limits. Of the four
   timing sources (warm tones), at most one is credited; the kernel Jitter RNG
   is not built by default.
   #more[“Entropy Sources: Rates, Health Tests and Independence”]
