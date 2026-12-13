@@ -199,7 +199,7 @@
 
 #option-entry("hash_sha3_512", "feature", "disabled", "Builtin: Enable SHA3-512 conditioning hash", ())
 
-#option-entry("crypto_backend", "one of builtin, leancrypto, openssl, botan, gnutls", "builtin", "Select the cryptographic backend", (("par", "The cryptographic backend provides the cryptographic primitives used by the ESDM for the conditioning operation as well as random number generation. Only one backend can be enabled."), ("par", "Note on 'gnutls': its SP800-90A CTR DRBG is operated without a derivation function. Seed material must therefore be provided as full-entropy input of exactly the DRBG seed length - which is what ESDM feeds it - but it does mean this backend has a narrower input contract than the others.")))
+#option-entry("crypto_backend", "one of builtin, leancrypto, openssl, botan, gnutls", "builtin", "Select the cryptographic backend", (("par", "The cryptographic backend provides the cryptographic primitives used by the ESDM for the conditioning operation as well as random number generation. Only one backend can be enabled."), ("par", "The GnuTLS CTR DRBG takes a seed of fixed length. The ESDM applies Block_Cipher_df to the seed material and additional input before calling the GnuTLS initialization or reseeding function.")))
 
 #option-entry("openssl_drng_type", "one of ctr, hash, hmac", "hash", "Selects the OpenSSL DRNG implementation", (("par", "In addition to the Hash DRBG, OpenSSL supports a faster CTR DRBG and a more conservative HMAC-DRBG implementation, which conforms to SP800-90A. Default to the middle ground option 'hash'."),))
 

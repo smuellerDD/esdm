@@ -844,10 +844,9 @@ The cryptographic backend provides the cryptographic primitives used by the
 ESDM for the conditioning operation as well as random number generation. Only
 one backend can be enabled.
 
-Note on 'gnutls': its SP800-90A CTR DRBG is operated without a derivation
-function. Seed material must therefore be provided as full-entropy input of
-exactly the DRBG seed length - which is what ESDM feeds it - but it does mean
-this backend has a narrower input contract than the others.
+The GnuTLS CTR DRBG takes a seed of fixed length. The ESDM applies
+Block_Cipher_df to the seed material and additional input before calling
+the GnuTLS initialization or reseeding function.
 ''')
 
 option('openssl_drng_type', type: 'combo', value: 'hash',
