@@ -216,6 +216,8 @@ value
 * esdm-tool: new --max-reseed-secs SECS, --set-es-rate ES=BITS (honored by a
 server built in test mode or with buildtype=debug only), --benchmark-mode and
 --stress-init-fini; --cleanup is gone
+  - Fix: --wait-until-seeded checks the state after a successful final read.
+    --get-random and --get-seed report errors writing hexadecimal output
 
 * libesdm exports esdm_es_oversampling(), esdm_drg3_compliant() and
 esdm_drg4_compliant()

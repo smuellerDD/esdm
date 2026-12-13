@@ -245,11 +245,12 @@ ssize_t tool_be_get_random_bytes(uint8_t *buf, size_t buflen)
 	if (ret || !buflen)
 		return ret;
 
-	if (!esdm_egd_client_get_state_flags(tool_be_client(), &flags) &&
-	    (flags & ESDM_EGD_STATE_FLAG_OPERATIONAL))
-		return -EAGAIN;
+	ret = esdm_egd_client_get_state_flags(tool_be_client(), &flags);
+	if (ret)
+		return ret;
 
-	return 0;
+	return (flags & ESDM_EGD_STATE_FLAG_OPERATIONAL) ? -EAGAIN :
+							  -EOPNOTSUPP;
 }
 
 /*

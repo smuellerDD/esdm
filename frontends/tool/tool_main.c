@@ -362,6 +362,16 @@ static int handle_is_fully_seeded(void)
 	return fully_seeded ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
+static int tool_flush_hex(void)
+{
+	if (fflush(stdout) == EOF || ferror(stdout)) {
+		esdm_logger(LOGGER_ERR, LOGGER_C_TOOL,
+			    "error writing bytes to stdout\n");
+		return EXIT_FAILURE;
+	}
+	return EXIT_SUCCESS;
+}
+
 static int handle_get_random(size_t num_rand_bytes, enum RANDOM_MODE mode,
 			     bool raw, long timeout_msec)
 {
@@ -428,8 +438,10 @@ static int handle_get_random(size_t num_rand_bytes, enum RANDOM_MODE mode,
 		bytes_to_fetch -= chunk_size;
 	}
 	/* don't log via esdm_logger to make it directly consumable for other tools */
-	if (!raw)
+	if (!raw) {
 		printf("\n");
+		return tool_flush_hex();
+	}
 
 	return EXIT_SUCCESS;
 }
@@ -509,6 +521,10 @@ static int handle_wait_until_seeded(long seed_test_tries)
 			ret = tool_be_get_random_bytes_full_timeout(
 				&b, sizeof(b), &sleep_time);
 			clock_gettime(CLOCK_MONOTONIC, &after);
+
+			/* The last read can complete the initial seeding. */
+			if (seed_test_tries == 1 && ret == sizeof(b))
+				return handle_is_fully_seeded();
 
 			sleep_diff_ns = timespec_diff_ns(&before, &after);
 			/* test if we slept less than 0.95s */
@@ -855,6 +871,7 @@ static int handle_is_running(void)
 static int handle_get_seed(bool allow_not_fully_seeded, bool raw)
 {
 	uint8_t *buffer = calloc(1, tool_be_max_data);
+	int status = EXIT_FAILURE;
 	ssize_t ret;
 
 	if (buffer == NULL) {
@@ -868,28 +885,26 @@ static int handle_get_seed(bool allow_not_fully_seeded, bool raw)
 	if (ret < 0) {
 		esdm_logger(LOGGER_ERR, LOGGER_C_TOOL,
 			    "Unable to fetch seed, exiting.\n");
-		memset_secure(buffer, 0, tool_be_max_data);
-		free(buffer);
-		return EXIT_FAILURE;
+		goto out;
 	}
 
 	if (raw) {
-		ssize_t written = write(1, buffer, (size_t)ret);
-		if (written != ret) {
+		if (write(1, buffer, (size_t)ret) != ret) {
 			esdm_logger(LOGGER_ERR, LOGGER_C_TOOL,
 				    "error writing bytes to stdout\n");
-			return EXIT_FAILURE;
+			goto out;
 		}
+		status = EXIT_SUCCESS;
 	} else {
-		for (ssize_t i = 0; i < ret; ++i) {
-			/* don't log via esdm_logger to make it directly consumable for other tools */
+		for (ssize_t i = 0; i < ret; ++i)
 			printf("%02hhX", buffer[i]);
-		}
+		status = tool_flush_hex();
 	}
 
+out:
 	memset_secure(buffer, 0, tool_be_max_data);
 	free(buffer);
-	return EXIT_SUCCESS;
+	return status;
 }
 
 /*

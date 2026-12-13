@@ -280,11 +280,11 @@ seeds, benchmark results – is written to standard output.
       bits.],
     [`-E`, `--entropy-level`], [Print the entropy level of the #ac("ESDM") in
       bits.],
-    [`-w`, `--wait-until-seeded` _TRIES_], [Check once per second, at most
-      _TRIES_ times, whether the #ac("ESDM") is fully seeded, requesting one
-      random byte per round to trigger the seeding; a negative _TRIES_ waits
-      without limit. Exit with 0 once fully seeded, with 1 when the tries are
-      exhausted.],
+    [`-w`, `--wait-until-seeded` _TRIES_], [Check the seeding
+      state in up to _TRIES_ rounds. Each unsuccessful check triggers a
+      one-byte read with a one-second timeout. Check again if the last read
+      succeeds. A negative _TRIES_ waits without limit. Exit with 0 once
+      fully seeded and with 1 when the tries are exhausted.],
     table.cell(colspan: 2)[_Commands: random numbers_],
     [`-r`, `--get-random` _BYTES_], [Print _BYTES_ random bytes as upper-case
       hex digits on one line. By default from the full path
@@ -404,7 +404,8 @@ commands it lacks.]
       0x00.],
     [#box[`--get-random`]], [The blocking read 0x02; with #box[`--use-pr`] the
       prediction resistance read 0xe1; with #box[`--allow-unseeded`] the read
-      0xe2 and the blocking read for what it did not deliver. A request of
+      0xe2 in a bulk read. Only an operational server is asked for the
+      remaining bytes with the blocking read. A request of
       more than 255 bytes first takes what a bulk read 0xeb delivers.],
     [#box[`--timeout-msec`]], [The read 0x01, as bulk read, repeated until all
       bytes are delivered or the timeout expires. The server holds such a read
