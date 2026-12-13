@@ -272,7 +272,8 @@
 // asterisks and gives the address in a footnote.
 #let author-names(authors) = authors.map(a => a.at(0))
 
-#let paged-doc(id, kind, title, authors, release, abstract, body) = {
+#let paged-doc(id, kind, title, authors, release, abstract, status,
+  body) = {
   assert(id in doc-set, message: "unknown document " + repr(id))
   set document(title: [#title: #kind], author: author-names(authors))
   doc-title.update(kind)
@@ -436,6 +437,18 @@
     // In the grayscale variant a light band rather than a black one
     place(top + left, dx: -28mm, rect(width: 100% + 56mm, height: 9mm,
       fill: if grayscale { faint } else { accent }))
+    // The status of a document that is not final: a bar across the upper
+    // right corner, as high as the band and in the warm tone of the
+    // findings. Its text states the status; the color only draws the eye.
+    // The middle of the bar runs from the upper edge to the right edge,
+    // each 74mm from the corner.
+    if status != none {
+      place(top + right, dx: 61mm, dy: 32.5mm, rotate(45deg,
+        rect(width: 140mm, height: 9mm, fill: source, inset: 0pt,
+          align(center + horizon, text(font: sans-font, size: 10pt,
+            weight: "semibold", fill: ink, tracking: 0.14em,
+            upper(status))))))
+    }
     v(62mm)
     text(font: sans-font, size: 10pt, weight: "semibold", fill: accent-text,
       tracking: 0.14em, upper(kind))
@@ -542,7 +555,8 @@
 }
 
 // A document of the set: id is its key in doc-set, kind its name on the
-// title page and in the running header.
+// title page and in the running header. status marks a document that is
+// not final, on a bar across a corner of the title page.
 #let esdm-doc(
   id: none,
   kind: none,
@@ -550,8 +564,9 @@
   authors: (),
   release: none,
   abstract: none,
+  status: none,
   body,
-) = paged-doc(id, kind, title, authors, release, abstract, body)
+) = paged-doc(id, kind, title, authors, release, abstract, status, body)
 
 // Switch to appendix numbering (A, B, ...).
 #let appendix(body) = {

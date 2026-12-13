@@ -7,6 +7,7 @@
   title: esdm-title,
   authors: esdm-authors,
   release: esdm-release,
+  status: [Preview -- not fully reviewed],
   abstract: [
     This report documents the model checking of the concurrent parts of the
     #ac("ESDM"): the models, the properties checked, the scope and the
