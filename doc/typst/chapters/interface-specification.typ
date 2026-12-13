@@ -998,7 +998,9 @@ without this step could lose a request that the client does not repeat
 (`esdm_rpcs_close_idle_conn`). The client library connects again after
 `EPIPE`, and it reconnects before a call when it last used the connection 1
 second or longer ago, half of the idle timeout of the server, so that it
-rarely encounters a connection the server is about to close.]
+rarely encounters a connection the server is about to close. It keeps a pool
+of connections per interface, from which a thread is handed the connection it
+used last; section @sec:rpc states the size of the pool and the rules.]
 
 #paragraph[Errors of the client library][The functions `esdm_rpcc_<call>`
 return the `ret` of the response or one of the following errors of their

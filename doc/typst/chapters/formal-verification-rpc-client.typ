@@ -24,8 +24,10 @@ checks that none of this happens.]
   request and reads its answer, and it may send the request again.
 / Check out: A thread takes a connection of the pool for its own use by
   locking the mutex `ref_cnt` of the connection.
-/ Home connection: The connection that belongs to the node on which a thread
-  runs. A thread waits for it when it finds no connection of the pool free.
+/ Home connection: The connection with which a thread starts a call: the
+  one it checked out last, and before it checked one out the one of the node
+  on which it runs. A thread waits for it when its pass over the pool hands
+  it no connection.
 / Request in flight: A request that the client has written and whose answer
   it has not read.
 / Request that must not run twice: A request whose effect adds up, for
@@ -50,9 +52,11 @@ checks that none of this happens.]
 
 - The client threads make calls of five kinds, which the next paragraph
   lists. A thread checks a connection out in two stages. It first makes one
-  pass over the pool with a trylock. It then waits for its home connection,
-  counted in the field `waiters` and without the read lock of the pool. The
-  thread holds the mutex `lock` of the connection across one request.
+  pass over the pool with a trylock, from its home connection on, and leaves
+  out a connection that another thread waits for. It then waits for its home
+  connection, counted in the field `waiters` and without the read lock of
+  the pool. The thread holds the mutex `lock` of the connection across one
+  request.
 - The server acts per connection. It answers with data or with `-EAGAIN`,
   loses an answer, closes with or without a request unread, restarts and
   refuses connects.
@@ -78,10 +82,15 @@ checks that none of this happens.]
 #paragraph[Sockets and pool][The socket of a connection consists of the
 requests the server has not answered, the responses the client has not read
 and a pending `ECONNRESET`. Closing the client end discards all of them, so
-that a late answer reaches a dead socket. A thread waits for its home
-connection while another connection is in use only with three threads on a
-pool of two connections (`Pool3`, `LivePool3`). With two threads on two
-connections, the first pass always finds a free connection.]
+that a late answer reaches a dead socket. A thread reaches the wait for its
+home connection with three threads on a pool of two connections (`Pool3`,
+`LivePool3`), and with two threads whose calls wait for seeding (`Pool`):
+such a call checks a connection out anew for each request, and the pass of
+the other thread, which tries one connection per step, may find each of
+them taken in turn. With two threads whose calls do not wait for seeding,
+the pass always finds a free connection (`PoolQuick`, `LivePool`); this was
+shown with an invariant that excludes the wait, in copies of the four
+configurations.]
 
 #paragraph[Request identifier][A request carries a tag that names its thread
 and its write, and the server echoes the tag. The tag stands for two fields
@@ -110,6 +119,9 @@ was read at once.]
 - The connect loop is one step, which succeeds if the server listens. The
   write loop connects again once after `EPIPE`.
 - The server reads a request and answers it in one step.
+- The home connection of a call is any connection of the pool. The model
+  keeps no connection per thread; the choice of the code is among those of
+  the model, so that no result depends on it.
 - A request asks for one or two chunks, and an answer carries one.
 - An interrupt function is a flag that the environment raises during a
   call.
@@ -186,28 +198,28 @@ request, and a second thread waits permanently. This was shown in a copy of
 #figure(
   table(columns: (auto, 1fr, auto, auto),
     table.header([Configuration], [Checks], [Result], [States]),
-    [`Shared`], [Two threads on one connection, lost answers, closes, a restart, sticky interrupts], [holds], [2,320,845],
-    [`Endless`], [Any number of calls per thread on one connection, lost answers, closes, a restart], [holds], [1,155,176],
+    [`Shared`], [Two threads on one connection, lost answers, closes, a restart, sticky interrupts], [holds], [2,324,205],
+    [`Endless`], [Any number of calls per thread on one connection, lost answers, closes, a restart], [holds], [1,163,516],
     [`PoolQuick`], [Two threads, two connections, requests of one and two chunks, closes], [holds], [2,345,628],
     [`Pool3`], [Three threads, two connections: the wait for the home connection], [holds], [1,308,102],
-    [`Pool` \ (slow)], [Two threads, two connections, calls that wait for seeding, closes, a restart], [holds], [7,005,733],
-    [`Interrupt` \ (slow)], [One-shot interrupts, the deadline of the timeout call], [holds], [5,282,870],
-    [`Deaths`], [A thread canceled in `read`, `EOWNERDEAD`], [holds], [331,658],
-    [`Fini`], [Teardown while the connection is used and waited for], [holds], [104,225],
-    [`OnceFixed`], [An interrupt after the write reported as unknown outcome], [holds], [1,464,622],
-    [`OnceSticky`], [A sticky interrupt with `esdm_invoke`], [holds], [536,310],
-    [`ReadErrFixed`], [The socket closed on every failed read], [holds], [579,954],
+    [`Pool` \ (slow)], [Two threads, two connections, calls that wait for seeding, closes, a restart], [holds], [7,007,093],
+    [`Interrupt` \ (slow)], [One-shot interrupts, the deadline of the timeout call], [holds], [5,297,558],
+    [`Deaths`], [A thread canceled in `read`, `EOWNERDEAD`], [holds], [332,098],
+    [`Fini`], [Teardown while the connection is used and waited for], [holds], [104,857],
+    [`OnceFixed`], [An interrupt after the write reported as unknown outcome], [holds], [1,469,982],
+    [`OnceSticky`], [A sticky interrupt with `esdm_invoke`], [holds], [538,150],
+    [`ReadErrFixed`], [The socket closed on every failed read], [holds], [580,914],
     [`HogFixed`], [A caller keeping the only connection, the deadline bounding the wait; `DeadlineReturns`], [holds], [341],
-    [`Deadline` \ (slow)], [`DeadlineReturns` while the server answers `-EAGAIN`, loses answers and closes], [holds], [242,584],
-    [`LiveChunks`], [`CallsReturn`, `CallsProgress`: requests of two chunks by calls that wait for seeding, one connection], [holds], [30,794],
+    [`Deadline` \ (slow)], [`DeadlineReturns` while the server answers `-EAGAIN`, loses answers and closes], [holds], [244,168],
+    [`LiveChunks`], [`CallsReturn`, `CallsProgress`: requests of two chunks by calls that wait for seeding, one connection], [holds], [31,074],
     [`LivePool`], [`CallsReturn`, `CallsProgress`: two connections, requests of two chunks], [holds], [69,335],
     [`LivePool3` \ (slow)], [`CallsReturn`, `CallsProgress`: three threads, two connections], [holds], [1,308,102],
-    [`Progress`], [`CallsProgress` with a server that loses answers, closes and never recovers], [holds], [58,935],
-    [`Fair`], [`CallsReturn`, `CallsProgress`: two threads calling without end, strongly fair `ref_cnt`], [holds], [58,984],
-    [`Liveness` \ (slow)], [`CallsReturn` after lost answers, closes and a restart], [holds], [308,785],
-    [`Starve`], [Assumption dropped: `ref_cnt` only weakly fair, threads calling without end], [finds \ `CallsReturn`], [≈ 59,000],
-    [`ExtraAnswerChecked`], [The server writes an answer twice, loses answers and closes, then answers permanently: the second answer refused, the request sent again], [holds], [2,801,438],
-    [`ExtraAnswerOnce`], [A request that must not run twice meets an answer written twice and fails], [finds \ `GoodCallsSucceed`], [≈ 80,000],
+    [`Progress`], [`CallsProgress` with a server that loses answers, closes and never recovers], [holds], [59,055],
+    [`Fair`], [`CallsReturn`, `CallsProgress`: two threads calling without end, strongly fair `ref_cnt`], [holds], [60,304],
+    [`Liveness` \ (slow)], [`CallsReturn` after lost answers, closes and a restart], [holds], [309,485],
+    [`Starve`], [Assumption dropped: `ref_cnt` only weakly fair, threads calling without end], [finds \ `CallsReturn`], [≈ 60,000],
+    [`ExtraAnswerChecked`], [The server writes an answer twice, loses answers and closes, then answers permanently: the second answer refused, the request sent again], [holds], [2,808,638],
+    [`ExtraAnswerOnce`], [A request that must not run twice meets an answer written twice and fails], [finds \ `GoodCallsSucceed`], [≈ 83,000],
   ),
   caption: [Configurations of the #ac("RPC") client model and their results],
 ) <tab:fv-rpc-client-results>
@@ -308,10 +320,16 @@ with version 1.2.3.
 - Freedom from starvation holds under an assumption only. With threads that
   call without end, a thread that waits for the `ref_cnt` mutex of its home
   connection can wait permanently when the mutex is only weakly fair. The
-  other thread returns the connection and takes it again with
-  `mutex_w_trylock` each time (`Starve`, `CallsReturn`). Freedom from
-  starvation therefore depends on the implementation of the mutex and is
-  not a property of the client code (`Fair`).
+  other thread returns the connection, leaves it to the waiting thread in
+  its pass, waits for it as well and obtains the mutex each time (`Starve`,
+  `CallsReturn`). Freedom from starvation therefore depends on the
+  implementation of the mutex and is not a property of the client code
+  (`Fair`).
+- No property of the model depends on the rule that leaves a connection to
+  the threads waiting for it. A copy of the model without the rule gives the
+  same result in every configuration but `LivePool3`, which was not repeated
+  with it; `Starve` finds its violation with and without the rule. The test
+  "RPC client connection choice" checks the rule (section @sec:rpc).
 - `CallsProgress` depends on the same assumption, also with one call per
   thread. In the code, `esdm_rpcc_get_random_bytes_full` sleeps for at least one
   millisecond between returning the connection and taking it again. The

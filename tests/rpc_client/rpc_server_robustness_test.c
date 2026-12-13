@@ -21,8 +21,9 @@
  * The unprivileged RPC interface served from a thread of this process, like
  * in tests/fuzz/rpc_client_fuzz.c: a fork() while requests are in flight
  * leaves the parent's connections intact, a request that reaches a
- * connection while the idle timer closes it is answered, and the connections
- * are spread evenly over the workers.
+ * connection while the idle timer closes it is answered, a thread of a client
+ * has one connection on whichever CPUs it runs, and the connections are spread
+ * evenly over the workers.
  *
  * Runs unprivileged: the namespaces of tests/test_ipc_ns.c give it a /tmp of
  * its own to bind the socket in.
@@ -34,6 +35,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -375,6 +377,57 @@ static int test_server_conns(void)
 }
 
 /*
+ * A thread of a client has one connection to the server, whichever CPUs it
+ * runs on: one worker serves it. With the connection of the CPU of each call,
+ * every move of the thread opens another connection and leads to another
+ * worker.
+ */
+#define TEST_ONE_CONN_CPUS 4
+static int test_one_conn(void)
+{
+	unsigned int i, cpu, cpus = 0, failed = 0;
+	cpu_set_t all, one;
+	uint8_t buf[32];
+	int conns;
+
+	if (sched_getaffinity(0, sizeof(all), &all)) {
+		printf("one connection: cannot read the CPUs to run on\n");
+		return 1;
+	}
+	if (CPU_COUNT(&all) < 2) {
+		printf("one connection: skipped, one CPU to run on\n");
+		return 0;
+	}
+
+	for (i = 0; test_server_conns() > 0 && i < 1000; i++)
+		test_sleep_ms(10);
+	if (test_server_conns() != 0) {
+		printf("one connection: the server holds connections of the tests before\n");
+		return 1;
+	}
+
+	for (cpu = 0; cpu < CPU_SETSIZE && cpus < TEST_ONE_CONN_CPUS; cpu++) {
+		if (!CPU_ISSET(cpu, &all))
+			continue;
+		CPU_ZERO(&one);
+		CPU_SET(cpu, &one);
+		if (sched_setaffinity(0, sizeof(one), &one))
+			continue;
+		cpus++;
+		if (esdm_rpcc_get_random_bytes_full(buf, sizeof(buf)) !=
+		    (ssize_t)sizeof(buf))
+			failed++;
+	}
+	conns = test_server_conns();
+	sched_setaffinity(0, sizeof(all), &all);
+
+	printf("one connection: %d at the server after requests from %u CPUs, %u failed\n",
+	       conns, cpus, failed);
+
+	return failed || conns != 1;
+}
+
+/*
  * Which worker accepts a connection is up to the kernel, and it is often the
  * same few. The worker that accepted one hands it to the worker with the
  * fewest connections: connections made one after the other, each holding on,
@@ -524,6 +577,7 @@ int main(void)
 
 	ret = test_fork();
 	ret |= test_idle();
+	ret |= test_one_conn();
 
 	esdm_rpcc_fini_unpriv_service();
 

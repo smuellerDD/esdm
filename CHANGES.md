@@ -305,6 +305,11 @@ updated together:
     accepts a connection hands it to the worker with the fewest connections,
     if another one has fewer. Before, the first worker the kernel woke kept
     the connection, and few workers served most clients
+  - A thread of a client keeps the connection it used last instead of taking
+    the one of the CPU of each call: a process with one thread has one
+    connection to the server, where it had up to one per CPU, and its
+    requests stay with one worker. A thread does not take a connection that
+    another thread waits for while another one is free
   - fix, server: the namespace jail covers every thread; a worker that fails
     ends the server instead of leaving its interface with fewer workers; a
     reply that cannot be sent closes the connection; the idle timer answers

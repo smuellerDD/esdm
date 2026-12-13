@@ -66,6 +66,9 @@
 (*   assumption on pthread_mutex_lock(), which POSIX and glibc do not      *)
 (*   guarantee; WeakSpec is the specification without it. rpc_conn->lock   *)
 (*   needs none: only the owner of ref_cnt takes it.                       *)
+(* - A call starts its pass over the pool with any connection. The code   *)
+(*   starts with the connection the thread took last, and with that of    *)
+(*   the node it runs on before it took one: both are among them.         *)
 (* - The robust mutexes hand a lock whose owner died to the next locker.  *)
 (*   A thread can die (pthread_cancel) only in read(), the point where it  *)
 (*   matters.                                                              *)
@@ -209,12 +212,14 @@ gs0: await wtr = NoProc /\ ~wantW;
          return;
      } else {
          rdrs := rdrs \cup {self};
-         \* esdm_rpcc_curr_node()
+         \* the connection the thread took last, or that of
+         \* esdm_rpcc_curr_node() before it took one: any
          with (nd \in Conns) node := nd;
      };
-     \* the optimistic pass: mutex_w_trylock(), the claim under the lock
+     \* the optimistic pass: mutex_w_trylock(), the claim under the lock; a
+     \* connection another thread waits for is left to it
 gs2: while (gi < NC) {
-         if (ref[Slot(node, gi)] \in Free) {
+         if (ref[Slot(node, gi)] \in Free /\ waiters[Slot(node, gi)] = 0) {
              if (cstate[Slot(node, gi)] = "init") {
                  ref[Slot(node, gi)] := self;
                  held[self] := Slot(node, gi);

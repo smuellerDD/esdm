@@ -5667,6 +5667,53 @@ each connection is answered (section @sec:test-suite); the model of section
 @sec:fv-rpc-server checks that a connection handed over is taken or closed
 with its worker and that the server closes no connection without a cause.]
 
+#paragraph[Connections of a client][The client library keeps a pool of
+connections per interface in a process: as many as #ac("CPU", pl: true) are
+online, at most the number set with `esdm_rpcc_set_max_online_nodes`. A call
+checks one connection out for one request, so that a connection carries the
+request of one thread at a time (`esdm_rpcc_get_service`); the first request
+on a connection establishes it (`esdm_client_invoke`). A thread is handed
+the connection it checked out last, and at its first call the connection of
+the #ac("CPU") it runs on. The
+requests of a thread thus reach one worker of the server and the #ac("DRNG")
+instance of that worker, and a process with one thread opens one connection
+(G-5, DD-4). Three rules cover the threads that meet on a connection.]
+
+- A thread that finds its connection checked out is handed another one that
+  is free, and keeps it. Two threads that started with the same connection
+  therefore meet once.
+
+- A connection that another thread waits for is passed over like one that
+  is checked out. The thread that returned it and calls again would
+  otherwise lock it before the waiting thread has woken up, at every call.
+
+- A thread that is handed no connection by these rules waits for the one it
+  started with. Among the threads that wait for one connection its mutex
+  decides, which guarantees no order (section @sec:fv-rpc-client).
+
+#par(first-line-indent: 0pt)[Two alternatives were rejected. The connection
+of the #ac("CPU") on which the thread runs at each call, the choice up to
+version 1.2.3, needs no state per thread. The scheduler moves a thread
+between its calls, however. Such a thread opens a connection for every
+#ac("CPU") it runs on, up to the size of the pool. Each of them counts in
+the distribution of the server, although the thread uses one at a time, and
+another worker serves the thread after every move. A connection per thread
+would let the number of connections of a process grow with the number of its
+threads; the pool bounds it by the number of #ac("CPU", pl: true), and no
+more threads run at a time. Two limits remain. With more threads than
+connections, threads wait for a connection, without a bound on the wait
+other than the fairness of the mutex. A thread keeps its connection, and
+with it its worker, also when other workers have less to do: an established
+connection is not moved, as stated above. The test "RPC client connection
+choice" checks the rules without a server: two threads that start with the
+same connection hold one each afterwards, a waiting thread obtains the
+connection while the thread that returned it is handed the other one, and a
+thread that is moved over all #ac("CPU", pl: true) keeps its connection. The
+test "RPC server robustness" checks that the server holds one connection
+after the requests of one thread from four #ac("CPU", pl: true) (section
+@sec:test-suite). The model of section @sec:fv-rpc-client lets a call start
+with any connection of the pool; its results do not depend on the choice.]
+
 #paragraph[Prediction resistance requests][A prediction resistance request
 obtains at most 32 bytes (`ESDM_RPC_MAX_PR_REQUEST_SIZE`). This is the
 maximum that one reseed of the prediction resistance #ac("DRNG") delivers,

@@ -94,6 +94,12 @@ int esdm_rpcc_set_max_online_nodes(uint32_t nodes);
  * the request completed: it is checked out exclusively and blocks another
  * caller from using that connection until then.
  *
+ * A thread is handed the connection it checked out last, and the one of the
+ * CPU it runs on at its first call. If that connection is checked out or
+ * another thread waits for it, the thread is handed another one that is free
+ * and that no thread waits for, and keeps it from then on. If there is none,
+ * the call waits for the connection it started with.
+ *
  * @param [out] rpc_conn Set to the connection handle to be used. The handle
  *			 points into the connection pool of the service and is
  *			 owned by it - do not free it. It stays valid until the

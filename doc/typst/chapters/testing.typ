@@ -454,7 +454,7 @@ tests the continuous integration runs.]
       manager max w/o reseed - 2 DRNG", "ESDM reseed of node DRNGs without a
       worker"], [IU-1],
     [G-5], [Measurement with parallel requests; thread sanitizer and stress
-      tests for the locks; test of the connection distribution], [Latency
+      tests for the locks; tests of the connection distribution], [Latency
       benchmark of section @sec:usage-performance; package `esdm-tsan`;
       "Parallel device stress"; "RPC request path under concurrent load" of
       the suite `fuzz`, in a build with `fuzzing` only; "RPC server
