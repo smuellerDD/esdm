@@ -211,6 +211,7 @@ This subpackage holds the OpenSSL 3 RAND provider
 %{_libdir}/lib%{name}_aux*.so*
 %{_libdir}/lib%{name}-getrandom*.so*
 %{_libdir}/lib%{name}_rpc_client*.so*
+%{_libdir}/lib%{name}_egd_client*.so*
 %{_libdir}/lib%{name}_es_ext*.so*
 %{_libdir}/lib%{name}.so*
 %{_libdir}/pkgconfig/%{name}_*.pc
@@ -238,6 +239,7 @@ This subpackage holds the OpenSSL 3 RAND provider
 
 %files -n %{name}-openssl
 %{_libdir}/lib%{name}-rng-provider*.so*
+%{_libdir}/lib%{name}-egd-provider*.so*
 %{_libdir}/lib%{name}-seed-src-provider*.so*
 %{_mandir}/man7/esdm-openssl-provider.7*
 
@@ -249,4 +251,5 @@ This subpackage holds the OpenSSL 3 RAND provider
 %{_libdir}/lib%{name}_aux_client.a
 %{_libdir}/lib%{name}-getrandom.a
 %{_libdir}/lib%{name}_rpc_client.a
+%{_libdir}/lib%{name}_egd_client.a
 %{_libdir}/lib%{name}_es_ext.a
