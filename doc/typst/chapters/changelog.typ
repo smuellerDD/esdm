@@ -146,6 +146,7 @@ code holds the complete list – and the changes of the documentation.
         final read and reports errors writing hexadecimal output],
       [Fixes for reads of 4 GiB or more and for programs that include
         both `esdm.h` and `esdm_rpc_client.h`],
+      [The delay tests count complete reads and handle worker failures],
       [Kernel module esdm\_es in `kernel/esdm_es`, for Linux 6.1 and later:
         conditioning with the XDRBG-256 where the kernel has its SHA-3
         library, state as #ac("JSON") only, a permanent health test failure

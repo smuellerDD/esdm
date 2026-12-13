@@ -23,7 +23,8 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdbool.h>
-#include <assert.h>
+#include <stdio.h>
+#include <string.h>
 
 struct thread_arg {
 	double timeout;
@@ -46,7 +47,7 @@ void handle_stress_thread(double timeout_sec, int num_threads,
 {
 	long cores = sysconf(_SC_NPROCESSORS_ONLN);
 	pthread_t *threads;
-	int *sockets;
+	struct pollfd *sockets;
 	long i;
 
 	if (num_threads > 0) {
@@ -54,7 +55,7 @@ void handle_stress_thread(double timeout_sec, int num_threads,
 	}
 
 	threads = calloc((size_t)cores, sizeof(pthread_t));
-	sockets = calloc((size_t)cores, sizeof(int));
+	sockets = calloc((size_t)cores, sizeof(*sockets));
 	if (!threads || !sockets) {
 		free(threads);
 		free(sockets);
@@ -62,13 +63,17 @@ void handle_stress_thread(double timeout_sec, int num_threads,
 	}
 
 	for (i = 0; i < cores; ++i) {
-		int socks[2];
-		int ret = socketpair(AF_UNIX, SOCK_SEQPACKET, 0, socks);
-		assert(ret == 0);
-		(void)ret;
-		sockets[i] = socks[0];
+		struct thread_arg *arg;
+		int socks[2], ret;
 
-		struct thread_arg *arg = malloc(sizeof(struct thread_arg));
+		if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, socks) < 0) {
+			perror("socketpair");
+			cores = i;
+			break;
+		}
+		sockets[i].fd = socks[0];
+
+		arg = malloc(sizeof(*arg));
 		if (!arg) {
 			close(socks[0]);
 			close(socks[1]);
@@ -79,14 +84,21 @@ void handle_stress_thread(double timeout_sec, int num_threads,
 		arg->id = i;
 		arg->sock_fd = socks[1];
 		arg->request_size = request_size;
-		pthread_create(&threads[i], NULL, thread_fn, arg);
+		ret = pthread_create(&threads[i], NULL, thread_fn, arg);
+		if (ret) {
+			fprintf(stderr, "pthread_create: %s\n", strerror(ret));
+			free(arg);
+			close(socks[0]);
+			close(socks[1]);
+			cores = i;
+			break;
+		}
 	}
 
 	handle_messages(sockets, (size_t)cores, show_cpu_usage);
 
 	for (i = 0; i < cores; ++i) {
 		pthread_join(threads[i], NULL);
-		close(sockets[i]);
 	}
 
 	free(threads);

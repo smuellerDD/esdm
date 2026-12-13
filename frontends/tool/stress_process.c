@@ -29,7 +29,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
-#include <assert.h>
 
 static pid_t *processes = NULL;
 static atomic_bool should_terminate = false;
@@ -75,7 +74,7 @@ void handle_stress_process(double timeout_sec, uint32_t request_size,
 			   bool show_cpu_usage)
 {
 	long cores = sysconf(_SC_NPROCESSORS_ONLN);
-	int *sockets = calloc((size_t)cores, sizeof(int));
+	struct pollfd *sockets = calloc((size_t)cores, sizeof(*sockets));
 	long i;
 
 	if (processes == NULL) {
@@ -103,17 +102,21 @@ void handle_stress_process(double timeout_sec, uint32_t request_size,
 	signal(SIGINT, handle_sigint);
 
 	for (i = 0; i < cores; ++i) {
+		pid_t pid;
 		int socks[2];
-		int ret = socketpair(AF_UNIX, SOCK_SEQPACKET, 0, socks);
-		assert(ret == 0);
-		(void)ret;
-		sockets[i] = socks[0];
 
-		pid_t pid = fork();
+		if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, socks) < 0) {
+			perror("socketpair");
+			cores = i;
+			break;
+		}
+		sockets[i].fd = socks[0];
+
+		pid = fork();
 
 		if (pid == 0) {
 			for (int j = 0; j <= i; ++j)
-				close(sockets[j]);
+				close(sockets[j].fd);
 
 			if (freopen("/dev/null", "r", stdin) == NULL) {
 				exit(EXIT_FAILURE);
@@ -137,17 +140,21 @@ void handle_stress_process(double timeout_sec, uint32_t request_size,
 			process_fn(timeout_sec, i, socks[1], request_size);
 		}
 
-		if (pid > 0) {
+		if (pid < 0) {
+			perror("fork");
+			close(socks[0]);
 			close(socks[1]);
-			processes[i] = pid;
+			cores = i;
+			break;
 		}
+		close(socks[1]);
+		processes[i] = pid;
 	}
 
 	handle_messages(sockets, (size_t)cores, show_cpu_usage);
 
 	for (i = 0; i < cores; ++i) {
 		waitpid(processes[i], NULL, 0);
-		close(sockets[i]);
 	}
 	free(sockets);
 }

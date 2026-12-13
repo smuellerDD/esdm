@@ -221,6 +221,9 @@ Implies
 .TP
 .B \-\-stress\-delay
 Run a single\-threaded delay measurement.
+The delay, thread and process tests count only complete reads. Time spent
+on failed or short reads reduces the reported rates. A duration of zero
+performs no reads.
 .TP
 .B \-\-stress\-process
 Run the delay stress test on all cores, using processes.

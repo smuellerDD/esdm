@@ -220,6 +220,8 @@ server built in test mode or with buildtype=debug only), --benchmark-mode and
 --stress-init-fini; --cleanup is gone
   - Fix: --wait-until-seeded checks the state after a successful final read.
     --get-random and --get-seed report errors writing hexadecimal output
+  - Fix: the delay, thread and process stress tests count only complete
+    reads and finish even with standard input closed or a failed worker
 
 * libesdm exports esdm_es_oversampling(), esdm_drg3_compliant() and
 esdm_drg4_compliant()

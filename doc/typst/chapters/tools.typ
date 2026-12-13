@@ -336,7 +336,9 @@ seeds, benchmark results – is written to standard output.
       to 64 bytes.],
     [`--benchmark-mode` _MODE_], [The benchmark of one path only: `full`,
       `pr` or `both` (default). Implies `--benchmark`.],
-    [`--stress-delay`], [Measure the delay of requests in one thread.],
+    [`--stress-delay`], [Measure the delay of requests in one thread.
+      The three delay tests count only complete reads. Failed and short
+      reads consume time. A duration of zero performs no reads.],
     [`--stress-thread`], [The same in one thread per online #ac("CPU").],
     [`--stress-process`], [The same in one process per online #ac("CPU").],
     [`--stress-fork`], [Check that the client library serves processes forked

@@ -1,6 +1,7 @@
 """Drive the EGD-only tool through the last read of a seeding wait."""
 
 import os
+import resource
 import socket
 import subprocess
 import sys
@@ -62,6 +63,38 @@ class Tool(unittest.TestCase):
             [(STATE, UNSEEDED), (READ_ONE, ONE_BYTE), (STATE, SEEDED)],
             0,
         )
+
+    def stress(self, setup, duration=0, size=32):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [TOOL, "--stress-delay", "--stress-duration", str(duration),
+                 "--stress-request-size", str(size)],
+                env=dict(os.environ, ESDM_EGD_SOCKET=tmp + "/absent"),
+                preexec_fn=setup, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, timeout=5, check=True,
+            )
+        self.assertIn("Total calls/sec: 0.00", result.stdout)
+        self.assertRegex(result.stdout, r"Total Byte/sec:\s+0 B/s")
+
+    def test_closed_stdin(self):
+        self.stress(lambda: os.close(0))
+
+    def test_failed_reads(self):
+        self.stress(None, duration=1)
+
+    def test_no_spare_descriptor(self):
+        # Only the two ends of the worker socket fit after standard I/O.
+        def limit():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (5, 5))
+
+        self.stress(limit, duration=1)
+
+    def test_failed_allocation(self):
+        # The worker must still notify the collector if malloc fails.
+        def limit():
+            resource.setrlimit(resource.RLIMIT_AS, (100_000_000, 100_000_000))
+
+        self.stress(limit, duration=1, size=160_000_000)
 
     def test_output_error(self):
         self.exchange(["-r", "1"], [(BLOCKING_READ, b"x")], 1, "/dev/full")
